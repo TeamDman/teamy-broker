@@ -8,6 +8,8 @@ use std::process;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::sync::mpsc::RecvTimeoutError;
 use std::thread;
 use std::time::Duration;
 use teamy_broker::platform::native_approval;
@@ -39,24 +41,38 @@ fn run() -> eyre::Result<()> {
     let foreground = Arc::new(AtomicBool::new(false));
     let ending = Arc::clone(&cancel);
     let focused = Arc::clone(&foreground);
+    let (done_tx, done_rx) = mpsc::channel::<()>();
     let pid = process::id();
     let watcher = thread::spawn(move || {
-        thread::sleep(Duration::from_secs(1));
+        if !matches!(
+            done_rx.recv_timeout(Duration::from_secs(1)),
+            Err(RecvTimeoutError::Timeout)
+        ) {
+            return;
+        }
         // SAFETY: Windows returns a public foreground HWND; no user content is read or acted on.
         let hwnd = unsafe { GetForegroundWindow() };
         let mut owner = 0;
         // SAFETY: owner is live writable storage, and Windows validates the HWND.
         unsafe { GetWindowThreadProcessId(hwnd, &raw mut owner) };
         focused.store(owner == pid, Ordering::Release);
-        thread::sleep(Duration::from_secs(19));
-        ending.store(true, Ordering::Release);
+        if matches!(
+            done_rx.recv_timeout(Duration::from_secs(19)),
+            Err(RecvTimeoutError::Timeout)
+        ) {
+            ending.store(true, Ordering::Release);
+        }
     });
-    let request=AcquireRequest{
-        account:"synthetic-no-vault".into(),secret_ref:"op://Synthetic/attention/no-secret".into(),
-        purpose:"Harmless attention UI check only. No 1Password call or lease/value is possible. Choose Deny; this window closes within 20 seconds.".into(),
-        requesting_app:"teamy-broker attention check (DUMMY ONLY)".into(),destination:"https://example.invalid".into(),backend:Backend::Memory,
+    let request = AcquireRequest {
+        account: "synthetic-no-vault".into(),
+        secret_ref: "op://Synthetic/attention/no-secret".into(),
+        purpose: "Harmless attention UI check only. No 1Password call or lease/value is possible. Choose Deny; this window closes within 20 seconds.".into(),
+        requesting_app: "teamy-broker attention check (DUMMY ONLY)".into(),
+        destination: "https://example.invalid".into(),
+        backend: Backend::Memory,
     };
     let result = native_approval::approve(&request, pid, &cancel);
+    drop(done_tx);
     let _ = watcher.join();
     if let Err(error) = result {
         eyre::ensure!(
