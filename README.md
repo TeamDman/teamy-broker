@@ -104,7 +104,7 @@ default, timeout and explicit approval requirements remain in force. Rebuilding
 does not update a running broker; use its guarded shutdown lifecycle to install
 the tested executable when authorized and no requests or cleanup remain active.
 
-The native TaskDialog shows the exact account, item field reference, purpose, claimed application, connected process ID, destination, storage destination and fixed lease duration. Denial is the default; closing, timing out at 60 seconds, disconnecting or cancelling denies. The connected PID comes from the Windows named pipe API. Application names and intent are caller-supplied claims.
+The custom native Win32 approval window shows the exact account, item field reference, purpose, claimed application, connected process ID, destination, storage destination and fixed lease duration with a live 60-second countdown. Denial is the default; closing, timing out at 60 seconds, disconnecting or cancelling denies. The connected PID comes from the Windows named pipe API. Application names and intent are caller-supplied claims.
 
 This is a **cooperative same-user boundary**, not malware isolation. The named pipe rejects remote clients and has an explicit current-user DACL. A same-user program can spoof the UI, impersonate claims, read or modify that user's state, copy authorized bytes, call op directly, or inspect processes. Administrators and compromised OS components are outside the boundary. UI spoofing risk is explicitly accepted. There is no secure-desktop attestation or binary-signature identity proof.
 

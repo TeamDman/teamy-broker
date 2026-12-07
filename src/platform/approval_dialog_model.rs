@@ -1,0 +1,346 @@
+use crate::broker::shared_preview::SharedPreview;
+use std::sync::atomic::Ordering;
+
+pub(crate) const APPROVE: i32 = 100;
+pub(crate) const DENY: i32 = 101;
+pub(crate) const SUPPLY: i32 = 102;
+pub(crate) const CLOSED: i32 = 2;
+pub(crate) const TOTAL_TIMEOUT_MS: u64 = 60_000;
+
+/// Visual mode of the custom approval window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ApprovalDialogMode {
+    Credential,
+    SyntheticFixture,
+    PreviewDummy,
+}
+
+/// One labeled metadata entry displayed inside the structured request card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ApprovalMetadataRow {
+    pub label: String,
+    pub value: String,
+    pub monospace: bool,
+    pub emphasize: bool,
+}
+
+/// Severity tone for the live status strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BannerTone {
+    Info,
+    Warning,
+    Error,
+}
+
+/// Dynamic status message shown below the metadata card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ApprovalStatusBanner {
+    pub tone: BannerTone,
+    pub text: String,
+}
+
+/// Action buttons rendered in the bottom action bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ApprovalButtonKind {
+    Approve,
+    Supply,
+    Deny,
+}
+
+impl ApprovalButtonKind {
+    #[must_use]
+    pub const fn id(self) -> i32 {
+        match self {
+            Self::Approve => APPROVE,
+            Self::Supply => SUPPLY,
+            Self::Deny => DENY,
+        }
+    }
+
+    #[must_use]
+    const fn index(self) -> usize {
+        match self {
+            Self::Approve => 0,
+            Self::Supply => 1,
+            Self::Deny => 2,
+        }
+    }
+}
+
+/// Keyboard focus target inside the custom approval window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FocusTarget {
+    SecretInput,
+    Button(ApprovalButtonKind),
+}
+
+/// Complete non-secret content model rendered by the custom approval window.
+#[derive(Debug, Clone)]
+pub(crate) struct ApprovalDialogSpec {
+    pub mode: ApprovalDialogMode,
+    pub window_title: String,
+    pub badge: String,
+    pub headline: String,
+    pub subtitle: String,
+    pub rows: Vec<ApprovalMetadataRow>,
+    pub initial_banner: Option<ApprovalStatusBanner>,
+    pub approve_label: String,
+    pub deny_label: String,
+    pub supply_label: String,
+    pub supply_hint: String,
+    pub footer_note: String,
+    pub show_supply_section: bool,
+}
+
+/// Pure UI interaction state for the custom approval window.
+#[derive(Debug, Clone)]
+pub(crate) struct DialogUiState {
+    button_enabled: [bool; 3],
+    pub has_secret_input: bool,
+    pub focused: FocusTarget,
+    pub hovered: Option<ApprovalButtonKind>,
+    pub pressed: Option<ApprovalButtonKind>,
+    pub status_banner: Option<ApprovalStatusBanner>,
+    pub remaining_ms: u64,
+}
+
+impl DialogUiState {
+    #[must_use]
+    pub fn new(spec: &ApprovalDialogSpec, has_secret_input: bool) -> Self {
+        let supply_ready = spec.show_supply_section && has_secret_input;
+        Self {
+            button_enabled: [true, supply_ready, true],
+            has_secret_input: supply_ready,
+            // Denial is always the default keyboard target.
+            focused: FocusTarget::Button(ApprovalButtonKind::Deny),
+            hovered: None,
+            pressed: None,
+            status_banner: spec.initial_banner.clone(),
+            remaining_ms: TOTAL_TIMEOUT_MS,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_button_enabled(&self, kind: ApprovalButtonKind) -> bool {
+        self.button_enabled[kind.index()]
+    }
+
+    pub fn set_button_enabled(&mut self, kind: ApprovalButtonKind, enabled: bool) {
+        self.button_enabled[kind.index()] = enabled;
+        if !enabled && self.focused == FocusTarget::Button(kind) {
+            self.focused = FocusTarget::Button(ApprovalButtonKind::Deny);
+        }
+        if !enabled && self.hovered == Some(kind) {
+            self.hovered = None;
+        }
+        if !enabled && self.pressed == Some(kind) {
+            self.pressed = None;
+        }
+    }
+
+    #[must_use]
+    pub fn focus_ring_order(&self) -> Vec<FocusTarget> {
+        let mut order = Vec::with_capacity(4);
+        if self.has_secret_input {
+            order.push(FocusTarget::SecretInput);
+        }
+        for kind in [
+            ApprovalButtonKind::Approve,
+            ApprovalButtonKind::Supply,
+            ApprovalButtonKind::Deny,
+        ] {
+            if self.is_button_enabled(kind) {
+                order.push(FocusTarget::Button(kind));
+            }
+        }
+        order
+    }
+
+    pub fn advance_focus(&mut self, reverse: bool) -> FocusTarget {
+        let order = self.focus_ring_order();
+        if order.is_empty() {
+            self.focused = FocusTarget::Button(ApprovalButtonKind::Deny);
+            return self.focused;
+        }
+        let current = order.iter().position(|target| *target == self.focused);
+        let next = match current {
+            Some(index) if reverse => {
+                if index == 0 {
+                    order.len() - 1
+                } else {
+                    index - 1
+                }
+            }
+            Some(index) => (index + 1) % order.len(),
+            None => order.len() - 1,
+        };
+        self.focused = order[next];
+        self.focused
+    }
+
+    #[must_use]
+    pub fn countdown_seconds(&self) -> u64 {
+        self.remaining_ms.div_ceil(1_000).min(60)
+    }
+
+    #[must_use]
+    pub fn progress_per_mille(&self) -> u32 {
+        let clamped = self.remaining_ms.min(TOTAL_TIMEOUT_MS);
+        u32::try_from((clamped * 1_000) / TOTAL_TIMEOUT_MS).unwrap_or(0)
+    }
+
+    /// Update live status feedback from shared desktop/phone coordination.
+    /// Returns true if any displayed status or button enabled state changed.
+    pub fn sync_shared_feedback(&mut self, shared: &SharedPreview) -> bool {
+        if !shared.is_credential() {
+            return false;
+        }
+        let provider_failed = shared.provider_failed.load(Ordering::Acquire);
+        let provider_requested = shared.provider_requested.load(Ordering::Acquire);
+        let desired_banner = if shared.synthetic_fixture() {
+            if provider_failed {
+                ApprovalStatusBanner {
+                    tone: BannerTone::Error,
+                    text: "Fixture provider failed. Enter teamy-fixture-input-v1 or deny.".into(),
+                }
+            } else if provider_requested {
+                ApprovalStatusBanner {
+                    tone: BannerTone::Info,
+                    text:
+                        "Waiting for synthetic fixture provider; manual supply remains available."
+                            .into(),
+                }
+            } else {
+                ApprovalStatusBanner {
+                    tone: BannerTone::Warning,
+                    text: "ISOLATED TEST: enter only teamy-fixture-input-v1; no vault read is possible."
+                        .into(),
+                }
+            }
+        } else if provider_failed {
+            ApprovalStatusBanner {
+                tone: BannerTone::Error,
+                text: "Desktop 1Password read failed. You can still supply manually or deny."
+                    .into(),
+            }
+        } else if provider_requested {
+            ApprovalStatusBanner {
+                tone: BannerTone::Info,
+                text: "Waiting for desktop 1Password unlock. Manual supply and Deny remain active."
+                    .into(),
+            }
+        } else {
+            ApprovalStatusBanner {
+                tone: BannerTone::Info,
+                text: "Choose desktop 1Password, masked manual supply, or Deny.".into(),
+            }
+        };
+
+        let mut changed = false;
+        if provider_requested && self.is_button_enabled(ApprovalButtonKind::Approve) {
+            self.set_button_enabled(ApprovalButtonKind::Approve, false);
+            changed = true;
+        }
+        if self.status_banner.as_ref() != Some(&desired_banner) {
+            self.status_banner = Some(desired_banner);
+            changed = true;
+        }
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_spec(show_supply_section: bool) -> ApprovalDialogSpec {
+        ApprovalDialogSpec {
+            mode: ApprovalDialogMode::Credential,
+            window_title: "teamy-broker item approval".into(),
+            badge: "CREDENTIAL REQUEST".into(),
+            headline: "Approve credential access".into(),
+            subtitle: "Fixed 15-minute hard lease from approval.".into(),
+            rows: vec![ApprovalMetadataRow {
+                label: "Account".into(),
+                value: "synthetic".into(),
+                monospace: true,
+                emphasize: false,
+            }],
+            initial_banner: None,
+            approve_label: "Use desktop 1Password".into(),
+            deny_label: "Deny".into(),
+            supply_label: "Send entered credential".into(),
+            supply_hint: "Masked input".into(),
+            footer_note: "Timing out denies.".into(),
+            show_supply_section,
+        }
+    }
+
+    #[test]
+    fn focus_defaults_to_deny_and_cycles_enabled_controls() {
+        let spec = sample_spec(true);
+        let mut state = DialogUiState::new(&spec, true);
+        assert_eq!(state.focused, FocusTarget::Button(ApprovalButtonKind::Deny));
+        assert_eq!(state.advance_focus(false), FocusTarget::SecretInput);
+        assert_eq!(
+            state.advance_focus(false),
+            FocusTarget::Button(ApprovalButtonKind::Approve)
+        );
+        assert_eq!(
+            state.advance_focus(false),
+            FocusTarget::Button(ApprovalButtonKind::Supply)
+        );
+        assert_eq!(
+            state.advance_focus(false),
+            FocusTarget::Button(ApprovalButtonKind::Deny)
+        );
+        assert_eq!(
+            state.advance_focus(true),
+            FocusTarget::Button(ApprovalButtonKind::Supply)
+        );
+    }
+
+    #[test]
+    fn disabling_focused_button_falls_back_to_deny() {
+        let spec = sample_spec(false);
+        let mut state = DialogUiState::new(&spec, false);
+        state.focused = FocusTarget::Button(ApprovalButtonKind::Approve);
+        state.hovered = Some(ApprovalButtonKind::Approve);
+        state.set_button_enabled(ApprovalButtonKind::Approve, false);
+        assert_eq!(state.focused, FocusTarget::Button(ApprovalButtonKind::Deny));
+        assert_eq!(state.hovered, None);
+        assert_eq!(
+            state.focus_ring_order(),
+            vec![FocusTarget::Button(ApprovalButtonKind::Deny)]
+        );
+    }
+
+    #[test]
+    fn supply_stays_disabled_when_capture_exclusion_failed() {
+        let spec = sample_spec(true);
+        let state = DialogUiState::new(&spec, false);
+        assert!(!state.has_secret_input);
+        assert!(!state.is_button_enabled(ApprovalButtonKind::Supply));
+        assert_eq!(
+            state.focus_ring_order(),
+            vec![
+                FocusTarget::Button(ApprovalButtonKind::Approve),
+                FocusTarget::Button(ApprovalButtonKind::Deny),
+            ]
+        );
+    }
+
+    #[test]
+    fn countdown_and_progress_clamp_cleanly() {
+        let spec = sample_spec(false);
+        let mut state = DialogUiState::new(&spec, false);
+        assert_eq!(state.countdown_seconds(), 60);
+        assert_eq!(state.progress_per_mille(), 1_000);
+        state.remaining_ms = 14_200;
+        assert_eq!(state.countdown_seconds(), 15);
+        assert_eq!(state.progress_per_mille(), 236);
+        state.remaining_ms = 0;
+        assert_eq!(state.countdown_seconds(), 0);
+        assert_eq!(state.progress_per_mille(), 0);
+    }
+}
