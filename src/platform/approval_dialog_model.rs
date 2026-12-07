@@ -6,6 +6,7 @@ pub(crate) const DENY: i32 = 101;
 pub(crate) const SUPPLY: i32 = 102;
 pub(crate) const CLOSED: i32 = 2;
 pub(crate) const TOTAL_TIMEOUT_MS: u64 = 60_000;
+pub(crate) const TOTAL_TIMEOUT_US: u64 = TOTAL_TIMEOUT_MS * 1_000;
 
 /// Visual mode of the custom approval window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,7 +16,7 @@ pub(crate) enum ApprovalDialogMode {
     PreviewDummy,
 }
 
-/// One labeled metadata entry displayed inside the structured request card.
+/// One labeled metadata entry displayed in the request details table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ApprovalMetadataRow {
     pub label: String,
@@ -24,7 +25,7 @@ pub(crate) struct ApprovalMetadataRow {
     pub emphasize: bool,
 }
 
-/// Severity tone for the live status strip.
+/// Severity tone for an inline dynamic status message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BannerTone {
     Info,
@@ -32,7 +33,7 @@ pub(crate) enum BannerTone {
     Error,
 }
 
-/// Dynamic status message shown below the metadata card.
+/// Inline status message shown only for non-default or dynamic state changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ApprovalStatusBanner {
     pub tone: BannerTone,
@@ -79,7 +80,8 @@ pub(crate) enum FocusTarget {
 pub(crate) struct ApprovalDialogSpec {
     pub mode: ApprovalDialogMode,
     pub window_title: String,
-    pub badge: String,
+    /// Shown only for non-default modes (test preview / synthetic fixture), never on normal requests.
+    pub mode_notice: Option<String>,
     pub headline: String,
     pub subtitle: String,
     pub rows: Vec<ApprovalMetadataRow>,
@@ -87,7 +89,7 @@ pub(crate) struct ApprovalDialogSpec {
     pub approve_label: String,
     pub deny_label: String,
     pub supply_label: String,
-    pub supply_hint: String,
+    pub supply_hint: Option<String>,
     pub footer_note: String,
     pub show_supply_section: bool,
 }
@@ -101,7 +103,7 @@ pub(crate) struct DialogUiState {
     pub hovered: Option<ApprovalButtonKind>,
     pub pressed: Option<ApprovalButtonKind>,
     pub status_banner: Option<ApprovalStatusBanner>,
-    pub remaining_ms: u64,
+    pub remaining_us: u64,
 }
 
 impl DialogUiState {
@@ -116,7 +118,7 @@ impl DialogUiState {
             hovered: None,
             pressed: None,
             status_banner: spec.initial_banner.clone(),
-            remaining_ms: TOTAL_TIMEOUT_MS,
+            remaining_us: TOTAL_TIMEOUT_US,
         }
     }
 
@@ -180,13 +182,29 @@ impl DialogUiState {
 
     #[must_use]
     pub fn countdown_seconds(&self) -> u64 {
-        self.remaining_ms.div_ceil(1_000).min(60)
+        self.remaining_us.div_ceil(1_000_000).min(60)
     }
 
+    /// Compute `(full_pixels, edge_alpha_0_to_255)` for smooth sub-pixel progress bar rendering.
     #[must_use]
-    pub fn progress_per_mille(&self) -> u32 {
-        let clamped = self.remaining_ms.min(TOTAL_TIMEOUT_MS);
-        u32::try_from((clamped * 1_000) / TOTAL_TIMEOUT_MS).unwrap_or(0)
+    pub fn progress_subpixel(&self, track_width: i32) -> (i32, u8) {
+        if track_width <= 0 || self.remaining_us == 0 {
+            return (0, 0);
+        }
+        let clamped = self.remaining_us.min(TOTAL_TIMEOUT_US);
+        let width_u64 = u64::try_from(track_width).unwrap_or(0);
+        // Scale by 256 so each pixel column carries 8-bit fractional edge coverage.
+        let fixed_256 =
+            (u128::from(width_u64) * 256 * u128::from(clamped)) / u128::from(TOTAL_TIMEOUT_US);
+        let full = i32::try_from(fixed_256 / 256)
+            .unwrap_or(track_width)
+            .min(track_width);
+        let frac = if full >= track_width {
+            0
+        } else {
+            u8::try_from(fixed_256 % 256).unwrap_or(0)
+        };
+        (full, frac)
     }
 
     /// Update live status feedback from shared desktop/phone coordination.
@@ -199,41 +217,32 @@ impl DialogUiState {
         let provider_requested = shared.provider_requested.load(Ordering::Acquire);
         let desired_banner = if shared.synthetic_fixture() {
             if provider_failed {
-                ApprovalStatusBanner {
+                Some(ApprovalStatusBanner {
                     tone: BannerTone::Error,
                     text: "Fixture provider failed. Enter teamy-fixture-input-v1 or deny.".into(),
-                }
+                })
             } else if provider_requested {
-                ApprovalStatusBanner {
+                Some(ApprovalStatusBanner {
                     tone: BannerTone::Info,
-                    text:
-                        "Waiting for synthetic fixture provider; manual supply remains available."
-                            .into(),
-                }
-            } else {
-                ApprovalStatusBanner {
-                    tone: BannerTone::Warning,
-                    text: "ISOLATED TEST: enter only teamy-fixture-input-v1; no vault read is possible."
+                    text: "Waiting for fixture provider. Manual entry and Deny remain available."
                         .into(),
-                }
+                })
+            } else {
+                None
             }
         } else if provider_failed {
-            ApprovalStatusBanner {
+            Some(ApprovalStatusBanner {
                 tone: BannerTone::Error,
-                text: "Desktop 1Password read failed. You can still supply manually or deny."
-                    .into(),
-            }
+                text: "1Password read failed. Enter credential manually or deny.".into(),
+            })
         } else if provider_requested {
-            ApprovalStatusBanner {
+            Some(ApprovalStatusBanner {
                 tone: BannerTone::Info,
-                text: "Waiting for desktop 1Password unlock. Manual supply and Deny remain active."
+                text: "Waiting for 1Password unlock. Manual entry and Deny remain available."
                     .into(),
-            }
+            })
         } else {
-            ApprovalStatusBanner {
-                tone: BannerTone::Info,
-                text: "Choose desktop 1Password, masked manual supply, or Deny.".into(),
-            }
+            None
         };
 
         let mut changed = false;
@@ -241,8 +250,8 @@ impl DialogUiState {
             self.set_button_enabled(ApprovalButtonKind::Approve, false);
             changed = true;
         }
-        if self.status_banner.as_ref() != Some(&desired_banner) {
-            self.status_banner = Some(desired_banner);
+        if (provider_requested || provider_failed) && self.status_banner != desired_banner {
+            self.status_banner = desired_banner;
             changed = true;
         }
         changed
@@ -257,9 +266,9 @@ mod tests {
         ApprovalDialogSpec {
             mode: ApprovalDialogMode::Credential,
             window_title: "teamy-broker item approval".into(),
-            badge: "CREDENTIAL REQUEST".into(),
-            headline: "Approve credential access".into(),
-            subtitle: "Fixed 15-minute hard lease from approval.".into(),
+            mode_notice: None,
+            headline: "Allow teamy-tts to read this secret?".into(),
+            subtitle: "15-minute lease from approval. Does not renew on use.".into(),
             rows: vec![ApprovalMetadataRow {
                 label: "Account".into(),
                 value: "synthetic".into(),
@@ -269,9 +278,9 @@ mod tests {
             initial_banner: None,
             approve_label: "Use desktop 1Password".into(),
             deny_label: "Deny".into(),
-            supply_label: "Send entered credential".into(),
-            supply_hint: "Masked input".into(),
-            footer_note: "Timing out denies.".into(),
+            supply_label: "Send credential".into(),
+            supply_hint: None,
+            footer_note: "Closing, Esc, or timeout denies.".into(),
             show_supply_section,
         }
     }
@@ -331,16 +340,23 @@ mod tests {
     }
 
     #[test]
-    fn countdown_and_progress_clamp_cleanly() {
+    fn countdown_and_subpixel_progress_interpolate_smoothly() {
         let spec = sample_spec(false);
         let mut state = DialogUiState::new(&spec, false);
         assert_eq!(state.countdown_seconds(), 60);
-        assert_eq!(state.progress_per_mille(), 1_000);
-        state.remaining_ms = 14_200;
-        assert_eq!(state.countdown_seconds(), 15);
-        assert_eq!(state.progress_per_mille(), 236);
-        state.remaining_ms = 0;
+        assert_eq!(state.progress_subpixel(600), (600, 0));
+
+        // 50% time -> exact half width
+        state.remaining_us = TOTAL_TIMEOUT_US / 2;
+        assert_eq!(state.countdown_seconds(), 30);
+        assert_eq!(state.progress_subpixel(600), (300, 0));
+
+        // 50 ms step on a 600px/60s bar moves half a pixel -> sub-pixel coverage 128/256
+        state.remaining_us = TOTAL_TIMEOUT_US / 2 - 50_000;
+        assert_eq!(state.progress_subpixel(600), (299, 128));
+
+        state.remaining_us = 0;
         assert_eq!(state.countdown_seconds(), 0);
-        assert_eq!(state.progress_per_mille(), 0);
+        assert_eq!(state.progress_subpixel(600), (0, 0));
     }
 }

@@ -19,17 +19,14 @@ use windows_sys::Win32::Graphics::Gdi::HDC;
 use windows_sys::Win32::Graphics::Gdi::HFONT;
 use windows_sys::Win32::Graphics::Gdi::SelectObject;
 
-pub(crate) const LOGICAL_WIDTH: i32 = 600;
+pub(crate) const LOGICAL_WIDTH: i32 = 560;
 const LOGICAL_MARGIN: i32 = 24;
-const LOGICAL_CARD_PAD_X: i32 = 16;
-const LOGICAL_CARD_PAD_Y: i32 = 12;
-const LOGICAL_LABEL_COL: i32 = 126;
+const LOGICAL_LABEL_COL: i32 = 86;
 
 #[derive(Clone)]
 pub(crate) struct RowLayout {
     pub label_rect: RECT,
     pub value_rect: RECT,
-    pub value_box_rect: Option<RECT>,
     pub divider_y: Option<i32>,
 }
 
@@ -42,17 +39,17 @@ pub(crate) struct ButtonLayout {
 
 struct HeaderMetrics {
     progress_track: RECT,
-    header: RECT,
-    badge: RECT,
+    mode_notice: Option<RECT>,
     countdown: RECT,
     headline: RECT,
     subtitle: RECT,
+    bottom_divider_y: i32,
 }
 
 struct SupplyMetrics {
-    panel: RECT,
+    top_divider_y: i32,
     title: RECT,
-    hint: RECT,
+    hint: Option<RECT>,
     edit: RECT,
 }
 
@@ -62,20 +59,20 @@ pub(crate) struct WindowLayout {
     pub client_width: i32,
     pub client_height: i32,
     pub progress_track_rect: RECT,
-    pub header_rect: RECT,
-    pub badge_rect: RECT,
+    pub mode_notice_rect: Option<RECT>,
     pub countdown_rect: RECT,
     pub headline_rect: RECT,
     pub subtitle_rect: RECT,
-    pub card_rect: RECT,
+    pub header_divider_y: i32,
     pub rows: Vec<RowLayout>,
     pub banner_rect: Option<RECT>,
     pub banner_text_rect: Option<RECT>,
-    pub supply_panel_rect: Option<RECT>,
+    pub supply_divider_y: Option<i32>,
     pub supply_title_rect: Option<RECT>,
     pub supply_hint_rect: Option<RECT>,
     pub supply_edit_rect: Option<RECT>,
-    pub footer_rect: RECT,
+    pub footer_bar_rect: RECT,
+    pub footer_note_rect: RECT,
     pub buttons: Vec<ButtonLayout>,
 }
 
@@ -106,42 +103,50 @@ impl WindowLayout {
         let content_w = width - margin * 2;
 
         let header = layout_header(hdc, spec, fonts, dpi, width, margin, content_w);
-        let (card_rect, rows) =
-            layout_card(hdc, spec, fonts, dpi, width, margin, header.header.bottom);
-        let mut y = card_rect.bottom;
+        let (rows, mut y) = layout_rows(
+            hdc,
+            spec,
+            fonts,
+            dpi,
+            width,
+            margin,
+            header.bottom_divider_y,
+        );
 
         let (banner_rect, banner_text_rect) =
             layout_banner(hdc, state, fonts, dpi, width, margin, &mut y);
         let supply = layout_supply(hdc, spec, fonts, dpi, width, margin, content_w, &mut y);
 
-        y += scale(14, dpi);
-        let footer_h = measure_wrapped_height(hdc, fonts.footer.0, &spec.footer_note, content_w);
-        let footer_rect = rect(margin, y, width - margin, y + footer_h);
-        y = footer_rect.bottom + scale(16, dpi);
+        let footer_top = y + scale(16, dpi);
+        let note_top = footer_top + scale(13, dpi);
+        let note_h = measure_wrapped_height(hdc, fonts.footer.0, &spec.footer_note, content_w);
+        let footer_note_rect = rect(margin, note_top, width - margin, note_top + note_h);
 
+        let button_top = footer_note_rect.bottom + scale(12, dpi);
         let (buttons, button_bottom) =
-            layout_buttons(hdc, spec, fonts, dpi, width, margin, content_w, y);
-        let client_height = button_bottom + scale(20, dpi);
+            layout_buttons(hdc, spec, fonts, dpi, width, margin, content_w, button_top);
+        let client_height = button_bottom + scale(16, dpi);
+        let footer_bar_rect = rect(0, footer_top, width, client_height);
 
         Self {
             dpi,
             client_width: width,
             client_height,
             progress_track_rect: header.progress_track,
-            header_rect: header.header,
-            badge_rect: header.badge,
+            mode_notice_rect: header.mode_notice,
             countdown_rect: header.countdown,
             headline_rect: header.headline,
             subtitle_rect: header.subtitle,
-            card_rect,
+            header_divider_y: header.bottom_divider_y,
             rows,
             banner_rect,
             banner_text_rect,
-            supply_panel_rect: supply.as_ref().map(|item| item.panel),
+            supply_divider_y: supply.as_ref().map(|item| item.top_divider_y),
             supply_title_rect: supply.as_ref().map(|item| item.title),
-            supply_hint_rect: supply.as_ref().map(|item| item.hint),
+            supply_hint_rect: supply.as_ref().and_then(|item| item.hint),
             supply_edit_rect: supply.as_ref().map(|item| item.edit),
-            footer_rect,
+            footer_bar_rect,
+            footer_note_rect,
             buttons,
         }
     }
@@ -164,65 +169,74 @@ fn layout_header(
     margin: i32,
     content_w: i32,
 ) -> HeaderMetrics {
-    let progress_h = scale(4, dpi).max(3);
-    let progress_track_rect = rect(0, 0, width, progress_h);
-    let header_top = progress_track_rect.bottom;
-    let mut y = header_top + scale(16, dpi);
+    let progress_h = scale(3, dpi).max(3);
+    let progress_track = rect(0, 0, width, progress_h);
+    let mut y = progress_track.bottom + scale(18, dpi);
 
-    let badge_text = measure_single_line(hdc, fonts.badge.0, &spec.badge);
-    let badge_h = (badge_text.1 + scale(8, dpi)).max(scale(22, dpi));
-    let badge_w = (badge_text.0 + scale(20, dpi)).min(content_w - scale(96, dpi));
-    let badge_rect = rect(margin, y, margin + badge_w, y + badge_h);
+    let countdown_text = measure_single_line(hdc, fonts.countdown.0, "60s");
+    let countdown_w = (countdown_text.0 + scale(4, dpi)).max(scale(32, dpi));
+    let countdown_h = countdown_text.1;
 
-    let countdown_text = measure_single_line(hdc, fonts.countdown.0, "60s left");
-    let countdown_w = (countdown_text.0 + scale(20, dpi)).max(scale(84, dpi));
-    let countdown_h = (countdown_text.1 + scale(8, dpi)).max(badge_h);
-    let countdown_rect = rect(
+    let mode_notice = spec.mode_notice.as_ref().map(|notice| {
+        let size = measure_single_line(hdc, fonts.notice.0, notice);
+        let tag_h = (size.1 + scale(6, dpi)).max(scale(22, dpi));
+        let tag_w = (size.0 + scale(16, dpi)).min(content_w - countdown_w - scale(12, dpi));
+        let box_rect = rect(margin, y, margin + tag_w, y + tag_h);
+        y = box_rect.bottom + scale(10, dpi);
+        box_rect
+    });
+
+    let headline_max_w = if mode_notice.is_some() {
+        content_w
+    } else {
+        (content_w - countdown_w - scale(12, dpi)).max(scale(200, dpi))
+    };
+    let headline_h = measure_wrapped_height(hdc, fonts.headline.0, &spec.headline, headline_max_w);
+    let headline = rect(margin, y, margin + headline_max_w, y + headline_h);
+
+    let countdown_y = mode_notice.map_or(headline.top + scale(3, dpi), |notice_rect| {
+        notice_rect.top + (notice_rect.bottom - notice_rect.top - countdown_h) / 2
+    });
+    let countdown = rect(
         width - margin - countdown_w,
-        y,
+        countdown_y,
         width - margin,
-        y + countdown_h,
+        countdown_y + countdown_h,
     );
 
-    y = badge_rect.bottom.max(countdown_rect.bottom) + scale(10, dpi);
-    let headline_h = measure_wrapped_height(hdc, fonts.headline.0, &spec.headline, content_w);
-    let headline_rect = rect(margin, y, width - margin, y + headline_h);
-
-    y = headline_rect.bottom + scale(6, dpi);
+    y = headline.bottom + scale(6, dpi);
     let subtitle_h = measure_wrapped_height(hdc, fonts.subtitle.0, &spec.subtitle, content_w);
-    let subtitle_rect = rect(margin, y, width - margin, y + subtitle_h);
-    let header_rect = rect(0, header_top, width, subtitle_rect.bottom + scale(16, dpi));
+    let subtitle = rect(margin, y, width - margin, y + subtitle_h);
+    let bottom_divider_y = subtitle.bottom + scale(16, dpi);
 
     HeaderMetrics {
-        progress_track: progress_track_rect,
-        header: header_rect,
-        badge: badge_rect,
-        countdown: countdown_rect,
-        headline: headline_rect,
-        subtitle: subtitle_rect,
+        progress_track,
+        mode_notice,
+        countdown,
+        headline,
+        subtitle,
+        bottom_divider_y,
     }
 }
 
-fn layout_card(
+fn layout_rows(
     hdc: HDC,
     spec: &ApprovalDialogSpec,
     fonts: &WindowFonts,
     dpi: u32,
     width: i32,
     margin: i32,
-    header_bottom: i32,
-) -> (RECT, Vec<RowLayout>) {
-    let card_top = header_bottom + scale(16, dpi);
-    let card_pad_x = scale(LOGICAL_CARD_PAD_X, dpi);
-    let card_pad_y = scale(LOGICAL_CARD_PAD_Y, dpi);
+    top_divider_y: i32,
+) -> (Vec<RowLayout>, i32) {
     let label_col_w = scale(LOGICAL_LABEL_COL, dpi);
-    let value_left = margin + card_pad_x + label_col_w + scale(12, dpi);
-    let value_right = width - margin - card_pad_x;
-    let value_w = (value_right - value_left).max(scale(160, dpi));
+    let value_left = margin + label_col_w + scale(16, dpi);
+    let value_right = width - margin;
+    let value_w = (value_right - value_left).max(scale(180, dpi));
 
-    let mut row_y = card_top + card_pad_y;
+    let mut y = top_divider_y + scale(14, dpi);
     let mut rows = Vec::with_capacity(spec.rows.len());
     let row_gap = scale(9, dpi);
+    let label_baseline_nudge = scale(1, dpi);
     for (index, row) in spec.rows.iter().enumerate() {
         let font = if row.monospace {
             fonts.mono.0
@@ -231,50 +245,30 @@ fn layout_card(
         } else {
             fonts.value.0
         };
-        let inset = row.monospace && row.emphasize;
-        let box_pad_x = if inset { scale(8, dpi) } else { 0 };
-        let box_pad_y = if inset { scale(5, dpi) } else { 0 };
-        let text_w = (value_w - box_pad_x * 2).max(scale(120, dpi));
         let label_h = measure_single_line(hdc, fonts.label.0, &row.label).1;
-        let value_h = measure_wrapped_height(hdc, font, &row.value, text_w);
-        let row_inner_h = (value_h + box_pad_y * 2).max(label_h);
+        let value_h = measure_wrapped_height(hdc, font, &row.value, value_w);
+        let row_h = value_h.max(label_h + label_baseline_nudge);
 
         let label_rect = rect(
-            margin + card_pad_x,
-            row_y + box_pad_y,
-            margin + card_pad_x + label_col_w,
-            row_y + box_pad_y + label_h,
+            margin,
+            y + label_baseline_nudge,
+            margin + label_col_w,
+            y + label_baseline_nudge + label_h,
         );
-        let value_rect = rect(
-            value_left + box_pad_x,
-            row_y + box_pad_y,
-            value_right - box_pad_x,
-            row_y + box_pad_y + value_h,
-        );
-        let value_box_rect = inset.then(|| {
-            rect(
-                value_left,
-                row_y,
-                value_right,
-                row_y + value_h + box_pad_y * 2,
-            )
-        });
-
-        row_y += row_inner_h;
+        let value_rect = rect(value_left, y, value_right, y + value_h);
+        y += row_h;
         let divider_y = (index + 1 < spec.rows.len()).then(|| {
-            let div = row_y + row_gap;
-            row_y += row_gap * 2;
+            let div = y + row_gap;
+            y += row_gap * 2;
             div
         });
         rows.push(RowLayout {
             label_rect,
             value_rect,
-            value_box_rect,
             divider_y,
         });
     }
-    let card_rect = rect(margin, card_top, width - margin, row_y + card_pad_y);
-    (card_rect, rows)
+    (rows, y)
 }
 
 fn layout_banner(
@@ -289,11 +283,11 @@ fn layout_banner(
     let Some(banner) = &state.status_banner else {
         return (None, None);
     };
-    *y += scale(12, dpi);
-    let pad_x = scale(14, dpi);
-    let pad_y = scale(10, dpi);
-    let accent_offset = scale(10, dpi);
-    let text_left = margin + accent_offset + pad_x;
+    *y += scale(14, dpi);
+    let pad_x = scale(12, dpi);
+    let pad_y = scale(9, dpi);
+    let stripe_w = scale(3, dpi).max(3);
+    let text_left = margin + stripe_w + pad_x;
     let text_right = width - margin - pad_x;
     let text_h = measure_wrapped_height(
         hdc,
@@ -324,43 +318,25 @@ fn layout_supply(
     if !spec.show_supply_section {
         return None;
     }
-    *y += scale(12, dpi);
-    let pad_x = scale(14, dpi);
-    let pad_y = scale(11, dpi);
-    let inner_w = content_w - pad_x * 2;
-    let title_h = measure_single_line(
-        hdc,
-        fonts.label.0,
-        "MANUAL CREDENTIAL SUPPLY · CAPTURE EXCLUDED",
-    )
-    .1;
-    let hint_h = measure_wrapped_height(hdc, fonts.footer.0, &spec.supply_hint, inner_w);
-    let edit_h = scale(32, dpi);
+    let top_divider_y = *y + scale(14, dpi);
+    let title_top = top_divider_y + scale(14, dpi);
+    let title_h = measure_single_line(hdc, fonts.value_bold.0, "Manual credential").1;
+    let title = rect(margin, title_top, width - margin, title_top + title_h);
 
-    let title = rect(
-        margin + pad_x,
-        *y + pad_y,
-        width - margin - pad_x,
-        *y + pad_y + title_h,
-    );
-    let hint_top = title.bottom + scale(4, dpi);
-    let hint = rect(
-        margin + pad_x,
-        hint_top,
-        width - margin - pad_x,
-        hint_top + hint_h,
-    );
-    let edit_top = hint.bottom + scale(8, dpi);
-    let edit = rect(
-        margin + pad_x,
-        edit_top,
-        width - margin - pad_x,
-        edit_top + edit_h,
-    );
-    let panel = rect(margin, *y, width - margin, edit.bottom + pad_y);
-    *y = panel.bottom;
+    let mut cursor = title.bottom;
+    let hint = spec.supply_hint.as_ref().map(|text| {
+        let top = cursor + scale(4, dpi);
+        let h = measure_wrapped_height(hdc, fonts.footer.0, text, content_w);
+        cursor = top + h;
+        rect(margin, top, width - margin, cursor)
+    });
+
+    let edit_top = cursor + scale(8, dpi);
+    let edit_h = scale(30, dpi);
+    let edit = rect(margin, edit_top, width - margin, edit_top + edit_h);
+    *y = edit.bottom;
     Some(SupplyMetrics {
-        panel,
+        top_divider_y,
         title,
         hint,
         edit,
@@ -381,9 +357,9 @@ fn layout_buttons(
     content_w: i32,
     y: i32,
 ) -> (Vec<ButtonLayout>, i32) {
-    let button_h = scale(36, dpi);
+    let button_h = scale(34, dpi);
     let button_pad_x = scale(16, dpi);
-    let button_min_w = scale(88, dpi);
+    let button_min_w = scale(84, dpi);
     let button_gap = scale(10, dpi);
 
     let mut specs = vec![(ApprovalButtonKind::Approve, spec.approve_label.clone())];
@@ -500,46 +476,46 @@ mod tests {
 
     fn full_spec(show_supply_section: bool) -> ApprovalDialogSpec {
         ApprovalDialogSpec {
-            mode: ApprovalDialogMode::Credential,
+            mode: ApprovalDialogMode::SyntheticFixture,
             window_title: "teamy-broker item approval".into(),
-            badge: "CREDENTIAL REQUEST".into(),
-            headline: "Approve credential access".into(),
-            subtitle: "Fixed 15-minute hard lease from approval. Timing out denies.".into(),
+            mode_notice: Some("Test fixture — no vault read".into()),
+            headline: "Approve synthetic fixture?".into(),
+            subtitle: "No 1Password call or vault read occurs.".into(),
             rows: vec![
                 ApprovalMetadataRow {
-                    label: "REQUESTING APP".into(),
-                    value: "teamy-tts  (PID 4242)".into(),
+                    label: "App".into(),
+                    value: "teamy-tts (PID 4242)".into(),
                     monospace: false,
                     emphasize: true,
                 },
                 ApprovalMetadataRow {
-                    label: "SECRET REF".into(),
+                    label: "Secret".into(),
                     value: "op://YourVault/YourItem/credential".into(),
                     monospace: true,
                     emphasize: true,
                 },
                 ApprovalMetadataRow {
-                    label: "DESTINATION".into(),
+                    label: "Destination".into(),
                     value: "https://api.example.invalid/v1/text-to-speech/very-long-unbroken-segment-for-wrapping-check".into(),
                     monospace: true,
                     emphasize: false,
                 },
                 ApprovalMetadataRow {
-                    label: "PURPOSE".into(),
+                    label: "Purpose".into(),
                     value: "Synthesize high-definition narration audio for the local preview studio and verify multi-line layout wrapping cleanly.".into(),
                     monospace: false,
                     emphasize: false,
                 },
             ],
             initial_banner: Some(ApprovalStatusBanner {
-                tone: BannerTone::Info,
-                text: "Choose desktop 1Password, masked manual supply, or Deny.".into(),
+                tone: BannerTone::Warning,
+                text: "Test fixture only: enter teamy-fixture-input-v1 or use fixture provider.".into(),
             }),
-            approve_label: "Use desktop 1Password".into(),
+            approve_label: "Use fixture provider".into(),
             deny_label: "Deny".into(),
-            supply_label: "Send entered credential".into(),
-            supply_hint: "Masked manual entry (capture-excluded).".into(),
-            footer_note: "Cooperative same-user boundary. Closing or timing out denies.".into(),
+            supply_label: "Send credential".into(),
+            supply_hint: Some("Fixture accepts teamy-fixture-input-v1 only.".into()),
+            footer_note: "Esc closes desktop only. Deny cancels both devices.".into(),
             show_supply_section,
         }
     }
@@ -553,20 +529,20 @@ mod tests {
             let layout = WindowLayout::compute(&spec, &state, dpi, &fonts);
 
             assert_eq!(layout.client_width, scale(LOGICAL_WIDTH, dpi));
-            assert!(layout.client_height > layout.header_rect.bottom);
-            assert!(layout.header_rect.bottom < layout.card_rect.top);
+            assert!(layout.client_height > layout.header_divider_y);
+            let last_row = layout.rows.last().expect("rows expected");
             let banner = layout.banner_rect.expect("banner expected");
-            assert!(layout.card_rect.bottom < banner.top);
-            let supply = layout.supply_panel_rect.expect("supply expected");
-            assert!(banner.bottom < supply.top);
-            assert!(supply.bottom < layout.footer_rect.top);
+            assert!(last_row.value_rect.bottom < banner.top);
+            let supply_edit = layout.supply_edit_rect.expect("supply expected");
+            assert!(banner.bottom < supply_edit.top);
+            assert!(supply_edit.bottom < layout.footer_bar_rect.top);
             assert_eq!(layout.buttons.len(), 3);
             for pair in layout.buttons.windows(2) {
                 assert!(pair[0].rect.right < pair[1].rect.left);
                 assert_eq!(pair[0].rect.top, pair[1].rect.top);
             }
             for button in &layout.buttons {
-                assert!(button.rect.top > layout.footer_rect.bottom);
+                assert!(button.rect.top > layout.footer_note_rect.bottom);
                 assert!(button.rect.bottom < layout.client_height);
                 assert!(button.rect.left >= 0 && button.rect.right <= layout.client_width);
                 let center_x = i32::midpoint(button.rect.left, button.rect.right);

@@ -28,6 +28,17 @@ pub(crate) const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
 }
 
+/// Linearly blend `fg` over `bg` using an 8-bit coverage value (`0` = `bg`, `255` = `fg`).
+#[must_use]
+pub(crate) const fn blend_rgb(fg: u32, bg: u32, alpha: u8) -> u32 {
+    let a = alpha as u32;
+    let inv = 255 - a;
+    let r = (((fg & 0xFF) * a) + ((bg & 0xFF) * inv) + 127) / 255;
+    let g = ((((fg >> 8) & 0xFF) * a) + (((bg >> 8) & 0xFF) * inv) + 127) / 255;
+    let b = ((((fg >> 16) & 0xFF) * a) + (((bg >> 16) & 0xFF) * inv) + 127) / 255;
+    (r & 0xFF) | ((g & 0xFF) << 8) | ((b & 0xFF) << 16)
+}
+
 /// Scale a 96-DPI logical pixel measurement to the window's physical DPI.
 #[must_use]
 pub(crate) fn scale(logical_px: i32, dpi: u32) -> i32 {
@@ -39,47 +50,45 @@ pub(crate) fn scale(logical_px: i32, dpi: u32) -> i32 {
     }
 }
 
-/// Convert a tenth-of-a-point font size (e.g. `145` = `14.5pt`) to negative Win32 character height.
+/// Convert a tenth-of-a-point font size (e.g. `140` = `14.0pt`) to negative Win32 character height.
 #[must_use]
 pub(crate) fn font_height(deci_points: i32, dpi: u32) -> i32 {
     let clamped = i32::try_from(dpi.clamp(72, 480)).unwrap_or(96);
     -((deci_points * clamped + 360) / 720)
 }
 
-pub(crate) const COLOR_BG: u32 = rgb(14, 19, 29);
-pub(crate) const COLOR_HEADER_BG: u32 = rgb(20, 27, 41);
-pub(crate) const COLOR_CARD_BG: u32 = rgb(25, 34, 51);
-pub(crate) const COLOR_INSET_BG: u32 = rgb(15, 21, 34);
-pub(crate) const COLOR_CARD_BORDER: u32 = rgb(44, 57, 81);
-pub(crate) const COLOR_DIVIDER: u32 = rgb(36, 48, 70);
-pub(crate) const COLOR_TEXT_PRIMARY: u32 = rgb(241, 245, 249);
-pub(crate) const COLOR_TEXT_SECONDARY: u32 = rgb(203, 213, 225);
-pub(crate) const COLOR_TEXT_MUTED: u32 = rgb(148, 163, 184);
-pub(crate) const COLOR_FOCUS_RING: u32 = rgb(147, 197, 253);
+// Restrained native Windows 11 dark-mode neutral palette.
+pub(crate) const COLOR_BG: u32 = rgb(30, 30, 30);
+pub(crate) const COLOR_FOOTER_BG: u32 = rgb(24, 24, 24);
+pub(crate) const COLOR_INPUT_BG: u32 = rgb(20, 20, 20);
+pub(crate) const COLOR_INPUT_BORDER: u32 = rgb(69, 69, 69);
+pub(crate) const COLOR_DIVIDER: u32 = rgb(46, 46, 46);
+pub(crate) const COLOR_TEXT_PRIMARY: u32 = rgb(243, 243, 243);
+pub(crate) const COLOR_TEXT_SECONDARY: u32 = rgb(200, 200, 200);
+pub(crate) const COLOR_TEXT_MUTED: u32 = rgb(150, 150, 150);
+pub(crate) const COLOR_FOCUS_RING: u32 = rgb(235, 235, 235);
 
-pub(crate) const COLOR_PROGRESS_TRACK: u32 = rgb(30, 41, 59);
-pub(crate) const COLOR_WARN_AMBER: u32 = rgb(245, 158, 11);
-pub(crate) const COLOR_DANGER_ROSE: u32 = rgb(239, 68, 68);
+pub(crate) const COLOR_PROGRESS_TRACK: u32 = rgb(44, 44, 44);
+pub(crate) const COLOR_WARN_AMBER: u32 = rgb(224, 163, 54);
+pub(crate) const COLOR_DANGER_RED: u32 = rgb(224, 82, 82);
 
-pub(crate) const COLOR_SUPPLY_NORMAL: u32 = rgb(15, 118, 110);
-pub(crate) const COLOR_SUPPLY_HOVER: u32 = rgb(20, 150, 138);
-pub(crate) const COLOR_SUPPLY_PRESSED: u32 = rgb(17, 94, 89);
+pub(crate) const COLOR_SECONDARY_NORMAL: u32 = rgb(43, 43, 43);
+pub(crate) const COLOR_SECONDARY_HOVER: u32 = rgb(54, 54, 54);
+pub(crate) const COLOR_SECONDARY_PRESSED: u32 = rgb(36, 36, 36);
+pub(crate) const COLOR_SECONDARY_BORDER: u32 = rgb(78, 78, 78);
 
-pub(crate) const COLOR_DENY_NORMAL: u32 = rgb(38, 49, 70);
-pub(crate) const COLOR_DENY_HOVER: u32 = rgb(54, 68, 94);
-pub(crate) const COLOR_DENY_PRESSED: u32 = rgb(30, 40, 58);
-pub(crate) const COLOR_DENY_BORDER: u32 = rgb(88, 106, 138);
+pub(crate) const COLOR_DISABLED_BG: u32 = rgb(36, 36, 36);
+pub(crate) const COLOR_DISABLED_TEXT: u32 = rgb(110, 110, 110);
+pub(crate) const COLOR_DISABLED_BORDER: u32 = rgb(52, 52, 52);
 
-pub(crate) const COLOR_DISABLED_BG: u32 = rgb(28, 36, 52);
-pub(crate) const COLOR_DISABLED_TEXT: u32 = rgb(100, 116, 139);
-pub(crate) const COLOR_DISABLED_BORDER: u32 = rgb(44, 54, 74);
-
-/// Mode-dependent accent palette.
+/// Mode-dependent restrained accent colors.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ModePalette {
-    pub accent: u32,
-    pub badge_bg: u32,
-    pub badge_text: u32,
+    pub progress_accent: u32,
+    pub window_border: u32,
+    pub notice_bg: u32,
+    pub notice_border: u32,
+    pub notice_text: u32,
     pub primary_normal: u32,
     pub primary_hover: u32,
     pub primary_pressed: u32,
@@ -89,37 +98,32 @@ pub(crate) struct ModePalette {
 pub(crate) const fn mode_palette(mode: ApprovalDialogMode) -> ModePalette {
     match mode {
         ApprovalDialogMode::Credential => ModePalette {
-            accent: rgb(56, 189, 248),
-            badge_bg: rgb(18, 44, 68),
-            badge_text: rgb(125, 211, 252),
-            primary_normal: rgb(37, 99, 235),
-            primary_hover: rgb(59, 130, 246),
-            primary_pressed: rgb(29, 78, 216),
+            progress_accent: rgb(76, 194, 255),
+            window_border: rgb(62, 62, 62),
+            notice_bg: rgb(38, 38, 38),
+            notice_border: rgb(68, 68, 68),
+            notice_text: COLOR_TEXT_SECONDARY,
+            primary_normal: rgb(0, 120, 212),
+            primary_hover: rgb(22, 134, 222),
+            primary_pressed: rgb(0, 102, 180),
         },
-        ApprovalDialogMode::SyntheticFixture => ModePalette {
-            accent: rgb(245, 158, 11),
-            badge_bg: rgb(66, 42, 14),
-            badge_text: rgb(253, 224, 71),
-            primary_normal: rgb(217, 119, 6),
-            primary_hover: rgb(245, 158, 11),
-            primary_pressed: rgb(180, 83, 9),
-        },
-        ApprovalDialogMode::PreviewDummy => ModePalette {
-            accent: rgb(167, 139, 250),
-            badge_bg: rgb(46, 30, 74),
-            badge_text: rgb(216, 180, 254),
-            primary_normal: rgb(124, 58, 237),
-            primary_hover: rgb(139, 92, 246),
-            primary_pressed: rgb(109, 40, 217),
+        ApprovalDialogMode::SyntheticFixture | ApprovalDialogMode::PreviewDummy => ModePalette {
+            progress_accent: rgb(217, 155, 38),
+            window_border: rgb(155, 112, 34),
+            notice_bg: rgb(52, 41, 22),
+            notice_border: rgb(120, 88, 30),
+            notice_text: rgb(245, 215, 138),
+            primary_normal: rgb(176, 118, 18),
+            primary_hover: rgb(196, 134, 26),
+            primary_pressed: rgb(148, 98, 14),
         },
     }
 }
 
-/// Colors for a status banner tone.
+/// Colors for a dynamic status line.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BannerPalette {
     pub bg: u32,
-    pub border: u32,
     pub accent: u32,
     pub text: u32,
 }
@@ -128,22 +132,19 @@ pub(crate) struct BannerPalette {
 pub(crate) const fn banner_palette(tone: BannerTone) -> BannerPalette {
     match tone {
         BannerTone::Info => BannerPalette {
-            bg: rgb(19, 34, 56),
-            border: rgb(41, 74, 118),
-            accent: rgb(56, 189, 248),
-            text: rgb(186, 230, 253),
+            bg: rgb(35, 42, 50),
+            accent: rgb(76, 194, 255),
+            text: rgb(214, 232, 245),
         },
         BannerTone::Warning => BannerPalette {
-            bg: rgb(52, 36, 16),
-            border: rgb(120, 78, 22),
-            accent: rgb(245, 158, 11),
-            text: rgb(254, 240, 138),
+            bg: rgb(48, 40, 24),
+            accent: rgb(224, 163, 54),
+            text: rgb(245, 222, 162),
         },
         BannerTone::Error => BannerPalette {
-            bg: rgb(58, 24, 30),
-            border: rgb(138, 45, 58),
-            accent: rgb(248, 113, 113),
-            text: rgb(254, 202, 202),
+            bg: rgb(52, 30, 32),
+            accent: rgb(224, 82, 82),
+            text: rgb(246, 196, 196),
         },
     }
 }
@@ -245,7 +246,7 @@ impl Drop for OwnedMemDc {
 /// Complete DPI-scaled GDI font set owned by one approval window instance.
 #[derive(Debug)]
 pub(crate) struct WindowFonts {
-    pub badge: OwnedFont,
+    pub notice: OwnedFont,
     pub headline: OwnedFont,
     pub subtitle: OwnedFont,
     pub label: OwnedFont,
@@ -260,14 +261,14 @@ pub(crate) struct WindowFonts {
 impl WindowFonts {
     pub fn for_dpi(dpi: u32) -> Self {
         Self {
-            badge: OwnedFont::create("Segoe UI", 80, FW_BOLD, dpi),
-            headline: OwnedFont::create("Segoe UI", 145, FW_SEMIBOLD, dpi),
+            notice: OwnedFont::create("Segoe UI", 85, FW_SEMIBOLD, dpi),
+            headline: OwnedFont::create("Segoe UI", 135, FW_SEMIBOLD, dpi),
             subtitle: OwnedFont::create("Segoe UI", 95, FW_NORMAL, dpi),
-            label: OwnedFont::create("Segoe UI", 80, FW_SEMIBOLD, dpi),
+            label: OwnedFont::create("Segoe UI", 90, FW_NORMAL, dpi),
             value: OwnedFont::create("Segoe UI", 95, FW_NORMAL, dpi),
             value_bold: OwnedFont::create("Segoe UI", 95, FW_SEMIBOLD, dpi),
             mono: OwnedFont::create("Consolas", 95, FW_NORMAL, dpi),
-            countdown: OwnedFont::create("Consolas", 100, FW_BOLD, dpi),
+            countdown: OwnedFont::create("Consolas", 95, FW_BOLD, dpi),
             button: OwnedFont::create("Segoe UI", 95, FW_SEMIBOLD, dpi),
             footer: OwnedFont::create("Segoe UI", 85, FW_NORMAL, dpi),
         }
@@ -279,7 +280,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scale_and_font_height_respect_common_windows_dpi_steps() {
+    fn scale_font_height_and_blend_work_across_dpi_steps() {
         assert_eq!(scale(100, 96), 100);
         assert_eq!(scale(100, 120), 125);
         assert_eq!(scale(100, 144), 150);
@@ -288,5 +289,17 @@ mod tests {
         assert_eq!(font_height(90, 96), -12);
         assert_eq!(font_height(90, 144), -18);
         assert_eq!(rgb(0x12, 0x34, 0x56), 0x0056_3412);
+        assert_eq!(
+            blend_rgb(rgb(255, 0, 100), rgb(0, 200, 100), 0),
+            rgb(0, 200, 100)
+        );
+        assert_eq!(
+            blend_rgb(rgb(255, 0, 100), rgb(0, 200, 100), 255),
+            rgb(255, 0, 100)
+        );
+        assert_eq!(
+            blend_rgb(rgb(200, 100, 0), rgb(100, 200, 0), 128),
+            rgb(150, 150, 0)
+        );
     }
 }

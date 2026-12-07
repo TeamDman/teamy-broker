@@ -6,24 +6,20 @@ use super::approval_window_layout::ButtonLayout;
 use super::approval_window_layout::WindowLayout;
 use super::approval_window_layout::rect;
 use super::approval_window_theme::COLOR_BG;
-use super::approval_window_theme::COLOR_CARD_BG;
-use super::approval_window_theme::COLOR_CARD_BORDER;
-use super::approval_window_theme::COLOR_DANGER_ROSE;
-use super::approval_window_theme::COLOR_DENY_BORDER;
-use super::approval_window_theme::COLOR_DENY_HOVER;
-use super::approval_window_theme::COLOR_DENY_NORMAL;
-use super::approval_window_theme::COLOR_DENY_PRESSED;
+use super::approval_window_theme::COLOR_DANGER_RED;
 use super::approval_window_theme::COLOR_DISABLED_BG;
 use super::approval_window_theme::COLOR_DISABLED_BORDER;
 use super::approval_window_theme::COLOR_DISABLED_TEXT;
 use super::approval_window_theme::COLOR_DIVIDER;
 use super::approval_window_theme::COLOR_FOCUS_RING;
-use super::approval_window_theme::COLOR_HEADER_BG;
-use super::approval_window_theme::COLOR_INSET_BG;
+use super::approval_window_theme::COLOR_FOOTER_BG;
+use super::approval_window_theme::COLOR_INPUT_BG;
+use super::approval_window_theme::COLOR_INPUT_BORDER;
 use super::approval_window_theme::COLOR_PROGRESS_TRACK;
-use super::approval_window_theme::COLOR_SUPPLY_HOVER;
-use super::approval_window_theme::COLOR_SUPPLY_NORMAL;
-use super::approval_window_theme::COLOR_SUPPLY_PRESSED;
+use super::approval_window_theme::COLOR_SECONDARY_BORDER;
+use super::approval_window_theme::COLOR_SECONDARY_HOVER;
+use super::approval_window_theme::COLOR_SECONDARY_NORMAL;
+use super::approval_window_theme::COLOR_SECONDARY_PRESSED;
 use super::approval_window_theme::COLOR_TEXT_MUTED;
 use super::approval_window_theme::COLOR_TEXT_PRIMARY;
 use super::approval_window_theme::COLOR_TEXT_SECONDARY;
@@ -34,6 +30,7 @@ use super::approval_window_theme::OwnedMemDc;
 use super::approval_window_theme::OwnedPen;
 use super::approval_window_theme::WindowFonts;
 use super::approval_window_theme::banner_palette;
+use super::approval_window_theme::blend_rgb;
 use super::approval_window_theme::mode_palette;
 use super::approval_window_theme::scale;
 use super::identity;
@@ -45,6 +42,7 @@ use windows_sys::Win32::Graphics::Gdi::DT_CENTER;
 use windows_sys::Win32::Graphics::Gdi::DT_EDITCONTROL;
 use windows_sys::Win32::Graphics::Gdi::DT_LEFT;
 use windows_sys::Win32::Graphics::Gdi::DT_NOPREFIX;
+use windows_sys::Win32::Graphics::Gdi::DT_RIGHT;
 use windows_sys::Win32::Graphics::Gdi::DT_SINGLELINE;
 use windows_sys::Win32::Graphics::Gdi::DT_VCENTER;
 use windows_sys::Win32::Graphics::Gdi::DT_WORDBREAK;
@@ -105,6 +103,58 @@ pub(crate) fn paint(
     unsafe { SelectObject(mem_dc.0, old_bitmap) };
 }
 
+/// Zero-overdraw sub-pixel paint of the top countdown progress strip.
+///
+/// Called both inside full repaints and on fast partial-dirty-rect 60 FPS frames.
+pub(crate) fn paint_progress_strip(
+    hdc: HDC,
+    spec: &ApprovalDialogSpec,
+    state: &DialogUiState,
+    layout: &WindowLayout,
+) {
+    let track = layout.progress_track_rect;
+    let track_w = track.right - track.left;
+    if hdc.is_null() || track_w <= 0 || track.bottom <= track.top {
+        return;
+    }
+    let palette = mode_palette(spec.mode);
+    let countdown_secs = state.countdown_seconds();
+    let progress_color = if countdown_secs <= 7 {
+        COLOR_DANGER_RED
+    } else if countdown_secs <= 15 {
+        COLOR_WARN_AMBER
+    } else {
+        palette.progress_accent
+    };
+    let (full_px, edge_alpha) = state.progress_subpixel(track_w);
+    let filled_end = (track.left + full_px).min(track.right);
+    if filled_end > track.left {
+        fill_solid(
+            hdc,
+            rect(track.left, track.top, filled_end, track.bottom),
+            progress_color,
+        );
+    }
+    let remainder_left = if edge_alpha > 0 && filled_end < track.right {
+        let edge_color = blend_rgb(progress_color, COLOR_PROGRESS_TRACK, edge_alpha);
+        fill_solid(
+            hdc,
+            rect(filled_end, track.top, filled_end + 1, track.bottom),
+            edge_color,
+        );
+        filled_end + 1
+    } else {
+        filled_end
+    };
+    if remainder_left < track.right {
+        fill_solid(
+            hdc,
+            rect(remainder_left, track.top, track.right, track.bottom),
+            COLOR_PROGRESS_TRACK,
+        );
+    }
+}
+
 pub(crate) fn draw_scene(
     hdc: HDC,
     spec: &ApprovalDialogSpec,
@@ -120,19 +170,10 @@ pub(crate) fn draw_scene(
         COLOR_BG,
     );
     draw_header(hdc, spec, state, layout, fonts);
-    draw_metadata_card(hdc, spec, layout, fonts);
+    draw_metadata_rows(hdc, spec, layout, fonts);
     draw_banner(hdc, state, layout, fonts);
-    draw_supply_panel(hdc, spec, state, layout, fonts);
-    draw_text_wrapped(
-        hdc,
-        fonts.footer.0,
-        &spec.footer_note,
-        layout.footer_rect,
-        COLOR_TEXT_MUTED,
-    );
-    for button in &layout.buttons {
-        draw_button(hdc, button, spec, state, fonts, layout.dpi);
-    }
+    draw_supply_section(hdc, spec, state, layout, fonts);
+    draw_footer_bar(hdc, spec, state, layout, fonts);
 }
 
 fn draw_header(
@@ -144,82 +185,46 @@ fn draw_header(
 ) {
     let palette = mode_palette(spec.mode);
     let dpi = layout.dpi;
-    fill_solid(hdc, layout.header_rect, COLOR_HEADER_BG);
-    fill_solid(
-        hdc,
-        rect(
-            0,
-            layout.header_rect.bottom - scale(1, dpi).max(1),
-            layout.client_width,
-            layout.header_rect.bottom,
-        ),
-        COLOR_DIVIDER,
-    );
-    fill_solid(hdc, layout.progress_track_rect, COLOR_PROGRESS_TRACK);
+    let margin = layout.headline_rect.left;
+    let line_h = scale(1, dpi).max(1);
 
-    let per_mille = i32::try_from(state.progress_per_mille()).unwrap_or(0);
-    let fill_w = (layout.client_width * per_mille) / 1_000;
-    let countdown_secs = state.countdown_seconds();
-    let progress_color = if countdown_secs <= 7 {
-        COLOR_DANGER_ROSE
-    } else if countdown_secs <= 15 {
-        COLOR_WARN_AMBER
-    } else {
-        palette.accent
-    };
-    if fill_w > 0 {
-        fill_solid(
+    paint_progress_strip(hdc, spec, state, layout);
+
+    if let (Some(notice), Some(notice_rect)) = (&spec.mode_notice, layout.mode_notice_rect) {
+        draw_rounded_box(
             hdc,
-            rect(
-                layout.progress_track_rect.left,
-                layout.progress_track_rect.top,
-                fill_w,
-                layout.progress_track_rect.bottom,
-            ),
-            progress_color,
+            notice_rect,
+            scale(4, dpi).max(2),
+            palette.notice_bg,
+            palette.notice_border,
+            line_h,
+        );
+        draw_text_centered(
+            hdc,
+            fonts.notice.0,
+            notice,
+            notice_rect,
+            palette.notice_text,
         );
     }
 
-    let pill_radius = scale(10, dpi);
-    draw_rounded_box(
-        hdc,
-        layout.badge_rect,
-        pill_radius,
-        palette.badge_bg,
-        palette.accent,
-        scale(1, dpi).max(1),
-    );
-    draw_text_centered(
-        hdc,
-        fonts.badge.0,
-        &spec.badge,
-        layout.badge_rect,
-        palette.badge_text,
-    );
-
-    let countdown_text = format!("{countdown_secs}s left");
-    let (countdown_border, countdown_fg) = if countdown_secs <= 7 {
-        (COLOR_DANGER_ROSE, COLOR_DANGER_ROSE)
+    let countdown_secs = state.countdown_seconds();
+    let countdown_text = format!("{countdown_secs}s");
+    let countdown_fg = if countdown_secs <= 7 {
+        COLOR_DANGER_RED
     } else if countdown_secs <= 15 {
-        (COLOR_WARN_AMBER, COLOR_WARN_AMBER)
+        COLOR_WARN_AMBER
     } else {
-        (COLOR_CARD_BORDER, COLOR_TEXT_SECONDARY)
+        COLOR_TEXT_MUTED
     };
-    draw_rounded_box(
-        hdc,
-        layout.countdown_rect,
-        pill_radius,
-        COLOR_INSET_BG,
-        countdown_border,
-        scale(1, dpi).max(1),
-    );
-    draw_text_centered(
+    draw_text_single_right(
         hdc,
         fonts.countdown.0,
         &countdown_text,
         layout.countdown_rect,
         countdown_fg,
     );
+
     draw_text_wrapped(
         hdc,
         fonts.headline.0,
@@ -234,23 +239,27 @@ fn draw_header(
         layout.subtitle_rect,
         COLOR_TEXT_SECONDARY,
     );
+    fill_solid(
+        hdc,
+        rect(
+            margin,
+            layout.header_divider_y,
+            layout.client_width - margin,
+            layout.header_divider_y + line_h,
+        ),
+        COLOR_DIVIDER,
+    );
 }
 
-fn draw_metadata_card(
+fn draw_metadata_rows(
     hdc: HDC,
     spec: &ApprovalDialogSpec,
     layout: &WindowLayout,
     fonts: &WindowFonts,
 ) {
     let dpi = layout.dpi;
-    draw_rounded_box(
-        hdc,
-        layout.card_rect,
-        scale(12, dpi),
-        COLOR_CARD_BG,
-        COLOR_CARD_BORDER,
-        scale(1, dpi).max(1),
-    );
+    let line_h = scale(1, dpi).max(1);
+    let margin = layout.headline_rect.left;
     for (row_spec, row_layout) in spec.rows.iter().zip(&layout.rows) {
         draw_text_single_left(
             hdc,
@@ -259,16 +268,6 @@ fn draw_metadata_card(
             row_layout.label_rect,
             COLOR_TEXT_MUTED,
         );
-        if let Some(box_rect) = row_layout.value_box_rect {
-            draw_rounded_box(
-                hdc,
-                box_rect,
-                scale(6, dpi),
-                COLOR_INSET_BG,
-                COLOR_DIVIDER,
-                scale(1, dpi).max(1),
-            );
-        }
         let value_font = if row_spec.monospace {
             fonts.mono.0
         } else if row_spec.emphasize {
@@ -289,14 +288,13 @@ fn draw_metadata_card(
             value_color,
         );
         if let Some(divider_y) = row_layout.divider_y {
-            let pad = scale(14, dpi);
             fill_solid(
                 hdc,
                 rect(
-                    layout.card_rect.left + pad,
+                    margin,
                     divider_y,
-                    layout.card_rect.right - pad,
-                    divider_y + scale(1, dpi).max(1),
+                    layout.client_width - margin,
+                    divider_y + line_h,
                 ),
                 COLOR_DIVIDER,
             );
@@ -314,71 +312,58 @@ fn draw_banner(hdc: HDC, state: &DialogUiState, layout: &WindowLayout, fonts: &W
     };
     let dpi = layout.dpi;
     let tone = banner_palette(banner.tone);
-    draw_rounded_box(
-        hdc,
-        box_rect,
-        scale(8, dpi),
-        tone.bg,
-        tone.border,
-        scale(1, dpi).max(1),
-    );
-    let inset_x = scale(7, dpi);
-    let inset_y = scale(6, dpi);
-    let stripe_w = scale(4, dpi).max(3);
-    draw_rounded_box(
+    let stripe_w = scale(3, dpi).max(3);
+    fill_solid(hdc, box_rect, tone.bg);
+    fill_solid(
         hdc,
         rect(
-            box_rect.left + inset_x,
-            box_rect.top + inset_y,
-            box_rect.left + inset_x + stripe_w,
-            box_rect.bottom - inset_y,
+            box_rect.left,
+            box_rect.top,
+            box_rect.left + stripe_w,
+            box_rect.bottom,
         ),
-        scale(2, dpi).max(1),
         tone.accent,
-        tone.accent,
-        1,
     );
     draw_text_wrapped(hdc, fonts.subtitle.0, &banner.text, txt_rect, tone.text);
 }
 
-fn draw_supply_panel(
+fn draw_supply_section(
     hdc: HDC,
     spec: &ApprovalDialogSpec,
     state: &DialogUiState,
     layout: &WindowLayout,
     fonts: &WindowFonts,
 ) {
-    let (Some(panel_rect), Some(title_rect), Some(hint_rect), Some(edit_rect)) = (
-        layout.supply_panel_rect,
+    let (Some(divider_y), Some(title_rect), Some(edit_rect)) = (
+        layout.supply_divider_y,
         layout.supply_title_rect,
-        layout.supply_hint_rect,
         layout.supply_edit_rect,
     ) else {
         return;
     };
     let dpi = layout.dpi;
-    draw_rounded_box(
+    let line_h = scale(1, dpi).max(1);
+    let margin = layout.headline_rect.left;
+    fill_solid(
         hdc,
-        panel_rect,
-        scale(10, dpi),
-        COLOR_CARD_BG,
-        COLOR_CARD_BORDER,
-        scale(1, dpi).max(1),
+        rect(
+            margin,
+            divider_y,
+            layout.client_width - margin,
+            divider_y + line_h,
+        ),
+        COLOR_DIVIDER,
     );
     draw_text_single_left(
         hdc,
-        fonts.label.0,
-        "MANUAL CREDENTIAL SUPPLY · CAPTURE EXCLUDED",
+        fonts.value_bold.0,
+        "Manual credential",
         title_rect,
-        COLOR_TEXT_MUTED,
+        COLOR_TEXT_PRIMARY,
     );
-    draw_text_wrapped(
-        hdc,
-        fonts.footer.0,
-        &spec.supply_hint,
-        hint_rect,
-        COLOR_TEXT_SECONDARY,
-    );
+    if let (Some(hint), Some(hint_rect)) = (&spec.supply_hint, layout.supply_hint_rect) {
+        draw_text_wrapped(hdc, fonts.footer.0, hint, hint_rect, COLOR_TEXT_MUTED);
+    }
     let input_focused = state.focused == FocusTarget::SecretInput;
     let frame_pad = scale(2, dpi).max(1);
     draw_rounded_box(
@@ -389,19 +374,51 @@ fn draw_supply_panel(
             edit_rect.right + frame_pad,
             edit_rect.bottom + frame_pad,
         ),
-        scale(6, dpi),
-        COLOR_INSET_BG,
+        scale(4, dpi).max(2),
+        COLOR_INPUT_BG,
         if input_focused {
             COLOR_FOCUS_RING
         } else {
-            COLOR_CARD_BORDER
+            COLOR_INPUT_BORDER
         },
         if input_focused {
             scale(2, dpi).max(2)
         } else {
-            scale(1, dpi).max(1)
+            line_h
         },
     );
+}
+
+fn draw_footer_bar(
+    hdc: HDC,
+    spec: &ApprovalDialogSpec,
+    state: &DialogUiState,
+    layout: &WindowLayout,
+    fonts: &WindowFonts,
+) {
+    let dpi = layout.dpi;
+    let line_h = scale(1, dpi).max(1);
+    fill_solid(hdc, layout.footer_bar_rect, COLOR_FOOTER_BG);
+    fill_solid(
+        hdc,
+        rect(
+            0,
+            layout.footer_bar_rect.top,
+            layout.client_width,
+            layout.footer_bar_rect.top + line_h,
+        ),
+        COLOR_DIVIDER,
+    );
+    draw_text_wrapped(
+        hdc,
+        fonts.footer.0,
+        &spec.footer_note,
+        layout.footer_note_rect,
+        COLOR_TEXT_MUTED,
+    );
+    for button in &layout.buttons {
+        draw_button(hdc, button, spec, state, fonts, dpi);
+    }
 }
 
 fn draw_button(
@@ -430,25 +447,15 @@ fn draw_button(
                 };
                 (bg, bg, COLOR_TEXT_PRIMARY)
             }
-            ApprovalButtonKind::Supply => {
+            ApprovalButtonKind::Supply | ApprovalButtonKind::Deny => {
                 let bg = if pressed {
-                    COLOR_SUPPLY_PRESSED
+                    COLOR_SECONDARY_PRESSED
                 } else if hovered {
-                    COLOR_SUPPLY_HOVER
+                    COLOR_SECONDARY_HOVER
                 } else {
-                    COLOR_SUPPLY_NORMAL
+                    COLOR_SECONDARY_NORMAL
                 };
-                (bg, bg, COLOR_TEXT_PRIMARY)
-            }
-            ApprovalButtonKind::Deny => {
-                let bg = if pressed {
-                    COLOR_DENY_PRESSED
-                } else if hovered {
-                    COLOR_DENY_HOVER
-                } else {
-                    COLOR_DENY_NORMAL
-                };
-                (bg, COLOR_DENY_BORDER, COLOR_TEXT_PRIMARY)
+                (bg, COLOR_SECONDARY_BORDER, COLOR_TEXT_PRIMARY)
             }
         }
     } else {
@@ -459,7 +466,7 @@ fn draw_button(
         )
     };
 
-    let radius = scale(8, dpi);
+    let radius = scale(4, dpi).max(2);
     if focused {
         let halo_pad = scale(3, dpi).max(3);
         let halo_width = scale(2, dpi).max(2);
@@ -472,7 +479,7 @@ fn draw_button(
                 button.rect.bottom + halo_pad,
             ),
             radius + scale(2, dpi),
-            COLOR_BG,
+            COLOR_FOOTER_BG,
             COLOR_FOCUS_RING,
             halo_width,
         );
@@ -562,6 +569,27 @@ fn draw_text_single_left(hdc: HDC, font: HFONT, text: &str, mut area: RECT, colo
             len,
             &raw mut area,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        )
+    };
+    // SAFETY: restores the DC's prior font.
+    unsafe { SelectObject(hdc, old_font) };
+}
+
+fn draw_text_single_right(hdc: HDC, font: HFONT, text: &str, mut area: RECT, color: u32) {
+    let wide = identity::wide(text);
+    // SAFETY: selects our owned font into our owned DC.
+    let old_font = unsafe { SelectObject(hdc, font) };
+    // SAFETY: sets text foreground color on our owned DC.
+    unsafe { SetTextColor(hdc, color) };
+    let len = i32::try_from(wide.len().saturating_sub(1)).unwrap_or(0);
+    // SAFETY: `wide` and `area` stay live for the synchronous GDI draw call.
+    let _ = unsafe {
+        DrawTextW(
+            hdc,
+            wide.as_ptr(),
+            len,
+            &raw mut area,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         )
     };
     // SAFETY: restores the DC's prior font.
@@ -675,17 +703,18 @@ mod tests {
     use super::*;
     use crate::platform::approval_dialog_model::ApprovalDialogMode;
     use crate::platform::approval_dialog_model::ApprovalMetadataRow;
+    use crate::platform::approval_dialog_model::TOTAL_TIMEOUT_US;
 
     #[test]
-    fn offscreen_paint_produces_non_uniform_bmp_frame() {
+    fn offscreen_paint_renders_subpixel_progress_edge_and_content() {
         let spec = ApprovalDialogSpec {
             mode: ApprovalDialogMode::Credential,
             window_title: "teamy-broker item approval".into(),
-            badge: "CREDENTIAL REQUEST".into(),
-            headline: "Approve credential access".into(),
-            subtitle: "Fixed 15-minute hard lease from approval.".into(),
+            mode_notice: None,
+            headline: "Allow teamy-tts to read this secret?".into(),
+            subtitle: "15-minute lease from approval. Does not renew on use.".into(),
             rows: vec![ApprovalMetadataRow {
-                label: "SECRET REF".into(),
+                label: "Secret".into(),
                 value: "op://YourVault/YourItem/credential".into(),
                 monospace: true,
                 emphasize: true,
@@ -693,22 +722,30 @@ mod tests {
             initial_banner: None,
             approve_label: "Use desktop 1Password".into(),
             deny_label: "Deny".into(),
-            supply_label: "Send entered credential".into(),
-            supply_hint: "Masked input".into(),
-            footer_note: "Closing or timing out denies.".into(),
+            supply_label: "Send credential".into(),
+            supply_hint: None,
+            footer_note: "Closing, Esc, or timeout denies.".into(),
             show_supply_section: false,
         };
-        let state = DialogUiState::new(&spec, false);
+        let mut state = DialogUiState::new(&spec, false);
+        // Set half a pixel past mid-width so the progress edge column is sub-pixel blended.
+        state.remaining_us = TOTAL_TIMEOUT_US / 2 - 53_571;
         let bmp = render_offscreen_bmp(&spec, &state, 96);
         assert_eq!(&bmp[..2], b"BM");
         assert!(bmp.len() > 54);
         let pixels = &bmp[54..];
-        assert!(
-            pixels
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .any(|px| px[..3] != pixels[..3])
+        let (full_px, edge_alpha) = state.progress_subpixel(560);
+        assert!(edge_alpha > 0);
+        let full_idx = usize::try_from((full_px - 1) * 4).unwrap();
+        let edge_idx = usize::try_from(full_px * 4).unwrap();
+        let track_idx = usize::try_from((full_px + 1) * 4).unwrap();
+        assert_ne!(
+            &pixels[edge_idx..edge_idx + 3],
+            &pixels[full_idx..full_idx + 3]
+        );
+        assert_ne!(
+            &pixels[edge_idx..edge_idx + 3],
+            &pixels[track_idx..track_idx + 3]
         );
     }
 
@@ -741,7 +778,7 @@ mod tests {
         // 1. Live credential approval (100% DPI, Deny focused, Approve hovered, 44s remaining)
         let live_spec = build_credential_spec(&request, 14820, false, false, false);
         let mut live_state = DialogUiState::new(&live_spec, false);
-        live_state.remaining_ms = 44_000;
+        live_state.remaining_us = 44_000_000;
         live_state.hovered = Some(ApprovalButtonKind::Approve);
         fs::write(
             out_dir.join("01-credential-100dpi.bmp"),
@@ -752,7 +789,7 @@ mod tests {
         // 2. Fixture + manual supply + warning countdown (100% DPI, 12s remaining)
         let fixture_spec = build_credential_spec(&request, 14820, true, true, true);
         let mut fixture_state = DialogUiState::new(&fixture_spec, true);
-        fixture_state.remaining_ms = 12_000;
+        fixture_state.remaining_us = 12_000_000;
         fs::write(
             out_dir.join("02-fixture-supply-100dpi.bmp"),
             render_offscreen_bmp(&fixture_spec, &fixture_state, 96),
@@ -762,7 +799,7 @@ mod tests {
         // 3. Resident preview dummy (150% DPI, 55s remaining)
         let preview_spec = build_preview_spec(2048);
         let mut preview_state = DialogUiState::new(&preview_spec, false);
-        preview_state.remaining_ms = 55_000;
+        preview_state.remaining_us = 55_000_000;
         fs::write(
             out_dir.join("03-preview-150dpi.bmp"),
             render_offscreen_bmp(&preview_spec, &preview_state, 144),

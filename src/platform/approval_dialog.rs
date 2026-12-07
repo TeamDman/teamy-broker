@@ -8,12 +8,12 @@ use super::approval_dialog_model::CLOSED;
 use super::approval_dialog_model::DENY;
 use super::approval_dialog_model::DialogUiState;
 use super::approval_dialog_model::FocusTarget;
-use super::approval_dialog_model::TOTAL_TIMEOUT_MS;
+use super::approval_dialog_model::TOTAL_TIMEOUT_US;
 use super::approval_secret_input;
 use super::approval_window_layout::WindowLayout;
 use super::approval_window_paint;
-use super::approval_window_theme::COLOR_HEADER_BG;
-use super::approval_window_theme::COLOR_INSET_BG;
+use super::approval_window_theme::COLOR_BG;
+use super::approval_window_theme::COLOR_INPUT_BG;
 use super::approval_window_theme::COLOR_TEXT_PRIMARY;
 use super::approval_window_theme::OwnedBrush;
 use super::approval_window_theme::WindowFonts;
@@ -130,7 +130,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::WS_SYSMENU;
 
 const WINDOW_CLASS_NAME: &str = "TeamyBrokerApprovalWindow";
 const TIMER_ID: usize = 1;
-const TIMER_INTERVAL_MS: u32 = 100;
+/// 15 ms aligns inside Windows' 15.625 ms tick cadence for smooth ~64 Hz progress bar animation.
+const TIMER_INTERVAL_MS: u32 = 15;
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 const DWMWA_BORDER_COLOR: u32 = 34;
@@ -163,7 +164,7 @@ struct WindowMutState {
     closing: bool,
     tracking_mouse: bool,
     last_countdown_secs: u64,
-    last_progress_per_mille: u32,
+    last_progress_subpixel: (i32, u8),
 }
 
 struct WindowRuntime<'a> {
@@ -202,12 +203,12 @@ fn ensure_window_class() -> bool {
 }
 
 fn apply_dwm_chrome(hwnd: HWND, spec: &ApprovalDialogSpec) {
-    let border: u32 = mode_palette(spec.mode).accent;
+    let border = mode_palette(spec.mode).window_border;
     for (attribute, value) in [
         (DWMWA_USE_IMMERSIVE_DARK_MODE, 1_u32),
         (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND),
         (DWMWA_BORDER_COLOR, border),
-        (DWMWA_CAPTION_COLOR, COLOR_HEADER_BG),
+        (DWMWA_CAPTION_COLOR, COLOR_BG),
         (DWMWA_TEXT_COLOR, COLOR_TEXT_PRIMARY),
     ] {
         // SAFETY: applies documented 4-byte DWM visual attribute to our owned top-level window.
@@ -283,6 +284,11 @@ fn query_dpi(hwnd: HWND) -> u32 {
 fn invalidate(hwnd: HWND) {
     // SAFETY: marks our owned window client area for double-buffered repaint.
     unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
+}
+
+fn invalidate_rect(hwnd: HWND, area: RECT) {
+    // SAFETY: marks only a sub-rectangle of our owned window for lightweight repaint.
+    unsafe { InvalidateRect(hwnd, &raw const area, 0) };
 }
 
 fn runtime_from_hwnd<'a>(hwnd: HWND) -> Option<&'a WindowRuntime<'a>> {
@@ -371,9 +377,9 @@ fn update_after_provider_request(runtime: &WindowRuntime<'_>, shared: &SharedPre
 
 fn show_supply_rejected_banner(hwnd: HWND, runtime: &WindowRuntime<'_>, synthetic_fixture: bool) {
     let text = if synthetic_fixture {
-        "Entered test value was empty or rejected; enter teamy-fixture-input-v1 or deny."
+        "Enter teamy-fixture-input-v1 or deny."
     } else {
-        "Entered credential was empty or rejected; try again or deny."
+        "Entered value was empty or rejected."
     };
     let mut state = runtime.inner.borrow_mut();
     state.ui.status_banner = Some(ApprovalStatusBanner {
@@ -417,19 +423,22 @@ fn sync_window_geometry_to_layout(hwnd: HWND, runtime: &WindowRuntime<'_>, recen
 }
 
 fn handle_timer(hwnd: HWND, runtime: &WindowRuntime<'_>) {
-    let elapsed_ms = usize::try_from(runtime.started.elapsed().as_millis()).unwrap_or(usize::MAX);
-    let remaining_ms =
-        TOTAL_TIMEOUT_MS.saturating_sub(u64::try_from(elapsed_ms).unwrap_or(TOTAL_TIMEOUT_MS));
+    let elapsed = runtime.started.elapsed();
+    let elapsed_ms = usize::try_from(elapsed.as_millis()).unwrap_or(usize::MAX);
+    let remaining_us = TOTAL_TIMEOUT_US
+        .saturating_sub(u64::try_from(elapsed.as_micros()).unwrap_or(TOTAL_TIMEOUT_US));
 
-    let (needs_repaint, needs_relayout) = {
+    let (full_repaint, progress_rect_to_repaint, needs_relayout) = {
         let mut state = runtime.inner.borrow_mut();
-        state.ui.remaining_ms = remaining_ms;
+        state.ui.remaining_us = remaining_us;
         let secs = state.ui.countdown_seconds();
-        let per_mille = state.ui.progress_per_mille();
-        let mut repaint =
-            secs != state.last_countdown_secs || per_mille != state.last_progress_per_mille;
+        let track_w =
+            state.layout.progress_track_rect.right - state.layout.progress_track_rect.left;
+        let subpixel = state.ui.progress_subpixel(track_w);
+        let mut full = secs != state.last_countdown_secs;
+        let progress_changed = subpixel != state.last_progress_subpixel;
         state.last_countdown_secs = secs;
-        state.last_progress_per_mille = per_mille;
+        state.last_progress_subpixel = subpixel;
         let mut relayout = false;
         if let Some(shared) = &runtime.context.shared
             && state.ui.sync_shared_feedback(shared)
@@ -437,9 +446,10 @@ fn handle_timer(hwnd: HWND, runtime: &WindowRuntime<'_>) {
             let dpi = state.layout.dpi;
             state.layout = WindowLayout::compute(runtime.spec, &state.ui, dpi, &state.fonts);
             relayout = true;
-            repaint = true;
+            full = true;
         }
-        (repaint, relayout)
+        let strip = (!full && progress_changed).then_some(state.layout.progress_track_rect);
+        (full, strip, relayout)
     };
     if needs_relayout {
         sync_window_geometry_to_layout(hwnd, runtime, false);
@@ -461,8 +471,10 @@ fn handle_timer(hwnd: HWND, runtime: &WindowRuntime<'_>) {
         close_window_with_selection(hwnd, runtime, DENY);
         return;
     }
-    if needs_repaint {
+    if full_repaint {
         invalidate(hwnd);
+    } else if let Some(strip) = progress_rect_to_repaint {
+        invalidate_rect(hwnd, strip);
     }
 }
 
@@ -524,7 +536,16 @@ fn handle_paint(hwnd: HWND, runtime: &WindowRuntime<'_>) {
     // SAFETY: begins painting our owned window with a live writable `PAINTSTRUCT`.
     let hdc = unsafe { BeginPaint(hwnd, &raw mut ps) };
     let state = runtime.inner.borrow();
-    approval_window_paint::paint(hdc, runtime.spec, &state.ui, &state.layout, &state.fonts);
+    let track = state.layout.progress_track_rect;
+    let progress_only = ps.rcPaint.left >= track.left
+        && ps.rcPaint.top >= track.top
+        && ps.rcPaint.right <= track.right
+        && ps.rcPaint.bottom <= track.bottom;
+    if progress_only {
+        approval_window_paint::paint_progress_strip(hdc, runtime.spec, &state.ui, &state.layout);
+    } else {
+        approval_window_paint::paint(hdc, runtime.spec, &state.ui, &state.layout, &state.fonts);
+    }
     drop(state);
     // SAFETY: finishes painting paired with `BeginPaint` above.
     unsafe { EndPaint(hwnd, &raw const ps) };
@@ -689,7 +710,7 @@ unsafe extern "system" fn wnd_proc(
             runtime
                 .context
                 .record(hwnd, ApprovalPreviewEventKind::Created, None);
-            // SAFETY: installs a 100 ms tick timer owned by this approval window.
+            // SAFETY: installs a 15 ms tick timer owned by this approval window.
             unsafe { SetTimer(hwnd, TIMER_ID, TIMER_INTERVAL_MS, None) };
             0
         }
@@ -703,7 +724,7 @@ unsafe extern "system" fn wnd_proc(
             // SAFETY: sets dark-theme text color for our owned masked edit control.
             unsafe { SetTextColor(hdc, COLOR_TEXT_PRIMARY) };
             // SAFETY: sets dark-theme background color for our owned masked edit control.
-            unsafe { SetBkColor(hdc, COLOR_INSET_BG) };
+            unsafe { SetBkColor(hdc, COLOR_INPUT_BG) };
             runtime.edit_bg_brush.0 as LRESULT
         }
         WM_COMMAND => {
@@ -898,11 +919,14 @@ pub(crate) fn show_shared(
     let initial_fonts = WindowFonts::for_dpi(96);
     let initial_ui = DialogUiState::new(spec, spec.show_supply_section);
     let initial_layout = WindowLayout::compute(spec, &initial_ui, 96, &initial_fonts);
+    let initial_track_w =
+        initial_layout.progress_track_rect.right - initial_layout.progress_track_rect.left;
+    let initial_subpixel = initial_ui.progress_subpixel(initial_track_w);
     let runtime = WindowRuntime {
         spec,
         context: &context,
         started,
-        edit_bg_brush: OwnedBrush::solid(COLOR_INSET_BG),
+        edit_bg_brush: OwnedBrush::solid(COLOR_INPUT_BG),
         inner: RefCell::new(WindowMutState {
             ui: initial_ui,
             fonts: initial_fonts,
@@ -911,7 +935,7 @@ pub(crate) fn show_shared(
             closing: false,
             tracking_mouse: false,
             last_countdown_secs: 60,
-            last_progress_per_mille: 1_000,
+            last_progress_subpixel: initial_subpixel,
         }),
     };
 

@@ -21,6 +21,9 @@ pub struct DialogAttention {
 
 impl DialogAttention {
     pub(crate) fn request_if_visible(&self, hwnd: HWND) -> Option<ApprovalAttentionOutcome> {
+        if self.requested.load(Ordering::Acquire) {
+            return None;
+        }
         // SAFETY: Windows validates the live task-dialog HWND; no user content is read.
         let visible =
             unsafe { IsWindowVisible(hwnd) != 0 } && super::approval_input_desktop::matches(hwnd);

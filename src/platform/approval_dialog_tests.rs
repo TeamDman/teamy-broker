@@ -100,6 +100,8 @@ fn credential_and_fixture_specs_build_structured_rows_without_truncating() {
     let live = build_credential_spec(&request, 9001, false, false, false);
     assert_eq!(live.rows.len(), 6);
     assert!(!live.show_supply_section);
+    assert!(live.mode_notice.is_none());
+    assert!(live.initial_banner.is_none());
     assert!(
         live.rows
             .iter()
@@ -109,5 +111,6 @@ fn credential_and_fixture_specs_build_structured_rows_without_truncating() {
     let fixture = build_credential_spec(&request, 9001, true, true, true);
     assert_eq!(fixture.rows.len(), 6);
     assert!(fixture.show_supply_section);
-    assert!(fixture.initial_banner.is_some());
+    assert!(fixture.mode_notice.is_some());
+    assert!(fixture.initial_banner.is_none());
 }

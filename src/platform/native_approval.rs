@@ -1,8 +1,6 @@
 use super::approval_dialog_model::ApprovalDialogMode;
 use super::approval_dialog_model::ApprovalDialogSpec;
 use super::approval_dialog_model::ApprovalMetadataRow;
-use super::approval_dialog_model::ApprovalStatusBanner;
-use super::approval_dialog_model::BannerTone;
 use crate::broker::shared_preview::SharedPreview;
 use crate::broker::work_guard::WorkGuard;
 use crate::protocol::AcquireRequest;
@@ -75,45 +73,45 @@ pub(crate) fn build_credential_spec(
     shared_mode: bool,
 ) -> ApprovalDialogSpec {
     let storage = match &request.backend {
-        Backend::Memory => "Broker memory (zeroizing · 15-min hard lease)".to_owned(),
+        Backend::Memory => "Memory".to_owned(),
         Backend::WindowsCredentialManager(target) => {
-            format!("Windows Credential Manager: {target}")
+            format!("Windows Credential Manager ({target})")
         }
-        Backend::WellKnownFile(path) => format!("DPAPI file: {path}"),
+        Backend::WellKnownFile(path) => format!("DPAPI file ({path})"),
     };
     let rows = vec![
         ApprovalMetadataRow {
-            label: "REQUESTING APP".into(),
-            value: format!("{}  (PID {pid})", request.requesting_app),
+            label: "App".into(),
+            value: format!("{} (PID {pid})", request.requesting_app),
             monospace: false,
             emphasize: true,
         },
         ApprovalMetadataRow {
-            label: "SECRET REF".into(),
+            label: "Secret".into(),
             value: request.secret_ref.clone(),
             monospace: true,
             emphasize: true,
         },
         ApprovalMetadataRow {
-            label: "ACCOUNT".into(),
+            label: "Account".into(),
             value: request.account.clone(),
             monospace: true,
             emphasize: false,
         },
         ApprovalMetadataRow {
-            label: "DESTINATION".into(),
+            label: "Destination".into(),
             value: request.destination.clone(),
             monospace: true,
             emphasize: false,
         },
         ApprovalMetadataRow {
-            label: "PURPOSE".into(),
+            label: "Purpose".into(),
             value: request.purpose.clone(),
             monospace: false,
             emphasize: false,
         },
         ApprovalMetadataRow {
-            label: "STORAGE".into(),
+            label: "Storage".into(),
             value: storage,
             monospace: false,
             emphasize: false,
@@ -123,50 +121,36 @@ pub(crate) fn build_credential_spec(
     if fixture {
         ApprovalDialogSpec {
             mode: ApprovalDialogMode::SyntheticFixture,
-            window_title: "teamy-broker item approval (ISOLATED FIXTURE)".into(),
-            badge: "ISOLATED SYNTHETIC FIXTURE".into(),
-            headline: "Synthetic credential fixture test".into(),
-            subtitle: "No live provider, op process, or vault read is possible. Memory lease only."
-                .into(),
+            window_title: "teamy-broker item approval (test fixture)".into(),
+            mode_notice: Some("Test fixture — no vault read".into()),
+            headline: "Approve synthetic fixture?".into(),
+            subtitle: "No 1Password call or vault read occurs.".into(),
             rows,
-            initial_banner: Some(ApprovalStatusBanner {
-                tone: BannerTone::Warning,
-                text: "ISOLATED TEST: enter only teamy-fixture-input-v1, or choose Use fixture provider for a built-in constant."
-                    .into(),
-            }),
+            initial_banner: None,
             approve_label: "Use fixture provider".into(),
             deny_label: "Deny".into(),
-            supply_label: "Send entered credential".into(),
-            supply_hint: "Enter only teamy-fixture-input-v1; other values are rejected.".into(),
-            footer_note:
-                "X / Esc closes only this desktop window; Deny cancels both devices. Timing out denies."
-                    .into(),
+            supply_label: "Send credential".into(),
+            supply_hint: Some("Fixture accepts teamy-fixture-input-v1 only.".into()),
+            footer_note: "Esc closes desktop only. Deny cancels both devices.".into(),
             show_supply_section: allows_supply,
         }
     } else {
         ApprovalDialogSpec {
             mode: ApprovalDialogMode::Credential,
             window_title: "teamy-broker item approval".into(),
-            badge: "CREDENTIAL REQUEST".into(),
-            headline: "Approve exact credential access".into(),
-            subtitle:
-                "Fixed 15-minute hard lease from approval. Activity never renews it. Purge cannot revoke caller copies or upstream tokens."
-                    .into(),
+            mode_notice: None,
+            headline: format!("Allow {} to read this secret?", request.requesting_app),
+            subtitle: "15-minute lease from approval. Does not renew on use.".into(),
             rows,
-            initial_banner: shared_mode.then(|| ApprovalStatusBanner {
-                tone: BannerTone::Info,
-                text: "Choose desktop 1Password, masked manual supply, or Deny.".into(),
-            }),
+            initial_banner: None,
             approve_label: "Use desktop 1Password".into(),
             deny_label: "Deny".into(),
-            supply_label: "Send entered credential".into(),
-            supply_hint: "Masked manual entry (window is capture-excluded while active).".into(),
+            supply_label: "Send credential".into(),
+            supply_hint: None,
             footer_note: if shared_mode {
-                "Cooperative same-user boundary. X / Esc dismisses only this desktop window; Deny resolves both devices. Timing out denies."
-                    .into()
+                "Esc closes desktop only. Deny cancels both devices.".into()
             } else {
-                "Cooperative same-user boundary. Deny is selected by default; closing, Esc, or timing out denies."
-                    .into()
+                "Closing, Esc, or timeout denies.".into()
             },
             show_supply_section: allows_supply,
         }
@@ -176,44 +160,32 @@ pub(crate) fn build_credential_spec(
 pub(crate) fn build_preview_spec(pid: u32) -> ApprovalDialogSpec {
     ApprovalDialogSpec {
         mode: ApprovalDialogMode::PreviewDummy,
-        window_title: "TEST/DUMMY - teamy-broker resident approval preview".into(),
-        badge: "TEST / DUMMY · NO VAULT".into(),
-        headline: "Can you see this resident broker window?".into(),
-        subtitle:
-            "Harmless UI visibility check using the resident broker's custom native approval window."
-                .into(),
+        window_title: "teamy-broker approval preview".into(),
+        mode_notice: Some("Test preview — no vault access".into()),
+        headline: "Test approval window visibility".into(),
+        subtitle: "No secret, 1Password call, or lease is involved.".into(),
         rows: vec![
             ApprovalMetadataRow {
-                label: "VAULT ACCESS".into(),
-                value: "NONE — no 1Password invocation, storage write, or lease creation is possible"
-                    .into(),
-                monospace: false,
-                emphasize: true,
-            },
-            ApprovalMetadataRow {
-                label: "TEST CLIENT".into(),
-                value: format!("Connected process ID {pid}"),
+                label: "Client".into(),
+                value: format!("PID {pid}"),
                 monospace: true,
                 emphasize: false,
             },
             ApprovalMetadataRow {
-                label: "HOW TO VERIFY".into(),
-                value: "Choose Deny test to confirm you saw this exact window (Approve test is also harmless)."
-                    .into(),
+                label: "Action".into(),
+                value:
+                    "Choose Deny test to confirm you saw this window (Approve test is also safe)."
+                        .into(),
                 monospace: false,
                 emphasize: false,
             },
         ],
-        initial_banner: Some(ApprovalStatusBanner {
-            tone: BannerTone::Info,
-            text: "Expires automatically after 60 seconds or cancellation. Approve/Deny resolves every device; X/Esc dismisses desktop only."
-                .into(),
-        }),
-        approve_label: "Approve test (no secret)".into(),
+        initial_banner: None,
+        approve_label: "Approve test".into(),
         deny_label: "Deny test".into(),
-        supply_label: "Send entered credential".into(),
-        supply_hint: String::new(),
-        footer_note: "Fixed dummy preview content. Deny test is selected by default.".into(),
+        supply_label: "Send credential".into(),
+        supply_hint: None,
+        footer_note: "Esc closes desktop only. Deny test closes all devices.".into(),
         show_supply_section: false,
     }
 }
