@@ -28,7 +28,7 @@ impl PairedSocket {
                 let envelope = match packet.operation.as_str() {
                     "poll" => queue.poll(&packet.envelope)?,
                     "submit" => queue.submit(&packet.envelope)?,
-                    _ => eyre::bail!("packet rejected"),
+                    _ => return Err(eyre::eyre!("packet rejected")),
                 };
                 let response = Zeroizing::new(
                     facet_json::to_string(&envelope)

@@ -34,6 +34,7 @@ mod phone_control_session;
 mod publication_gate;
 pub mod purge_scope;
 pub mod server;
+pub mod setup;
 pub mod shared_preview;
 mod shared_preview_session;
 pub mod storage;

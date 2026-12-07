@@ -203,7 +203,7 @@ pub fn cleanup(id: &str, force: bool) -> eyre::Result<()> {
         Err(e) if e.kind() == ErrorKind::NotFound => {
             return scheduler::remove(&id);
         }
-        Err(_) => eyre::bail!("cleanup metadata unavailable"),
+        Err(_) => return Err(eyre::eyre!("cleanup metadata unavailable")),
     };
     eyre::ensure!(descriptor.id == id, "cleanup generation mismatch");
     if !force {
@@ -292,7 +292,7 @@ mod tests {
         let failure = publish_descriptor(&file, |metadata| {
             metadata.write_all(b"{\"id\":")?;
             metadata.sync_all()?;
-            eyre::bail!("injected descriptor write failure")
+            eyre::bail!("injected descriptor write failure");
         });
         let _ = failure.unwrap_err();
         assert!(!file.exists(), "partial metadata became a live descriptor");
@@ -367,7 +367,7 @@ mod tests {
             |_| Ok(None),
             |_| panic!("absent cache must not be deleted"),
             |_, _| Ok(()),
-            |_| eyre::bail!("injected scheduler removal failure"),
+            |_| Err(eyre::eyre!("injected scheduler removal failure")),
         );
         let _ = result.unwrap_err();
         assert!(file.is_file(), "retry metadata was lost");
@@ -383,7 +383,7 @@ mod tests {
             &file,
             &record,
             |_| Ok(Some(envelope(&record.id))),
-            |_| eyre::bail!("injected cache removal failure"),
+            |_| Err(eyre::eyre!("injected cache removal failure")),
             |_, _| Ok(()),
             |_| panic!("cleanup task was removed before its cache"),
         );
@@ -402,7 +402,7 @@ mod tests {
             &record,
             |_| panic!("failed staging cleanup must retain all later recovery work"),
             |_| panic!("cache must not be removed after staging failure"),
-            |_, _| eyre::bail!("injected staging removal failure"),
+            |_, _| Err(eyre::eyre!("injected staging removal failure")),
             |_| panic!("cleanup task was removed while staging remains"),
         );
         let _ = result.unwrap_err();
@@ -418,7 +418,7 @@ mod tests {
         let result = rollback_unpublished(
             &file,
             &record,
-            |_, _| eyre::bail!("injected staging removal failure"),
+            |_, _| Err(eyre::eyre!("injected staging removal failure")),
             |_| panic!("registration must remain retryable while staging remains"),
         );
         let _ = result.unwrap_err();

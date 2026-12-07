@@ -28,6 +28,10 @@ fn all_command_schemas_convert_to_typed_requests() {
         AppRequest::StopWhenIdle
     ));
     assert!(matches!(
+        parse(&["setup"]).unwrap().command.into_request().unwrap(),
+        AppRequest::Setup { .. }
+    ));
+    assert!(matches!(
         parse(&["serve"]).unwrap().command.into_request().unwrap(),
         AppRequest::Serve { .. }
     ));
@@ -126,6 +130,7 @@ fn opaque_ids_keep_their_wire_spelling_and_invalid_inputs_fail_before_dispatch()
         ]
         .as_slice(),
         ["cleanup", "--lease-id", "invalid"].as_slice(),
+        ["setup", "--op-executable", ""].as_slice(),
         ["serve", "--op-executable", ""].as_slice(),
     ] {
         let _ = parse(args)

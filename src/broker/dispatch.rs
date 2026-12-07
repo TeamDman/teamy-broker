@@ -2,6 +2,8 @@ use super::app_request::AppRequest;
 use super::app_result::AppResult;
 use super::phone_authorization_mode::PhoneAuthorizationMode;
 use super::purge_scope::PurgeScope;
+use crate::platform::interactive_desktop;
+use crate::platform::user_setup;
 use crate::protocol::FailureKind;
 use crate::protocol::Request;
 use crate::sdk::Client;
@@ -28,6 +30,9 @@ pub(crate) async fn invoke_with_client(
     cancellation.bail_if_cancelled()?;
     match request {
         AppRequest::PhoneConfig(request) => Ok(AppResult::PhoneConfig(request.invoke()?)),
+        AppRequest::Setup { op_executable } => {
+            super::setup::run(op_executable).await.map(AppResult::Setup)
+        }
         AppRequest::Serve { op_executable } => serve(op_executable, cancellation).await,
         AppRequest::Cleanup(id) => {
             super::persistence::cleanup(id.as_str(), false)?;
@@ -124,7 +129,13 @@ pub(crate) async fn invoke_with_client(
     }
 }
 
-async fn serve(op_executable: PathBuf, cancellation: CancellationToken) -> eyre::Result<AppResult> {
+async fn serve(
+    op_executable: Option<PathBuf>,
+    cancellation: CancellationToken,
+) -> eyre::Result<AppResult> {
+    let setup = user_setup::require_for_current_user()?;
+    interactive_desktop::ensure_interactive_desktop()?;
+    let op_executable = op_executable.unwrap_or_else(|| PathBuf::from(setup.op_executable));
     eyre::ensure!(
         !op_executable.as_os_str().is_empty(),
         "provider executable required"

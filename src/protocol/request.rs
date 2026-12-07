@@ -67,7 +67,7 @@ impl Request {
                 }
                 Ok(())
             }
-            _ => eyre::bail!("unsupported operation"),
+            _ => Err(eyre::eyre!("unsupported operation")),
         }
     }
 }

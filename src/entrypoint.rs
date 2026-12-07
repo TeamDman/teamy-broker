@@ -13,20 +13,17 @@ use std::process::ExitCode;
 
 /// Binary boundary. Failures never print an unreviewed error chain or command arguments.
 /// Successful builtin requests retain Figue presentation; NDJSON parse failures use a safe record.
-#[must_use]
 pub fn entrypoint() -> ExitCode {
     entrypoint_with_failure_message(default_failure_message)
 }
 
 /// Allow a consumer to classify failures into reviewed static messages without printing raw errors.
-#[must_use]
 pub fn entrypoint_with_failure_message(classify: fn(&eyre::Report) -> &'static str) -> ExitCode {
     run(None, classify)
 }
 
 /// Run the same CLI process boundary with an explicitly supplied broker client.
 /// The ordinary binary continues to resolve the current user's endpoint lazily.
-#[must_use]
 pub fn entrypoint_with_client(
     client: Client,
     classify: fn(&eyre::Report) -> &'static str,

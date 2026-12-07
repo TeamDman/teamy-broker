@@ -105,7 +105,7 @@ fn stderr_off_does_not_disable_file_and_existing_files_are_appended() {
         .output()
         .unwrap();
     assert!(output.status.success());
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stderr, [] as [u8; 0]);
     let stdout = String::from_utf8(output.stdout).unwrap();
     let status: Status = facet_json::from_str(&stdout).unwrap();
     assert!(status.running, "isolated status fixture must answer");
@@ -133,7 +133,7 @@ fn invalid_filters_have_no_file_effects_and_emergency_json_omits_raw_payloads() 
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert!(!file.exists());
     let stderr = String::from_utf8(output.stderr).unwrap();
     for line in stderr.lines() {
@@ -149,7 +149,7 @@ fn ndjson_parse_failures_are_safe_and_help_does_not_open_a_file() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(!stderr.contains("SYNTHETIC_SECRET"));
     for line in stderr.lines() {
@@ -174,7 +174,7 @@ fn text_parse_failure_cannot_echo_sensitive_arguments() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert!(
         !String::from_utf8(output.stderr)
             .unwrap()
@@ -205,7 +205,7 @@ fn builtins_do_not_validate_filters_or_create_log_directories() {
             .output()
             .unwrap();
         assert!(output.status.success(), "builtin failed: {builtin:?}");
-        assert!(!output.stdout.is_empty());
+        assert_ne!(output.stdout, [] as [u8; 0]);
         assert!(output.stderr.is_empty(), "builtins must not start logging");
         assert!(!root.exists(), "builtins must not create log directories");
     }

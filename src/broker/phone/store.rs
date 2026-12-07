@@ -51,7 +51,7 @@ impl Store {
         let file = match File::open(&self.0) {
             Ok(file) => file,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(_redacted_error) => eyre::bail!("phone store unavailable"),
+            Err(_redacted_error) => return Err(eyre::eyre!("phone store unavailable")),
         };
         let mut bytes = Vec::new();
         file.take(32769).read_to_end(&mut bytes)?;

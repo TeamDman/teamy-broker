@@ -15,11 +15,14 @@ impl ServeArgs {
     /// # Errors
     /// Rejects an empty executable path before starting the daemon.
     pub fn into_request(self) -> eyre::Result<AppRequest> {
-        let op_executable = PathBuf::from(self.op_executable.unwrap_or_else(|| "op.exe".into()));
-        eyre::ensure!(
-            !op_executable.as_os_str().is_empty(),
-            "provider executable required"
-        );
+        let op_executable = match self.op_executable {
+            Some(value) => {
+                let path = PathBuf::from(value);
+                eyre::ensure!(!path.as_os_str().is_empty(), "provider executable required");
+                Some(path)
+            }
+            None => None,
+        };
         Ok(AppRequest::Serve { op_executable })
     }
 }

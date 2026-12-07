@@ -18,6 +18,10 @@ pub(crate) fn approve_tracked(
     cancel: &Arc<AtomicBool>,
     work: Option<WorkGuard>,
 ) -> eyre::Result<bool> {
+    eyre::ensure!(
+        super::interactive_desktop::is_current_interactive_default(),
+        FailureKind::ApprovalUnavailable
+    );
     let result = credential_shared_inner(request, pid, cancel, work, None)?;
     eyre::ensure!(
         result.task_dialog_hresult >= 0,

@@ -202,8 +202,7 @@ fn finish(
     };
     let events = context
         .events
-        .map(|events| events.into_inner().expect("preview event lock"))
-        .unwrap_or_default();
+        .map_or_default(|events| events.into_inner().expect("preview event lock"));
     // SAFETY: obtains this process's public numeric PID.
     let broker_pid = unsafe { GetCurrentProcessId() };
     let mut startup = STARTUPINFOW::default();

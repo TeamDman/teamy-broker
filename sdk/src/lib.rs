@@ -1,6 +1,8 @@
 //! Thin SDK: protocol + local IPC + lease-aware secret handoff. No op, dialogs, tracing subscriber, or CLI.
 #[cfg(not(windows))]
 compile_error!("teamy-broker V1 supports Windows only");
+#[path = "../../src/paths/mod.rs"]
+pub(crate) mod paths;
 pub mod platform;
 #[path = "../../src/protocol/mod.rs"]
 pub mod protocol;
@@ -11,5 +13,6 @@ pub use sdk::Backend;
 pub use sdk::Client;
 pub use sdk::FailureKind;
 pub use sdk::Secret;
+pub use sdk::SetupError;
 pub use sdk::Status;
 pub use sdk::resolve_provider;

@@ -21,7 +21,7 @@ impl PurgeArgs {
         let scope = match (self.all, self.lease_id) {
             (true, None) => PurgeScope::All,
             (false, Some(id)) => PurgeScope::Lease(id.try_into()?),
-            _ => eyre::bail!("select exactly one of --all or --lease-id"),
+            _ => return Err(eyre::eyre!("select exactly one of --all or --lease-id")),
         };
         Ok(AppRequest::Purge(scope))
     }

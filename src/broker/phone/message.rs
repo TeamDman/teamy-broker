@@ -54,7 +54,7 @@ impl Message {
                     "phone operation rejected"
                 );
             }
-            _ => eyre::bail!("phone operation rejected"),
+            _ => return Err(eyre::eyre!("phone operation rejected")),
         }
         Ok(())
     }

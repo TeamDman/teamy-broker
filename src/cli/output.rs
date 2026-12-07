@@ -56,6 +56,7 @@ impl CliOutput {
     pub(crate) fn from_app_result(result: AppResult, threshold: Option<Duration>) -> Self {
         match result {
             AppResult::Completed => Self::none(threshold),
+            AppResult::Setup(value) => Self::facet(value, threshold),
             AppResult::Status(value) => Self::facet(value, threshold),
             AppResult::PhoneStatus(value) => Self::facet(value, threshold),
             AppResult::PhoneConfig(value) => Self::facet(value, threshold),
@@ -301,7 +302,7 @@ mod tests {
                 .contains("failed to serialize command output as CSV")
         );
         assert_eq!(error.root_cause().to_string(), "format serializer error");
-        assert!(writer.bytes.is_empty());
+        assert_eq!(writer.bytes, [] as [u8; 0]);
         assert_eq!(writer.flushes, 0);
     }
 
@@ -375,7 +376,7 @@ mod tests {
         CliOutput::none(Some(Duration::from_secs(1)))
             .emit_to(&mut writer, Some(OutputFormat::Csv), false)
             .expect("no output does not use writer");
-        assert!(writer.bytes.is_empty());
+        assert_eq!(writer.bytes, [] as [u8; 0]);
         assert_eq!(writer.flushes, 0);
     }
 }

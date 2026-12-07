@@ -45,5 +45,5 @@ pub async fn run(
         }
     }
     controller.runtime.store(3, Ordering::Release);
-    eyre::bail!("phone actor failed; inspect phone-status")
+    eyre::bail!("phone actor failed; inspect phone-status");
 }

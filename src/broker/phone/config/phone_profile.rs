@@ -78,9 +78,11 @@ impl PhoneProfile {
                 )
             }
             PhoneProfileV1::SCHEMA_VERSION => (facet_json::from_str(input)?, Vec::new()),
-            version => eyre::bail!(
-                "unsupported phone profile schema_version {version}; supported versions are 0 (legacy) and 1"
-            ),
+            version => {
+                return Err(eyre::eyre!(
+                    "unsupported phone profile schema_version {version}; supported versions are 0 (legacy) and 1"
+                ));
+            }
         };
         Ok(PhoneProfileMigration {
             profile: document.into_profile()?,
@@ -182,7 +184,7 @@ mod tests {
         assert!(encoded.contains(r#""TEAMY_BROKER_TAILNET_USER":42"#));
         let current = PhoneProfile::parse_json(&encoded).unwrap();
         assert_eq!(current.source_schema_version, 1);
-        assert!(current.diagnostics.is_empty());
+        assert_eq!(current.diagnostics, [] as [&str; 0]);
         assert_eq!(current.profile, profile);
         assert_eq!(format!("{profile:?}"), "PhoneProfile([redacted])");
     }

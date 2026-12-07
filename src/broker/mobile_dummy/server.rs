@@ -42,7 +42,7 @@ pub(super) async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     let result = match packet.operation.as_str() {
         "poll" => queue.poll(&packet.envelope)?,
         "submit" => queue.submit(&packet.envelope)?,
-        _ => eyre::bail!("invalid operation"),
+        _ => return Err(eyre::eyre!("invalid operation")),
     };
     wire::write(socket, &result).await?;
     socket.flush().await?;

@@ -108,7 +108,7 @@ async fn process(
                 [1] => ApprovalPreviewDisposition::ApprovedTest,
                 [0] => ApprovalPreviewDisposition::DeniedTest,
                 [2] => ApprovalPreviewDisposition::Cancelled,
-                _ => eyre::bail!("invalid preview decision"),
+                _ => return Err(eyre::eyre!("invalid preview decision")),
             };
             let state = client.shared_preview_state().await?;
             let accepted = state.pending.as_ref() == Some(&snapshot)
@@ -126,7 +126,7 @@ async fn process(
                 },
             ))
         }
-        _ => eyre::bail!("invalid preview packet"),
+        _ => Err(eyre::eyre!("invalid preview packet")),
     }
 }
 fn observe(

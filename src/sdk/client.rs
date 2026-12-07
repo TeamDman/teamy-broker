@@ -1,6 +1,8 @@
 use crate::platform::cache_reader;
 use crate::platform::detached_process;
 use crate::platform::identity;
+use crate::platform::interactive_desktop;
+use crate::platform::user_setup;
 use crate::protocol::Hello;
 use crate::protocol::Request;
 use crate::protocol::Response;
@@ -17,6 +19,7 @@ use tokio::time::timeout;
 #[derive(Clone)]
 pub struct Client {
     endpoint: String,
+    custom_endpoint: bool,
     start_arguments: Vec<String>,
     broker_executable: Option<PathBuf>,
     readiness: Duration,
@@ -35,6 +38,7 @@ impl Client {
     pub fn new(broker_executable: Option<PathBuf>) -> eyre::Result<Self> {
         Ok(Self {
             endpoint: identity::endpoint()?,
+            custom_endpoint: false,
             start_arguments: vec!["serve".into()],
             broker_executable,
             readiness: Duration::from_secs(10),
@@ -51,6 +55,7 @@ impl Client {
     #[must_use]
     pub fn with_endpoint(mut self, endpoint: String) -> Self {
         self.endpoint = endpoint;
+        self.custom_endpoint = true;
         self
     }
     /// Arguments to the explicitly selected local executable, never a broker-side proxy.
@@ -106,11 +111,14 @@ impl Client {
                             let exe = self.broker_executable.as_ref().ok_or_else(|| {
                                 eyre::eyre!("broker unavailable; autostart not configured")
                             })?;
+                            if !self.custom_endpoint {
+                                preflight_production_autostart()?;
+                            }
                             detached_process::spawn(exe, &self.start_arguments)?;
                             attempted = true;
                         }
                         if !start && e.raw_os_error() == Some(2) {
-                            eyre::bail!("broker unavailable")
+                            eyre::bail!("broker unavailable");
                         }
                         sleep(Duration::from_millis(25)).await;
                     }
@@ -328,6 +336,11 @@ impl Client {
             }
         }
     }
+}
+
+fn preflight_production_autostart() -> eyre::Result<()> {
+    let _setup = user_setup::require_for_current_user()?;
+    interactive_desktop::ensure_interactive_desktop()
 }
 
 fn connection_error(error: &io::Error) -> eyre::Report {

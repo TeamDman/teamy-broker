@@ -22,6 +22,7 @@ pub mod phone_status;
 pub mod preview;
 pub mod purge;
 pub mod serve;
+pub mod setup;
 pub mod status;
 pub mod stop;
 use arbitrary::Arbitrary;

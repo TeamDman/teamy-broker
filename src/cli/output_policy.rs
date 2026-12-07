@@ -10,7 +10,8 @@ pub(crate) fn validate(command: &Command, format: Option<OutputFormat>) -> eyre:
         return Ok(());
     }
     let supported = match command {
-        Command::Serve(_)
+        Command::Setup(_)
+        | Command::Serve(_)
         | Command::Cleanup(_)
         | Command::Purge(_)
         | Command::Stop(_)
@@ -57,6 +58,7 @@ mod tests {
     #[test]
     fn csv_retains_flat_and_absent_results() {
         for args in [
+            ["setup"].as_slice(),
             ["serve"].as_slice(),
             ["stop"].as_slice(),
             ["purge", "--all"].as_slice(),

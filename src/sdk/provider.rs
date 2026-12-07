@@ -7,14 +7,16 @@ pub fn resolve_provider(
     environment: Option<&str>,
 ) -> eyre::Result<&'static str> {
     let selected = match (cli, environment) {
-        (Some(_), Some(_)) => eyre::bail!("CLI and environment both select a provider"),
-        (None, None) => eyre::bail!("an explicit provider is required"),
+        (Some(_), Some(_)) => {
+            return Err(eyre::eyre!("CLI and environment both select a provider"));
+        }
+        (None, None) => return Err(eyre::eyre!("an explicit provider is required")),
         (Some(value), None) | (None, Some(value)) => value,
     };
     match selected {
         "teamy-broker" => Ok("teamy-broker"),
         "windows-credential-manager" => Ok("windows-credential-manager"),
         "well-known-file" => Ok("well-known-file"),
-        _ => eyre::bail!("invalid explicit provider"),
+        _ => Err(eyre::eyre!("invalid explicit provider")),
     }
 }

@@ -8,8 +8,11 @@ use std::path::PathBuf;
 #[derive(Debug)]
 pub enum AppRequest {
     PhoneConfig(PhoneConfigRequest),
-    Serve {
+    Setup {
         op_executable: PathBuf,
+    },
+    Serve {
+        op_executable: Option<PathBuf>,
     },
     Status,
     StopWhenIdle,

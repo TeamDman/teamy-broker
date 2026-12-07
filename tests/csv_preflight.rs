@@ -23,7 +23,7 @@ fn unsupported_csv_fails_before_log_file_creation() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert!(
         !root.exists(),
         "format rejection must precede logging effects"

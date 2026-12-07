@@ -8,7 +8,9 @@ use std::time::Duration;
 #[derive(Facet, Arbitrary, Debug, PartialEq)]
 #[repr(u8)]
 pub enum Command {
-    /// Run the foreground per-user daemon; no service installation or elevation.
+    /// Perform interactive first-time setup for the current Windows user and verify 1Password CLI availability.
+    Setup(super::setup::SetupArgs),
+    /// Run the foreground per-user daemon; requires first-time setup and the interactive desktop.
     Serve(super::serve::ServeArgs),
     /// Save runtime phone settings while the broker is stopped; revoke before changing an enrolled profile.
     PhoneConfigure(super::phone_configure::PhoneConfigureArgs),
@@ -47,7 +49,8 @@ impl Command {
     #[must_use]
     pub const fn completion_policy(&self) -> CompletionPolicy {
         match self {
-            Self::PhoneConfigure(_)
+            Self::Setup(_)
+            | Self::PhoneConfigure(_)
             | Self::PhonePair(_)
             | Self::PhoneRevoke(_)
             | Self::PhoneAuthorize(_)
@@ -70,6 +73,7 @@ impl Command {
     #[must_use]
     pub const fn elapsed_duration_warn_threshold(&self) -> Option<Duration> {
         match self {
+            Self::Setup(_) => Some(Duration::from_secs(30)),
             Self::PhoneConfigure(_)
             | Self::PhoneConfigShow(_)
             | Self::PhoneConfigValidate(_)
@@ -100,6 +104,7 @@ impl Command {
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
+            Self::Setup(_) => "setup",
             Self::Serve(_) => "serve",
             Self::PhoneConfigure(_) => "phone-configure",
             Self::PhoneConfigShow(_) => "phone-config-show",
@@ -135,6 +140,7 @@ impl Command {
             Self::PhoneConfigure(args) => AppRequest::PhoneConfig(args.into_request()?),
             Self::PhoneConfigShow(args) => AppRequest::PhoneConfig(args.into_request()?),
             Self::PhoneConfigValidate(args) => AppRequest::PhoneConfig(args.into_request()?),
+            Self::Setup(args) => args.into_request()?,
             Self::Serve(args) => args.into_request()?,
             Self::Status(_) => AppRequest::Status,
             Self::PhonePair(_) => AppRequest::PhonePair,

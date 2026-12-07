@@ -25,11 +25,11 @@ pub fn unhex(text: &str) -> eyre::Result<zeroize::Zeroizing<Vec<u8>>> {
         match c {
             b'0'..=b'9' => Ok(c - b'0'),
             b'a'..=b'f' => Ok(c - b'a' + 10),
-            _ => eyre::bail!("invalid encoding"),
+            _ => Err(eyre::eyre!("invalid encoding")),
         }
     };
     let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(text.len() / 2));
-    for pair in text.as_bytes().chunks_exact(2) {
+    for pair in text.as_bytes().as_chunks::<2>().0 {
         bytes.push(digit(pair[0])? * 16 + digit(pair[1])?);
     }
     Ok(bytes)

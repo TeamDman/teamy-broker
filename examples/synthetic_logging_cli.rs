@@ -62,7 +62,7 @@ fn require_status_arguments(mut args: Vec<OsString>) -> eyre::Result<()> {
         args.len().is_multiple_of(2),
         "logging option pairs required"
     );
-    for pair in args.chunks_exact(2) {
+    for pair in args.as_chunks::<2>().0 {
         eyre::ensure!(
             matches!(
                 pair[0].to_str(),

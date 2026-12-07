@@ -18,7 +18,7 @@ pub(super) async fn read<R: AsyncRead + Unpin>(
         Ok(Ok(first)) => first,
         Err(_) => {
             controller.failure(F::Deadline);
-            eyre::bail!("phone idle deadline")
+            eyre::bail!("phone idle deadline");
         }
         Ok(Err(error)) => {
             controller.failure(if error.kind() == ErrorKind::UnexpectedEof {
@@ -26,14 +26,14 @@ pub(super) async fn read<R: AsyncRead + Unpin>(
             } else {
                 F::ReadTransport
             });
-            eyre::bail!("phone read unavailable")
+            eyre::bail!("phone read unavailable");
         }
     };
     match time::timeout(super::timing::FRAME, frame(stream, first)).await {
         Ok(Ok(message)) => Ok(message),
         Err(_) => {
             controller.failure(F::Deadline);
-            eyre::bail!("phone frame deadline")
+            eyre::bail!("phone frame deadline");
         }
         Ok(Err(error)) => {
             controller.failure(match error.downcast_ref::<IoError>() {
@@ -41,7 +41,7 @@ pub(super) async fn read<R: AsyncRead + Unpin>(
                 Some(_) => F::ReadTransport,
                 None => F::MessageRejected,
             });
-            eyre::bail!("phone frame unavailable")
+            eyre::bail!("phone frame unavailable");
         }
     }
 }

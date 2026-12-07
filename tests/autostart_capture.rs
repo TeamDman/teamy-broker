@@ -47,6 +47,6 @@ async fn redirected_consumer_exits_with_eof_while_its_daemon_remains_alive() {
         String::from_utf8(output.stdout).unwrap(),
         "synthetic consumer complete\n"
     );
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stderr, [] as [u8; 0]);
     assert!(!reader.status().await.unwrap().running);
 }

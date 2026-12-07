@@ -1,5 +1,6 @@
 use std::env;
 use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -21,9 +22,7 @@ async fn explicit_supply_terminates_the_owned_synthetic_op_child() -> eyre::Resu
     let dir = env::temp_dir().join(format!("teamy-synthetic-provider-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&dir)?;
     let marker = dir.join("synthetic-provider.pid");
-    let exe = env::current_exe()?
-        .parent()
-        .ok_or_else(|| eyre::eyre!("test path"))?
+    let exe = Path::new(env!("CARGO_BIN_EXE_teamy-broker"))
         .parent()
         .ok_or_else(|| eyre::eyre!("test path"))?
         .join("examples/synthetic_op_wait.exe");

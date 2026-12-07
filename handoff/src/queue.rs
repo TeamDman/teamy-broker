@@ -188,7 +188,7 @@ impl Queue {
         let bytes = match plaintext.as_slice() {
             [1, rest @ ..] if rest == crate::DUMMY_SECRET => Some(Zeroizing::new(rest.to_vec())),
             [0] | [2] => None,
-            _ => eyre::bail!("only the fixed dummy value is accepted"),
+            _ => return Err(eyre::eyre!("only the fixed dummy value is accepted")),
         };
         let ack = self.session.seal(inner.nonce.as_bytes(), b"accepted")?;
         // Read a fresh clock after decrypt/ack work, immediately before consuming the entry.

@@ -21,7 +21,7 @@ pub fn read(backend: &Backend) -> eyre::Result<Option<Zeroizing<Vec<u8>>>> {
             let file = match File::open(path) {
                 Ok(file) => file,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-                Err(_redacted_error) => eyre::bail!("cache read failed"),
+                Err(_redacted_error) => return Err(eyre::eyre!("cache read failed")),
             };
             let mut bytes = Vec::new();
             file.take(16385).read_to_end(&mut bytes)?;

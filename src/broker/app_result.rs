@@ -1,4 +1,5 @@
 use super::phone::config::phone_config_report::PhoneConfigReport;
+use super::setup::SetupReport;
 use crate::protocol::ApprovalPreviewResult;
 use crate::protocol::PhoneStatus;
 use crate::protocol::Status;
@@ -9,6 +10,7 @@ use crate::protocol::pairing_comparison::PairingInspection;
 #[derive(Debug)]
 pub enum AppResult {
     Completed,
+    Setup(SetupReport),
     Status(Status),
     PhoneStatus(PhoneStatus),
     PhoneConfig(PhoneConfigReport),

@@ -463,7 +463,7 @@ async fn listener_guard_clears_status_on_error_and_abort() -> eyre::Result<()> {
     controller.listener.store(true, Ordering::Release);
     controller.connected.store(true, Ordering::Release);
     let result = super::resident::guarded(Arc::clone(&controller), async {
-        eyre::bail!("injected accept failure")
+        eyre::bail!("injected accept failure");
     })
     .await;
     drop(result.unwrap_err());
@@ -740,7 +740,7 @@ impl Approval for FixtureApproval {
         _cancel: Arc<AtomicBool>,
         _work: WorkGuard,
     ) -> Pin<Box<dyn Future<Output = eyre::Result<bool>> + Send + 'a>> {
-        Box::pin(async { eyre::bail!("normal approval forbidden") })
+        Box::pin(async { Err(eyre::eyre!("normal approval forbidden")) })
     }
     fn fixture_decision<'a>(
         &'a self,

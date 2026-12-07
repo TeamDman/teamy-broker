@@ -48,7 +48,7 @@ impl AppHome {
         {
             Ok(AppHome(project_dirs.config_dir().to_path_buf()))
         } else {
-            bail!("Could not determine config directory")
+            bail!("Could not determine config directory");
         }
     }
 }

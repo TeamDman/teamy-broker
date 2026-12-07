@@ -1,4 +1,5 @@
 use std::env;
+use std::path::PathBuf;
 use std::process::Command as ProcessCommand;
 #[test]
 fn windows_resources_remain_wired_into_the_build() {
@@ -17,13 +18,7 @@ fn windows_resources_remain_wired_into_the_build() {
 #[cfg(windows)]
 #[test]
 fn built_executable_has_native_dpi_manifest() {
-    let executable = env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join(concat!(env!("CARGO_PKG_NAME"), ".exe"));
+    let executable = PathBuf::from(env!("CARGO_BIN_EXE_teamy-broker"));
     for executable in [executable, env::current_exe().unwrap()] {
         let output = ProcessCommand::new("powershell.exe")
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])

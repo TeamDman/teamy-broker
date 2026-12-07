@@ -34,7 +34,7 @@ pub(super) async fn execute(
                 "preview-approve" => ApprovalPreviewDisposition::ApprovedTest,
                 "preview-deny" => ApprovalPreviewDisposition::DeniedTest,
                 "preview-cancel" => ApprovalPreviewDisposition::Cancelled,
-                _ => eyre::bail!("unsupported preview decision"),
+                _ => return Err(eyre::eyre!("unsupported preview decision")),
             };
             let accepted = hub
                 .decide(

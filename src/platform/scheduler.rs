@@ -47,7 +47,7 @@ fn run(script: &str) -> eyre::Result<String> {
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            eyre::bail!("cleanup operation timed out")
+            eyre::bail!("cleanup operation timed out");
         }
         sleep(Duration::from_millis(10));
     }

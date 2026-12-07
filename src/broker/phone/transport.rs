@@ -154,7 +154,7 @@ async fn apply_message<S: AsyncRead + AsyncWrite + Unpin>(
             Some("approve") => ApprovalPreviewDisposition::ApprovedTest,
             Some("deny") => ApprovalPreviewDisposition::DeniedTest,
             Some("cancel") => ApprovalPreviewDisposition::Cancelled,
-            _ => eyre::bail!("phone operation rejected"),
+            _ => return Err(eyre::eyre!("phone operation rejected")),
         };
         Some(
             controller.resolve(
@@ -184,11 +184,11 @@ async fn accept_tls<S: AsyncRead + AsyncWrite + Unpin>(
         Ok(Ok(tls)) => tls,
         Ok(Err(error)) => {
             controller.failure(super::diagnostic::tls_category(&error));
-            eyre::bail!("phone TLS rejected")
+            eyre::bail!("phone TLS rejected");
         }
         Err(_redacted) => {
             controller.failure(PhoneFailureCategory::Deadline);
-            eyre::bail!("phone TLS deadline")
+            eyre::bail!("phone TLS deadline");
         }
     };
     Ok(tls)
@@ -205,8 +205,9 @@ impl Drop for Connected {
 struct LoopbackPeer;
 #[cfg(test)]
 impl PeerCheck for LoopbackPeer {
-    async fn verify(&self) -> eyre::Result<()> {
-        Ok(())
+    fn verify(&self) -> impl Future<Output = eyre::Result<()>> {
+        use std::future::ready;
+        ready(Ok(()))
     }
 }
 #[cfg(test)]

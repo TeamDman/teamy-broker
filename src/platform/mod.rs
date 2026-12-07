@@ -3,10 +3,12 @@ mod approval_secret_input;
 pub mod cache_reader;
 pub(crate) mod dpapi;
 pub mod identity;
+pub mod interactive_desktop;
 pub mod native_approval;
 pub mod native_storage;
 pub mod pipe_security;
 pub mod scheduler;
+pub mod user_setup;
 
 pub mod detached_process;
 

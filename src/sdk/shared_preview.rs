@@ -39,7 +39,7 @@ impl Client {
             ApprovalPreviewDisposition::ApprovedTest => "preview-approve",
             ApprovalPreviewDisposition::DeniedTest => "preview-deny",
             ApprovalPreviewDisposition::Cancelled => "preview-cancel",
-            _ => eyre::bail!("invalid preview decision"),
+            _ => return Err(eyre::eyre!("invalid preview decision")),
         };
         let request = Request::control(operation, Some(id.into()));
         request.validate()?;

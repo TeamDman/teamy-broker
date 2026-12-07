@@ -1,8 +1,12 @@
 use super::phone::config::phone_config_error::PhoneConfigError;
+use crate::platform::user_setup::SetupError;
 /// Classify into reviewed static messages. Error payloads are never diagnostic output.
 use crate::protocol::FailureKind;
 #[must_use]
 pub fn classify(error: &eyre::Report) -> &'static str {
+    if let Some(error) = error.downcast_ref::<SetupError>() {
+        return error.message();
+    }
     if let Some(error) = error.downcast_ref::<PhoneConfigError>() {
         return error.message();
     }
@@ -31,5 +35,31 @@ pub fn classify(error: &eyre::Report) -> &'static str {
             "Existing broker is incompatible; update it explicitly"
         }
         _ => "Command failed; check configuration and diagnostic events",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_errors_classify_to_actionable_static_messages() {
+        for variant in [
+            SetupError::NotCompleted,
+            SetupError::UserMismatch,
+            SetupError::InvalidSetupRecord,
+            SetupError::NonInteractiveDesktop,
+            SetupError::OpExecutableMissing,
+            SetupError::OpUnavailable,
+            SetupError::OpAccountsUnavailable,
+            SetupError::SaveFailed,
+        ] {
+            let report = eyre::Report::new(variant);
+            assert_eq!(classify(&report), variant.message());
+            assert_ne!(
+                classify(&report),
+                "Command failed; check configuration and diagnostic events"
+            );
+        }
     }
 }

@@ -4,6 +4,7 @@ mod phone;
 pub mod provider;
 pub mod secret;
 mod shared_preview;
+pub use crate::platform::user_setup::SetupError;
 pub use crate::protocol::AcquireRequest;
 pub use crate::protocol::Backend;
 pub use crate::protocol::FailureKind;

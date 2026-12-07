@@ -74,7 +74,7 @@ pub(crate) fn remove_staging(backend: &Backend, generation: Uuid) -> eyre::Resul
         match remove_file(staging_file(Path::new(path), generation)?) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => eyre::bail!("cache staging removal failed"),
+            Err(_) => return Err(eyre::eyre!("cache staging removal failed")),
         }
     }
     Ok(())
@@ -128,7 +128,7 @@ pub fn delete(backend: &Backend) -> eyre::Result<()> {
         Backend::WellKnownFile(path) => match remove_file(path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(_) => eyre::bail!("cache removal failed"),
+            Err(_) => Err(eyre::eyre!("cache removal failed")),
         },
         Backend::WindowsCredentialManager(target) => {
             let name = super::identity::wide(target);
@@ -203,7 +203,7 @@ mod tests {
             b"synthetic encrypted stage",
             |stage, _| {
                 assert_eq!(fs::read(stage).unwrap(), b"synthetic encrypted stage");
-                eyre::bail!("injected interruption after sync before rename")
+                eyre::bail!("injected interruption after sync before rename");
             },
         );
         let _ = result.unwrap_err();
