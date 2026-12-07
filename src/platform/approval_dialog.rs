@@ -1,5 +1,7 @@
 use super::approval_dialog_context::ApprovalDialogContext;
 use super::approval_dialog_model::APPROVE;
+use super::approval_dialog_model::ARMING_DELAY_SECS;
+use super::approval_dialog_model::ARMING_DELAY_US;
 use super::approval_dialog_model::ApprovalButtonKind;
 use super::approval_dialog_model::ApprovalDialogSpec;
 use super::approval_dialog_model::ApprovalStatusBanner;
@@ -54,6 +56,7 @@ use windows_sys::Win32::Graphics::Gdi::MONITORINFO;
 use windows_sys::Win32::Graphics::Gdi::MonitorFromPoint;
 use windows_sys::Win32::Graphics::Gdi::MonitorFromWindow;
 use windows_sys::Win32::Graphics::Gdi::PAINTSTRUCT;
+use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::Graphics::Gdi::SetBkColor;
 use windows_sys::Win32::Graphics::Gdi::SetTextColor;
 use windows_sys::Win32::Graphics::Gdi::UpdateWindow;
@@ -160,10 +163,12 @@ struct WindowMutState {
     ui: DialogUiState,
     fonts: WindowFonts,
     layout: WindowLayout,
+    shown_at: Option<Instant>,
     selected: i32,
     closing: bool,
     tracking_mouse: bool,
     last_countdown_secs: u64,
+    last_arming_secs: u64,
     last_progress_subpixel: (i32, u8),
 }
 
@@ -428,16 +433,23 @@ fn handle_timer(hwnd: HWND, runtime: &WindowRuntime<'_>) {
     let remaining_us = TOTAL_TIMEOUT_US
         .saturating_sub(u64::try_from(elapsed.as_micros()).unwrap_or(TOTAL_TIMEOUT_US));
 
-    let (full_repaint, progress_rect_to_repaint, needs_relayout) = {
+    let (full_repaint, progress_rect_to_repaint, needs_relayout, just_armed) = {
         let mut state = runtime.inner.borrow_mut();
         state.ui.remaining_us = remaining_us;
+        let visible_micros = state.shown_at.map_or(0, |shown| {
+            u64::try_from(shown.elapsed().as_micros()).unwrap_or(ARMING_DELAY_US)
+        });
+        state.ui.arming_remaining_us = ARMING_DELAY_US.saturating_sub(visible_micros);
         let secs = state.ui.countdown_seconds();
+        let arming_secs = state.ui.arming_seconds();
         let track_w =
             state.layout.progress_track_rect.right - state.layout.progress_track_rect.left;
         let subpixel = state.ui.progress_subpixel(track_w);
-        let mut full = secs != state.last_countdown_secs;
+        let armed_now = state.last_arming_secs > 0 && arming_secs == 0;
+        let mut full = secs != state.last_countdown_secs || arming_secs != state.last_arming_secs;
         let progress_changed = subpixel != state.last_progress_subpixel;
         state.last_countdown_secs = secs;
+        state.last_arming_secs = arming_secs;
         state.last_progress_subpixel = subpixel;
         let mut relayout = false;
         if let Some(shared) = &runtime.context.shared
@@ -449,10 +461,13 @@ fn handle_timer(hwnd: HWND, runtime: &WindowRuntime<'_>) {
             full = true;
         }
         let strip = (!full && progress_changed).then_some(state.layout.progress_track_rect);
-        (full, strip, relayout)
+        (full, strip, relayout, armed_now)
     };
     if needs_relayout {
         sync_window_geometry_to_layout(hwnd, runtime, false);
+    }
+    if just_armed && sync_hover_from_cursor(hwnd, runtime) {
+        let _ = handle_set_cursor(runtime, isize::try_from(HTCLIENT).unwrap_or(1));
     }
 
     let shared_resolved = runtime
@@ -476,6 +491,25 @@ fn handle_timer(hwnd: HWND, runtime: &WindowRuntime<'_>) {
     } else if let Some(strip) = progress_rect_to_repaint {
         invalidate_rect(hwnd, strip);
     }
+}
+
+fn sync_hover_from_cursor(hwnd: HWND, runtime: &WindowRuntime<'_>) -> bool {
+    let mut cursor = POINT { x: 0, y: 0 };
+    // SAFETY: reads current desktop cursor coordinates.
+    if unsafe { GetCursorPos(&raw mut cursor) } == 0 {
+        return false;
+    }
+    // SAFETY: maps cursor point into our owned window's client coordinates.
+    if unsafe { ScreenToClient(hwnd, &raw mut cursor) } == 0 {
+        return false;
+    }
+    let mut state = runtime.inner.borrow_mut();
+    let hovered = state
+        .layout
+        .hit_test_button(cursor.x, cursor.y)
+        .filter(|kind| state.ui.is_button_enabled(*kind));
+    state.ui.hovered = hovered;
+    hovered.is_some()
 }
 
 fn handle_dpi_changed(hwnd: HWND, runtime: &WindowRuntime<'_>, wparam: WPARAM, lparam: LPARAM) {
@@ -782,6 +816,7 @@ unsafe extern "system" fn wnd_proc(
 
 fn handle_modal_keydown(hwnd: HWND, runtime: &WindowRuntime<'_>, msg: &MSG) -> bool {
     let vk = u16::try_from(msg.wParam).unwrap_or(0);
+    let is_repeat = (msg.lParam.cast_unsigned() & (1 << 30)) != 0;
     if vk == VK_ESCAPE {
         close_window_with_selection(hwnd, runtime, CLOSED);
         return true;
@@ -794,6 +829,9 @@ fn handle_modal_keydown(hwnd: HWND, runtime: &WindowRuntime<'_>, msg: &MSG) -> b
         return true;
     }
     if vk == VK_RETURN {
+        if is_repeat {
+            return true;
+        }
         let target = runtime.inner.borrow().ui.focused;
         match target {
             FocusTarget::SecretInput => activate_button(hwnd, runtime, ApprovalButtonKind::Supply),
@@ -805,7 +843,9 @@ fn handle_modal_keydown(hwnd: HWND, runtime: &WindowRuntime<'_>, msg: &MSG) -> b
         && vk == VK_SPACE
         && let FocusTarget::Button(kind) = runtime.inner.borrow().ui.focused
     {
-        activate_button(hwnd, runtime, kind);
+        if !is_repeat {
+            activate_button(hwnd, runtime, kind);
+        }
         return true;
     }
     if msg.hwnd == hwnd && (vk == VK_LEFT || vk == VK_RIGHT) {
@@ -864,6 +904,8 @@ fn prepare_and_run_modal(hwnd: HWND, runtime: &WindowRuntime<'_>) {
     unsafe { ShowWindow(hwnd, SW_SHOW) };
     // SAFETY: forces immediate initial double-buffered paint before entering loop.
     unsafe { UpdateWindow(hwnd) };
+    // Start the mandatory 5-second clickjacking arming window only once visible on screen.
+    runtime.inner.borrow_mut().shown_at = Some(Instant::now());
     // SAFETY: places initial keyboard focus on the window (where Deny is the default target).
     unsafe { SetFocus(hwnd) };
 
@@ -931,10 +973,12 @@ pub(crate) fn show_shared(
             ui: initial_ui,
             fonts: initial_fonts,
             layout: initial_layout,
+            shown_at: None,
             selected: DENY,
             closing: false,
             tracking_mouse: false,
             last_countdown_secs: 60,
+            last_arming_secs: ARMING_DELAY_SECS,
             last_progress_subpixel: initial_subpixel,
         }),
     };

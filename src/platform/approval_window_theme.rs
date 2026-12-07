@@ -78,8 +78,8 @@ pub(crate) const COLOR_SECONDARY_PRESSED: u32 = rgb(36, 36, 36);
 pub(crate) const COLOR_SECONDARY_BORDER: u32 = rgb(78, 78, 78);
 
 pub(crate) const COLOR_DISABLED_BG: u32 = rgb(36, 36, 36);
-pub(crate) const COLOR_DISABLED_TEXT: u32 = rgb(110, 110, 110);
-pub(crate) const COLOR_DISABLED_BORDER: u32 = rgb(52, 52, 52);
+pub(crate) const COLOR_DISABLED_TEXT: u32 = rgb(132, 132, 132);
+pub(crate) const COLOR_DISABLED_BORDER: u32 = rgb(54, 54, 54);
 
 /// Mode-dependent restrained accent colors.
 #[derive(Debug, Clone, Copy)]

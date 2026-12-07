@@ -491,7 +491,13 @@ fn draw_button(
         text_rect.top += shift;
         text_rect.bottom += shift;
     }
-    draw_text_centered(hdc, fonts.button.0, &button.label, text_rect, text_color);
+    let arming_secs = state.button_arming_seconds(button.kind);
+    let display_label = if button.kind == ApprovalButtonKind::Approve && arming_secs > 0 {
+        format!("{} ({arming_secs}s)", button.label)
+    } else {
+        button.label.clone()
+    };
+    draw_text_centered(hdc, fonts.button.0, &display_label, text_rect, text_color);
 }
 
 fn fill_solid(hdc: HDC, area: RECT, color: u32) {
@@ -775,10 +781,11 @@ mod tests {
             backend: Backend::Memory,
         };
 
-        // 1. Live credential approval (100% DPI, Deny focused, Approve hovered, 44s remaining)
+        // 1. Live credential approval (100% DPI, armed, Deny focused, Approve hovered, 44s remaining)
         let live_spec = build_credential_spec(&request, 14820, false, false, false);
         let mut live_state = DialogUiState::new(&live_spec, false);
         live_state.remaining_us = 44_000_000;
+        live_state.arming_remaining_us = 0;
         live_state.hovered = Some(ApprovalButtonKind::Approve);
         fs::write(
             out_dir.join("01-credential-100dpi.bmp"),
@@ -786,23 +793,35 @@ mod tests {
         )
         .unwrap();
 
-        // 2. Fixture + manual supply + warning countdown (100% DPI, 12s remaining)
+        // 2. Fixture + manual supply + warning countdown (100% DPI, armed, 12s remaining)
         let fixture_spec = build_credential_spec(&request, 14820, true, true, true);
         let mut fixture_state = DialogUiState::new(&fixture_spec, true);
         fixture_state.remaining_us = 12_000_000;
+        fixture_state.arming_remaining_us = 0;
         fs::write(
             out_dir.join("02-fixture-supply-100dpi.bmp"),
             render_offscreen_bmp(&fixture_spec, &fixture_state, 96),
         )
         .unwrap();
 
-        // 3. Resident preview dummy (150% DPI, 55s remaining)
+        // 3. Resident preview dummy (150% DPI, armed, 55s remaining)
         let preview_spec = build_preview_spec(2048);
         let mut preview_state = DialogUiState::new(&preview_spec, false);
         preview_state.remaining_us = 55_000_000;
+        preview_state.arming_remaining_us = 0;
         fs::write(
             out_dir.join("03-preview-150dpi.bmp"),
             render_offscreen_bmp(&preview_spec, &preview_state, 144),
+        )
+        .unwrap();
+
+        // 4. Live credential approval during mandatory 5s anti-clickjacking window (100% DPI, 57s left, 3s arming)
+        let mut arming_state = DialogUiState::new(&live_spec, false);
+        arming_state.remaining_us = 57_000_000;
+        arming_state.arming_remaining_us = 2_400_000;
+        fs::write(
+            out_dir.join("04-credential-arming-100dpi.bmp"),
+            render_offscreen_bmp(&live_spec, &arming_state, 96),
         )
         .unwrap();
     }

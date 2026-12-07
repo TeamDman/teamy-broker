@@ -1,3 +1,4 @@
+use super::approval_dialog_model::ARMING_DELAY_SECS;
 use super::approval_dialog_model::ApprovalButtonKind;
 use super::approval_dialog_model::ApprovalDialogSpec;
 use super::approval_dialog_model::DialogUiState;
@@ -370,8 +371,15 @@ fn layout_buttons(
 
     let mut widths: Vec<i32> = specs
         .iter()
-        .map(|(_, label)| {
-            (measure_single_line(hdc, fonts.button.0, label).0 + button_pad_x * 2).max(button_min_w)
+        .map(|(kind, label)| {
+            // Reserve space for the `(5s)` arming countdown on Approve so buttons never shift at 5s.
+            let measured_text = if *kind == ApprovalButtonKind::Approve {
+                format!("{label} ({ARMING_DELAY_SECS}s)")
+            } else {
+                label.clone()
+            };
+            (measure_single_line(hdc, fonts.button.0, &measured_text).0 + button_pad_x * 2)
+                .max(button_min_w)
         })
         .collect();
 

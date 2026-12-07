@@ -7,6 +7,8 @@ pub(crate) const SUPPLY: i32 = 102;
 pub(crate) const CLOSED: i32 = 2;
 pub(crate) const TOTAL_TIMEOUT_MS: u64 = 60_000;
 pub(crate) const TOTAL_TIMEOUT_US: u64 = TOTAL_TIMEOUT_MS * 1_000;
+pub(crate) const ARMING_DELAY_SECS: u64 = 5;
+pub(crate) const ARMING_DELAY_US: u64 = ARMING_DELAY_SECS * 1_000_000;
 
 /// Visual mode of the custom approval window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +106,7 @@ pub(crate) struct DialogUiState {
     pub pressed: Option<ApprovalButtonKind>,
     pub status_banner: Option<ApprovalStatusBanner>,
     pub remaining_us: u64,
+    pub arming_remaining_us: u64,
 }
 
 impl DialogUiState {
@@ -119,11 +122,45 @@ impl DialogUiState {
             pressed: None,
             status_banner: spec.initial_banner.clone(),
             remaining_us: TOTAL_TIMEOUT_US,
+            arming_remaining_us: ARMING_DELAY_US,
         }
+    }
+
+    /// Whether the mandatory initial anti-clickjacking inactivity window is still active.
+    #[must_use]
+    pub const fn is_arming(&self) -> bool {
+        self.arming_remaining_us > 0
+    }
+
+    /// Whole seconds remaining before consent buttons become active (`0` once armed).
+    #[must_use]
+    pub const fn arming_seconds(&self) -> u64 {
+        if self.arming_remaining_us == 0 {
+            0
+        } else {
+            let secs = self.arming_remaining_us.div_ceil(1_000_000);
+            if secs > ARMING_DELAY_SECS {
+                ARMING_DELAY_SECS
+            } else {
+                secs
+            }
+        }
+    }
+
+    /// Whole seconds remaining before `kind` enables from the anti-clickjacking delay (`0` if not waiting on arming).
+    #[must_use]
+    pub const fn button_arming_seconds(&self, kind: ApprovalButtonKind) -> u64 {
+        if matches!(kind, ApprovalButtonKind::Deny) || !self.button_enabled[kind.index()] {
+            return 0;
+        }
+        self.arming_seconds()
     }
 
     #[must_use]
     pub const fn is_button_enabled(&self, kind: ApprovalButtonKind) -> bool {
+        if self.is_arming() && !matches!(kind, ApprovalButtonKind::Deny) {
+            return false;
+        }
         self.button_enabled[kind.index()]
     }
 
@@ -246,7 +283,7 @@ impl DialogUiState {
         };
 
         let mut changed = false;
-        if provider_requested && self.is_button_enabled(ApprovalButtonKind::Approve) {
+        if provider_requested && self.button_enabled[ApprovalButtonKind::Approve.index()] {
             self.set_button_enabled(ApprovalButtonKind::Approve, false);
             changed = true;
         }
@@ -286,9 +323,41 @@ mod tests {
     }
 
     #[test]
+    fn arming_period_blocks_consent_buttons_but_allows_immediate_deny() {
+        let spec = sample_spec(true);
+        let mut state = DialogUiState::new(&spec, true);
+        assert!(state.is_arming());
+        assert_eq!(state.arming_seconds(), ARMING_DELAY_SECS);
+        assert!(!state.is_button_enabled(ApprovalButtonKind::Approve));
+        assert!(!state.is_button_enabled(ApprovalButtonKind::Supply));
+        assert!(state.is_button_enabled(ApprovalButtonKind::Deny));
+        assert_eq!(
+            state.focus_ring_order(),
+            vec![
+                FocusTarget::SecretInput,
+                FocusTarget::Button(ApprovalButtonKind::Deny),
+            ]
+        );
+
+        state.arming_remaining_us = 1;
+        assert!(state.is_arming());
+        assert_eq!(state.arming_seconds(), 1);
+        assert!(!state.is_button_enabled(ApprovalButtonKind::Approve));
+        assert!(!state.is_button_enabled(ApprovalButtonKind::Supply));
+
+        state.arming_remaining_us = 0;
+        assert!(!state.is_arming());
+        assert_eq!(state.arming_seconds(), 0);
+        assert!(state.is_button_enabled(ApprovalButtonKind::Approve));
+        assert!(state.is_button_enabled(ApprovalButtonKind::Supply));
+        assert!(state.is_button_enabled(ApprovalButtonKind::Deny));
+    }
+
+    #[test]
     fn focus_defaults_to_deny_and_cycles_enabled_controls() {
         let spec = sample_spec(true);
         let mut state = DialogUiState::new(&spec, true);
+        state.arming_remaining_us = 0;
         assert_eq!(state.focused, FocusTarget::Button(ApprovalButtonKind::Deny));
         assert_eq!(state.advance_focus(false), FocusTarget::SecretInput);
         assert_eq!(
@@ -313,6 +382,7 @@ mod tests {
     fn disabling_focused_button_falls_back_to_deny() {
         let spec = sample_spec(false);
         let mut state = DialogUiState::new(&spec, false);
+        state.arming_remaining_us = 0;
         state.focused = FocusTarget::Button(ApprovalButtonKind::Approve);
         state.hovered = Some(ApprovalButtonKind::Approve);
         state.set_button_enabled(ApprovalButtonKind::Approve, false);
@@ -327,7 +397,8 @@ mod tests {
     #[test]
     fn supply_stays_disabled_when_capture_exclusion_failed() {
         let spec = sample_spec(true);
-        let state = DialogUiState::new(&spec, false);
+        let mut state = DialogUiState::new(&spec, false);
+        state.arming_remaining_us = 0;
         assert!(!state.has_secret_input);
         assert!(!state.is_button_enabled(ApprovalButtonKind::Supply));
         assert_eq!(
