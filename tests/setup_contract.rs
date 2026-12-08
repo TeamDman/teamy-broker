@@ -24,15 +24,21 @@ fn run_broker_with_home(home: &AppHome, args: &[&str]) -> Output {
 }
 
 #[test]
-fn serve_bails_loudly_when_first_time_setup_is_missing() {
+fn serve_and_start_bail_loudly_when_first_time_setup_is_missing() {
     let home = AppHome(env::temp_dir().join(format!("teamy-broker-no-setup-{}", Uuid::new_v4())));
-    let output = run_broker_with_home(&home, &["serve"]);
-    assert!(!output.status.success());
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(
-        stderr.contains(SetupError::NotCompleted.message()),
-        "expected loud NotCompleted message in stderr, got: {stderr}"
-    );
+    for args in [
+        ["serve"].as_slice(),
+        ["start"].as_slice(),
+        ["autostart", "--enable"].as_slice(),
+    ] {
+        let output = run_broker_with_home(&home, args);
+        assert!(!output.status.success());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.contains(SetupError::NotCompleted.message()),
+            "expected loud NotCompleted message in stderr for {args:?}, got: {stderr}"
+        );
+    }
 }
 
 #[test]

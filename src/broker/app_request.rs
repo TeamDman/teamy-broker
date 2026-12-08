@@ -5,15 +5,29 @@ use super::purge_scope::PurgeScope;
 use crate::broker::phone::config::phone_config_request::PhoneConfigRequest;
 use crate::protocol::pairing_comparison::PairingCode;
 use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutostartAction {
+    Status,
+    Enable,
+    Disable,
+}
+
 #[derive(Debug)]
 pub enum AppRequest {
     PhoneConfig(PhoneConfigRequest),
     Setup {
         op_executable: PathBuf,
     },
+    Start {
+        op_executable: Option<PathBuf>,
+        no_tray: bool,
+    },
     Serve {
         op_executable: Option<PathBuf>,
+        no_tray: bool,
     },
+    Autostart(AutostartAction),
     Status,
     StopWhenIdle,
     StopForce,

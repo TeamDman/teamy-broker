@@ -11,7 +11,9 @@ pub(crate) fn validate(command: &Command, format: Option<OutputFormat>) -> eyre:
     }
     let supported = match command {
         Command::Setup(_)
+        | Command::Start(_)
         | Command::Serve(_)
+        | Command::Autostart(_)
         | Command::Cleanup(_)
         | Command::Purge(_)
         | Command::Stop(_)
@@ -59,7 +61,9 @@ mod tests {
     fn csv_retains_flat_and_absent_results() {
         for args in [
             ["setup"].as_slice(),
+            ["start"].as_slice(),
             ["serve"].as_slice(),
+            ["autostart"].as_slice(),
             ["stop"].as_slice(),
             ["purge", "--all"].as_slice(),
             ["cleanup", "--lease-id", "fixture-id"].as_slice(),

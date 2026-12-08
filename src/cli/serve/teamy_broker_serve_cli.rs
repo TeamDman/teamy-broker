@@ -3,12 +3,16 @@ use arbitrary::Arbitrary;
 use facet::Facet;
 use figue::{self as args};
 use std::path::PathBuf;
+
 #[derive(Facet, Arbitrary, Debug, PartialEq)]
 #[facet(rename_all = "kebab-case")]
 pub struct ServeArgs {
     /// Explicit path to 1Password CLI. Default resolves op.exe through PATH.
     #[facet(args::named)]
     pub op_executable: Option<String>,
+    /// Run without adding a Windows system tray icon.
+    #[facet(args::named, default)]
+    pub no_tray: bool,
 }
 
 impl ServeArgs {
@@ -23,6 +27,9 @@ impl ServeArgs {
             }
             None => None,
         };
-        Ok(AppRequest::Serve { op_executable })
+        Ok(AppRequest::Serve {
+            op_executable,
+            no_tray: self.no_tray,
+        })
     }
 }

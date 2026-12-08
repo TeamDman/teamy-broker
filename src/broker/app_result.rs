@@ -1,16 +1,28 @@
 use super::phone::config::phone_config_report::PhoneConfigReport;
 use super::setup::SetupReport;
+use crate::platform::autostart::AutostartReport;
 use crate::protocol::ApprovalPreviewResult;
 use crate::protocol::PhoneStatus;
 use crate::protocol::Status;
 use crate::protocol::pairing_comparison::PairingConfirmationResult;
 use crate::protocol::pairing_comparison::PairingInspection;
+use facet::Facet;
+
+/// Non-secret report returned by `teamy-broker start`.
+#[derive(Debug, Facet, PartialEq, Eq)]
+pub struct StartReport {
+    pub started: bool,
+    pub already_running: bool,
+    pub running: bool,
+}
 
 /// Completed operation data. Formatting and process presentation belong to the caller.
 #[derive(Debug)]
 pub enum AppResult {
     Completed,
     Setup(SetupReport),
+    Start(StartReport),
+    Autostart(AutostartReport),
     Status(Status),
     PhoneStatus(PhoneStatus),
     PhoneConfig(PhoneConfigReport),

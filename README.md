@@ -2,7 +2,7 @@
 
 A per-user Windows credential daemon and thin Rust SDK. The broker asks for native approval of an exact item use, reads that field through the existing 1Password CLI desktop integration, and grants a fixed **15-minute hard lease starting at approval**. Activity never renews a lease. There is no secondary one-hour cap.
 
-V1 supports Windows 10/11 desktop sessions and the MSVC Rust toolchain. It is a normal user process, not a Windows service. It requires neither elevation nor installation of a persistent startup entry. Run `teamy-broker setup` once from an interactive desktop terminal (`WinSta0\Default`) to verify `op.exe` and record per-user readiness; `serve` and SDK autostart fail fast with an explicit error if first-time setup has not been completed for the current Windows user or if invoked from a non-interactive/isolated desktop. `serve` runs in the foreground; explicitly configured SDK autostart launches the same binary hidden for the current user when running on `WinSta0\Default`. This repository does not install or start a production daemon as part of building or testing.
+V1 supports Windows 10/11 desktop sessions and the MSVC Rust toolchain. It is a normal user process, not a Windows service. It requires no elevation. Run `teamy-broker setup` once from an interactive desktop terminal (`WinSta0\Default`) to verify `op.exe` and record per-user readiness; `start`, `serve`, and SDK autostart fail fast with an explicit error if first-time setup has not been completed for the current Windows user or if invoked from a non-interactive/isolated desktop. `start` launches the resident daemon detached in the background (with no console window) and adds a Windows system tray icon with on-demand **Show logs / Hide logs** console replay, lease purge, config folder shortcut, Windows sign-in auto-start toggle (`autostart --enable` / `--disable`), and clean shutdown. `serve` runs the same resident daemon (with system tray by default, or `--no-tray` for headless runs); explicitly configured SDK autostart launches the same binary hidden into the system tray for the current user when running on `WinSta0\Default`. This repository does not install or start a production daemon as part of building or testing.
 
 ## Build and commands
 
@@ -10,6 +10,8 @@ V1 supports Windows 10/11 desktop sessions and the MSVC Rust toolchain. It is a 
 cargo build --workspace --release
 .\target\release\teamy-broker.exe --help
 .\target\release\teamy-broker.exe setup
+.\target\release\teamy-broker.exe start
+.\target\release\teamy-broker.exe autostart --enable
 .\target\release\teamy-broker.exe serve --op-executable 'FULL_PATH_TO_OP_EXE'
 .\target\release\teamy-broker.exe status
 .\target\release\teamy-broker.exe purge --lease-id OPAQUE_UUID

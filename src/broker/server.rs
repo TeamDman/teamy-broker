@@ -1,6 +1,8 @@
 use super::engine::Engine;
+use crate::platform::broker_tray;
 use crate::platform::identity;
 use crate::platform::pipe_security;
+use crate::platform::tray_console;
 use crate::protocol::Hello;
 use crate::protocol::Request;
 use crate::protocol::Response;
@@ -13,6 +15,7 @@ use std::time::Duration;
 use std::time::Instant;
 use teamy_cancellation::CancellationToken;
 use tokio::net::windows::named_pipe::NamedPipeServer;
+use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio::time;
@@ -21,10 +24,28 @@ use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
 ///
 /// Returns an error on invalid configuration, expired leases, denial, or failed I/O.
 pub async fn serve(engine: Arc<Engine>, cancellation: CancellationToken) -> eyre::Result<()> {
+    serve_with_tray(engine, cancellation, false).await
+}
+/// # Errors
+///
+/// Returns an error on invalid configuration, expired leases, denial, or failed I/O.
+pub async fn serve_with_tray(
+    engine: Arc<Engine>,
+    cancellation: CancellationToken,
+    enable_tray: bool,
+) -> eyre::Result<()> {
     tracing::info!(phase = "identity-query", "Broker startup");
     let endpoint = identity::endpoint()?;
     tracing::info!(phase = "identity-ready", "Broker startup");
-    serve_at(engine, cancellation, &endpoint, true).await
+    serve_with_listener_factory(
+        engine,
+        cancellation,
+        &endpoint,
+        true,
+        enable_tray,
+        pipe_security::create,
+    )
+    .await
 }
 /// # Errors
 ///
@@ -40,9 +61,32 @@ pub async fn serve_at(
         cancellation,
         endpoint,
         reconcile,
+        false,
         pipe_security::create,
     )
     .await
+}
+
+fn start_resident_tray(
+    engine: &Arc<Engine>,
+    endpoint: &str,
+    reconcile: bool,
+    enable_tray: bool,
+) -> Option<broker_tray::TrayGuard> {
+    if !enable_tray || !reconcile || identity::endpoint().ok().as_deref() != Some(endpoint) {
+        return None;
+    }
+    match broker_tray::TrayGuard::start(
+        Arc::clone(engine),
+        Handle::current(),
+        tray_console::is_inheriting_console(),
+    ) {
+        Ok(guard) => Some(guard),
+        Err(error) => {
+            tracing::warn!(%error, "System tray unavailable; broker continues headless");
+            None
+        }
+    }
 }
 
 async fn serve_with_listener_factory(
@@ -50,6 +94,7 @@ async fn serve_with_listener_factory(
     cancellation: CancellationToken,
     endpoint: &str,
     reconcile: bool,
+    enable_tray: bool,
     create_listener: impl Fn(&str, bool) -> eyre::Result<NamedPipeServer> + Send + Sync,
 ) -> eyre::Result<()> {
     let mut listener = create_listener(endpoint, true)?;
@@ -57,6 +102,7 @@ async fn serve_with_listener_factory(
     let mut phone = JoinSet::new();
     let mut clients = JoinSet::new();
     let mut maintenance = JoinSet::new();
+    let mut tray_guard = None;
     let result = async {
         // Keep the first pipe instance throughout startup and all final cleanup.
         if reconcile {
@@ -76,6 +122,7 @@ async fn serve_with_listener_factory(
                 }
             });
         }
+        tray_guard = start_resident_tray(&engine, endpoint, reconcile, enable_tray);
         tracing::info!(phase = "ready", "Broker ready");
         let instance = uuid::Uuid::new_v4().to_string();
         let slots = Arc::new(Semaphore::new(32));
@@ -118,6 +165,7 @@ async fn serve_with_listener_factory(
     // Aborted async maintenance does not abandon its owned native cleanup workers.
     // Cleanup failure takes priority over an accept/maintenance error for recovery.
     let cleaned = engine.shutdown().await;
+    drop(tray_guard);
     drop(listener);
     cleaned?;
     result

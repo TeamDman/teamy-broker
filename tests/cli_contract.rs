@@ -1,5 +1,6 @@
 use std::env;
 use teamy_broker::broker::app_request::AppRequest;
+use teamy_broker::broker::app_request::AutostartAction;
 use teamy_broker::broker::purge_scope::PurgeScope;
 use teamy_broker::cli::Cli;
 use teamy_broker::protocol::Request;
@@ -32,8 +33,52 @@ fn all_command_schemas_convert_to_typed_requests() {
         AppRequest::Setup { .. }
     ));
     assert!(matches!(
+        parse(&["start"]).unwrap().command.into_request().unwrap(),
+        AppRequest::Start { no_tray: false, .. }
+    ));
+    assert!(matches!(
+        parse(&["start", "--no-tray"])
+            .unwrap()
+            .command
+            .into_request()
+            .unwrap(),
+        AppRequest::Start { no_tray: true, .. }
+    ));
+    assert!(matches!(
         parse(&["serve"]).unwrap().command.into_request().unwrap(),
-        AppRequest::Serve { .. }
+        AppRequest::Serve { no_tray: false, .. }
+    ));
+    assert!(matches!(
+        parse(&["serve", "--no-tray"])
+            .unwrap()
+            .command
+            .into_request()
+            .unwrap(),
+        AppRequest::Serve { no_tray: true, .. }
+    ));
+    assert!(matches!(
+        parse(&["autostart"])
+            .unwrap()
+            .command
+            .into_request()
+            .unwrap(),
+        AppRequest::Autostart(AutostartAction::Status)
+    ));
+    assert!(matches!(
+        parse(&["autostart", "--enable"])
+            .unwrap()
+            .command
+            .into_request()
+            .unwrap(),
+        AppRequest::Autostart(AutostartAction::Enable)
+    ));
+    assert!(matches!(
+        parse(&["autostart", "--disable"])
+            .unwrap()
+            .command
+            .into_request()
+            .unwrap(),
+        AppRequest::Autostart(AutostartAction::Disable)
     ));
     let id = uuid::Uuid::new_v4().to_string();
     let AppRequest::Purge(PurgeScope::Lease(lease_id)) = parse(&["purge", "--lease-id", &id])
@@ -131,7 +176,9 @@ fn opaque_ids_keep_their_wire_spelling_and_invalid_inputs_fail_before_dispatch()
         .as_slice(),
         ["cleanup", "--lease-id", "invalid"].as_slice(),
         ["setup", "--op-executable", ""].as_slice(),
+        ["start", "--op-executable", ""].as_slice(),
         ["serve", "--op-executable", ""].as_slice(),
+        ["autostart", "--enable", "--disable"].as_slice(),
     ] {
         let _ = parse(args)
             .unwrap()

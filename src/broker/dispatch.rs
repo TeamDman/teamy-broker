@@ -1,15 +1,24 @@
 use super::app_request::AppRequest;
+use super::app_request::AutostartAction;
 use super::app_result::AppResult;
+use super::app_result::StartReport;
 use super::phone_authorization_mode::PhoneAuthorizationMode;
+use super::phone_authorization_request::PhoneAuthorizationRequest;
 use super::purge_scope::PurgeScope;
+use crate::platform::autostart;
+use crate::platform::detached_process;
 use crate::platform::interactive_desktop;
+use crate::platform::tray_console;
 use crate::platform::user_setup;
+use crate::platform::user_setup::SetupError;
 use crate::protocol::FailureKind;
 use crate::protocol::Request;
 use crate::sdk::Client;
+use std::env;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use std::time::Instant;
 use teamy_cancellation::CancellationToken;
 use tokio::time;
 
@@ -33,7 +42,15 @@ pub(crate) async fn invoke_with_client(
         AppRequest::Setup { op_executable } => {
             super::setup::run(op_executable).await.map(AppResult::Setup)
         }
-        AppRequest::Serve { op_executable } => serve(op_executable, cancellation).await,
+        AppRequest::Start {
+            op_executable,
+            no_tray,
+        } => start(op_executable, no_tray, supplied_client).await,
+        AppRequest::Serve {
+            op_executable,
+            no_tray,
+        } => serve(op_executable, no_tray, cancellation).await,
+        AppRequest::Autostart(action) => autostart_command(action),
         AppRequest::Cleanup(id) => {
             super::persistence::cleanup(id.as_str(), false)?;
             Ok(AppResult::Completed)
@@ -83,23 +100,7 @@ pub(crate) async fn invoke_with_client(
                 .await
                 .map(AppResult::PhoneStatus)
         }
-        AppRequest::PhoneAuthorize(request) => {
-            let (acquire, mode) = request.into_parts();
-            let operation = match mode {
-                PhoneAuthorizationMode::DesktopOnly => "phone-authorize-desktop",
-                PhoneAuthorizationMode::AllowSupply => "phone-authorize-supply",
-                PhoneAuthorizationMode::SyntheticFixture => "phone-authorize-fixture",
-            };
-            let wire_request = Request {
-                operation: operation.into(),
-                acquire: Some(acquire),
-                lease_id: None,
-            };
-            control_client(supplied_client)?
-                .phone_authorize_once(wire_request)
-                .await
-                .map(AppResult::PhoneStatus)
-        }
+        AppRequest::PhoneAuthorize(request) => phone_authorize(request, supplied_client).await,
         AppRequest::PairingCancel(attempt_id) => control_client(supplied_client)?
             .pairing_cancel(attempt_id.as_str())
             .await
@@ -129,12 +130,93 @@ pub(crate) async fn invoke_with_client(
     }
 }
 
+async fn phone_authorize(
+    request: PhoneAuthorizationRequest,
+    supplied_client: Option<Client>,
+) -> eyre::Result<AppResult> {
+    let (acquire, mode) = request.into_parts();
+    let operation = match mode {
+        PhoneAuthorizationMode::DesktopOnly => "phone-authorize-desktop",
+        PhoneAuthorizationMode::AllowSupply => "phone-authorize-supply",
+        PhoneAuthorizationMode::SyntheticFixture => "phone-authorize-fixture",
+    };
+    let wire_request = Request {
+        operation: operation.into(),
+        acquire: Some(acquire),
+        lease_id: None,
+    };
+    control_client(supplied_client)?
+        .phone_authorize_once(wire_request)
+        .await
+        .map(AppResult::PhoneStatus)
+}
+
+fn autostart_command(action: AutostartAction) -> eyre::Result<AppResult> {
+    let report = match action {
+        AutostartAction::Status => autostart::status_for_current_exe()?,
+        AutostartAction::Enable => {
+            let _setup = user_setup::require_for_current_user()?;
+            autostart::enable_for_current_exe()?
+        }
+        AutostartAction::Disable => autostart::disable()?,
+    };
+    Ok(AppResult::Autostart(report))
+}
+
+async fn start(
+    op_executable: Option<PathBuf>,
+    no_tray: bool,
+    supplied_client: Option<Client>,
+) -> eyre::Result<AppResult> {
+    let _setup = user_setup::require_for_current_user()?;
+    interactive_desktop::ensure_interactive_desktop()?;
+    let client = control_client(supplied_client)?;
+    if client.status().await?.running {
+        return Ok(AppResult::Start(StartReport {
+            started: false,
+            already_running: true,
+            running: true,
+        }));
+    }
+    let exe =
+        env::current_exe().map_err(|_redacted| eyre::eyre!("broker executable unavailable"))?;
+    let mut args = vec!["serve".to_owned()];
+    if let Some(op_path) = op_executable {
+        let op_str = op_path.to_str().ok_or(SetupError::OpExecutableMissing)?;
+        args.push("--op-executable".to_owned());
+        args.push(op_str.to_owned());
+    }
+    if no_tray {
+        args.push("--no-tray".to_owned());
+    }
+    detached_process::spawn(&exe, &args)?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if client.status().await?.running {
+            return Ok(AppResult::Start(StartReport {
+                started: true,
+                already_running: false,
+                running: true,
+            }));
+        }
+        eyre::ensure!(
+            Instant::now() < deadline,
+            "broker readiness deadline exceeded"
+        );
+        time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 async fn serve(
     op_executable: Option<PathBuf>,
+    no_tray: bool,
     cancellation: CancellationToken,
 ) -> eyre::Result<AppResult> {
     let setup = user_setup::require_for_current_user()?;
     interactive_desktop::ensure_interactive_desktop()?;
+    if !no_tray {
+        tray_console::detach_default_console_if_uninherited();
+    }
     let op_executable = op_executable.unwrap_or_else(|| PathBuf::from(setup.op_executable));
     eyre::ensure!(
         !op_executable.as_os_str().is_empty(),
@@ -149,7 +231,7 @@ async fn serve(
         Arc::new(super::native_storage::NativeStorage),
     ));
     tracing::info!(phase = "engine-ready", "Broker startup");
-    super::server::serve(engine, cancellation).await?;
+    super::server::serve_with_tray(engine, cancellation, !no_tray).await?;
     Ok(AppResult::Completed)
 }
 

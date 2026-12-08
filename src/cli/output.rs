@@ -57,6 +57,8 @@ impl CliOutput {
         match result {
             AppResult::Completed => Self::none(threshold),
             AppResult::Setup(value) => Self::facet(value, threshold),
+            AppResult::Start(value) => Self::facet(value, threshold),
+            AppResult::Autostart(value) => Self::facet(value, threshold),
             AppResult::Status(value) => Self::facet(value, threshold),
             AppResult::PhoneStatus(value) => Self::facet(value, threshold),
             AppResult::PhoneConfig(value) => Self::facet(value, threshold),

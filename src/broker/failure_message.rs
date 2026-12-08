@@ -17,6 +17,12 @@ pub fn classify(error: &eyre::Report) -> &'static str {
         "invalid command line" => "Invalid command line; use --help",
         "application home must be an absolute path" => "Application home must be an absolute path",
         "select exactly one of --all or --lease-id" => "Select exactly one of --all or --lease-id",
+        "select at most one of --enable or --disable" => {
+            "Select at most one of --enable or --disable"
+        }
+        "broker readiness deadline exceeded" => {
+            "Broker did not become ready before the startup deadline"
+        }
         "broker shutdown status unsupported; update broker explicitly" => {
             "Broker lacks guarded shutdown status; update it explicitly before stopping"
         }

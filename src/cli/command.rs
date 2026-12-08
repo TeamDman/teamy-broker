@@ -10,8 +10,12 @@ use std::time::Duration;
 pub enum Command {
     /// Perform interactive first-time setup for the current Windows user and verify 1Password CLI availability.
     Setup(super::setup::SetupArgs),
-    /// Run the foreground per-user daemon; requires first-time setup and the interactive desktop.
+    /// Start the per-user broker detached in the background with a Windows system tray icon.
+    Start(super::start::StartArgs),
+    /// Run the per-user daemon (with system tray by default); requires first-time setup and the interactive desktop.
     Serve(super::serve::ServeArgs),
+    /// Enable, disable, or inspect automatic startup at Windows sign-in for the current user.
+    Autostart(super::autostart::AutostartArgs),
     /// Save runtime phone settings while the broker is stopped; revoke before changing an enrolled profile.
     PhoneConfigure(super::phone_configure::PhoneConfigureArgs),
     /// Show local profile readiness; private values require --show-values.
@@ -50,6 +54,8 @@ impl Command {
     pub const fn completion_policy(&self) -> CompletionPolicy {
         match self {
             Self::Setup(_)
+            | Self::Start(_)
+            | Self::Autostart(_)
             | Self::PhoneConfigure(_)
             | Self::PhonePair(_)
             | Self::PhoneRevoke(_)
@@ -74,7 +80,9 @@ impl Command {
     pub const fn elapsed_duration_warn_threshold(&self) -> Option<Duration> {
         match self {
             Self::Setup(_) => Some(Duration::from_secs(30)),
-            Self::PhoneConfigure(_)
+            Self::Start(_)
+            | Self::Autostart(_)
+            | Self::PhoneConfigure(_)
             | Self::PhoneConfigShow(_)
             | Self::PhoneConfigValidate(_)
             | Self::Status(_)
@@ -105,7 +113,9 @@ impl Command {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Setup(_) => "setup",
+            Self::Start(_) => "start",
             Self::Serve(_) => "serve",
+            Self::Autostart(_) => "autostart",
             Self::PhoneConfigure(_) => "phone-configure",
             Self::PhoneConfigShow(_) => "phone-config-show",
             Self::PhoneConfigValidate(_) => "phone-config-validate",
@@ -141,7 +151,9 @@ impl Command {
             Self::PhoneConfigShow(args) => AppRequest::PhoneConfig(args.into_request()?),
             Self::PhoneConfigValidate(args) => AppRequest::PhoneConfig(args.into_request()?),
             Self::Setup(args) => args.into_request()?,
+            Self::Start(args) => args.into_request()?,
             Self::Serve(args) => args.into_request()?,
+            Self::Autostart(args) => args.into_request()?,
             Self::Status(_) => AppRequest::Status,
             Self::PhonePair(_) => AppRequest::PhonePair,
             Self::PhonePairCancel(args) => args.into_request()?,

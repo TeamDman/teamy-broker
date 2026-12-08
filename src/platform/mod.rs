@@ -10,6 +10,8 @@ mod approval_secret_input;
 mod approval_window_layout;
 mod approval_window_paint;
 mod approval_window_theme;
+pub mod autostart;
+pub(crate) mod broker_tray;
 pub mod cache_reader;
 pub(crate) mod dpapi;
 pub mod identity;
@@ -18,6 +20,7 @@ pub mod native_approval;
 pub mod native_storage;
 pub mod pipe_security;
 pub mod scheduler;
+pub(crate) mod tray_console;
 pub mod user_setup;
 
 pub mod detached_process;

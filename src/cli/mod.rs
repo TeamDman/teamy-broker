@@ -1,6 +1,7 @@
 use crate::broker::dispatch;
 use crate::sdk::Client;
 use tokio::runtime::Builder;
+pub mod autostart;
 pub mod cleanup;
 pub mod command;
 pub mod completion_policy;
@@ -23,6 +24,7 @@ pub mod preview;
 pub mod purge;
 pub mod serve;
 pub mod setup;
+pub mod start;
 pub mod status;
 pub mod stop;
 use arbitrary::Arbitrary;

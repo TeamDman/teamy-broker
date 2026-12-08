@@ -31,6 +31,7 @@ async fn listener_recreation_failure_drains_existing_client_work() {
             CancellationToken::new(),
             &server_endpoint,
             false,
+            false,
             |endpoint, first| {
                 if !first && recreated.fetch_add(1, Ordering::SeqCst) == 2 {
                     eyre::bail!("synthetic listener recreation failure");

@@ -10,6 +10,7 @@ pub use entrypoint::entrypoint_with_client;
 pub use entrypoint::entrypoint_with_failure_message;
 pub mod cli;
 pub mod elapsed_duration;
+pub mod log_buffer;
 pub mod logging_init;
 pub mod paths;
 #[cfg(windows)]

@@ -1,5 +1,7 @@
 use crate::cli::global_args::GlobalArgs;
 use crate::cli::log_format::LogFormat;
+use crate::log_buffer::BufferedTeeMakeWriter;
+use crate::log_buffer::LOG_BUFFER;
 use eyre::Context;
 use std::env;
 use std::fs;
@@ -83,6 +85,7 @@ fn build_subscriber(
         .wrap_err("invalid stderr log filter")?;
     let file_filter = parse_filter(args.log_file_filter.as_deref().unwrap_or("debug"))
         .wrap_err("invalid file log filter")?;
+    let stderr_writer = BufferedTeeMakeWriter::new(LOG_BUFFER.clone(), stderr);
     let stderr_layer = match args.log_format.unwrap_or_default() {
         LogFormat::Text => subscriber_fmt::layer()
             .log_internal_errors(false)
@@ -92,7 +95,7 @@ fn build_subscriber(
             .with_file(true)
             .with_line_number(true)
             .with_ansi(io::stderr().is_terminal())
-            .with_writer(stderr)
+            .with_writer(stderr_writer)
             .with_filter(stderr_filter.and(filter_fn(stderr_event)))
             .boxed(),
         LogFormat::Ndjson => subscriber_fmt::layer()
@@ -102,7 +105,7 @@ fn build_subscriber(
             .with_target(true)
             .with_file(true)
             .with_line_number(true)
-            .with_writer(stderr)
+            .with_writer(stderr_writer)
             .with_filter(stderr_filter.and(filter_fn(stderr_event)))
             .boxed(),
     };
