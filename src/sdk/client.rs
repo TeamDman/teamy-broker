@@ -7,8 +7,11 @@ use crate::protocol::Hello;
 use crate::protocol::Request;
 use crate::protocol::Response;
 use crate::protocol::{self};
+use std::env;
+use std::ffi::OsStr;
 use std::fmt;
 use std::io;
+use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
 use std::time::Instant;
@@ -16,12 +19,22 @@ use tokio::net::windows::named_pipe::ClientOptions;
 use tokio::net::windows::named_pipe::NamedPipeClient;
 use tokio::time::sleep;
 use tokio::time::timeout;
+
+const BROKER_EXECUTABLE_NAME: &str = "teamy-broker.exe";
+
+#[derive(Clone)]
+enum AutostartMode {
+    Disabled,
+    Explicit(PathBuf),
+    Discover,
+}
+
 #[derive(Clone)]
 pub struct Client {
     endpoint: String,
     custom_endpoint: bool,
     start_arguments: Vec<String>,
-    broker_executable: Option<PathBuf>,
+    autostart: AutostartMode,
     readiness: Duration,
     pub(super) request_timeout: Duration,
 }
@@ -40,10 +53,52 @@ impl Client {
             endpoint: identity::endpoint()?,
             custom_endpoint: false,
             start_arguments: vec!["serve".into()],
-            broker_executable,
+            autostart: broker_executable.map_or(AutostartMode::Disabled, AutostartMode::Explicit),
             readiness: Duration::from_secs(10),
             request_timeout: Duration::from_secs(190),
         })
+    }
+
+    /// Enable automatic discovery and detached startup of `teamy-broker.exe` when not running.
+    ///
+    /// If a compatible broker is already listening on the endpoint, it is reused without
+    /// searching `PATH`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the current user's identity cannot be resolved.
+    pub fn autostart() -> eyre::Result<Self> {
+        Ok(Self {
+            endpoint: identity::endpoint()?,
+            custom_endpoint: false,
+            start_arguments: vec!["serve".into()],
+            autostart: AutostartMode::Discover,
+            readiness: Duration::from_secs(10),
+            request_timeout: Duration::from_secs(190),
+        })
+    }
+
+    /// Locate an installed `teamy-broker.exe` alongside the current executable or on `PATH`.
+    ///
+    /// Relative `PATH` entries are skipped so the current working directory cannot hijack startup.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no absolute `teamy-broker.exe` file can be located.
+    pub fn discover_executable() -> eyre::Result<PathBuf> {
+        let current_exe = env::current_exe().ok();
+        let path_var = env::var_os("PATH");
+        discover_executable_in(current_exe.as_deref(), path_var.as_deref())
+    }
+
+    fn resolve_autostart_executable(&self) -> eyre::Result<PathBuf> {
+        match &self.autostart {
+            AutostartMode::Disabled => {
+                Err(eyre::eyre!("broker unavailable; autostart not configured"))
+            }
+            AutostartMode::Explicit(path) => Ok(path.clone()),
+            AutostartMode::Discover => Self::discover_executable(),
+        }
     }
     #[must_use]
     pub fn with_deadlines(mut self, readiness: Duration, request: Duration) -> Self {
@@ -108,13 +163,11 @@ impl Client {
                     }
                     Err(e) if matches!(e.raw_os_error(), Some(2 | 231)) => {
                         if e.raw_os_error() == Some(2) && start && !attempted {
-                            let exe = self.broker_executable.as_ref().ok_or_else(|| {
-                                eyre::eyre!("broker unavailable; autostart not configured")
-                            })?;
+                            let exe = self.resolve_autostart_executable()?;
                             if !self.custom_endpoint {
                                 preflight_production_autostart()?;
                             }
-                            detached_process::spawn(exe, &self.start_arguments)?;
+                            detached_process::spawn(&exe, &self.start_arguments)?;
                             attempted = true;
                         }
                         if !start && e.raw_os_error() == Some(2) {
@@ -255,11 +308,15 @@ impl Client {
         )
     }
     async fn control(&self, request: Request) -> eyre::Result<Response> {
+        self.control_with_start(request, false).await
+    }
+
+    async fn control_with_start(&self, request: Request, start: bool) -> eyre::Result<Response> {
         request.validate()?;
         timeout(self.request_timeout, async {
             let mut pipe = self
                 .connect(
-                    false,
+                    start,
                     matches!(request.operation.as_str(), "stop" | "stop-force")
                         .then_some("shutdown-state-v1"),
                 )
@@ -277,24 +334,28 @@ impl Client {
         .await
         .map_err(|_redacted_error| eyre::eyre!("broker control timeout"))?
     }
+
+    /// Ensure the broker daemon is running and compatible, starting it detached when autostart is configured.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if autostart is disabled or `teamy-broker.exe` cannot be located,
+    /// first-time setup or interactive desktop preflight fails, an incompatible broker is running,
+    /// or the daemon does not become ready before the readiness deadline.
+    pub async fn ensure_running(&self) -> eyre::Result<protocol::Status> {
+        let response = self
+            .control_with_start(Request::control("status", None), true)
+            .await?;
+        normalize_status(response)
+    }
+
     /// Redacted counts; absent endpoint is stopped. No autostart.
     /// # Errors
     ///
     /// Returns errors for incompatible, inaccessible, or unresponsive brokers.
     pub async fn status(&self) -> eyre::Result<protocol::Status> {
         match self.control(Request::control("status", None)).await {
-            Ok(response) => {
-                let mut status = response
-                    .status
-                    .ok_or_else(|| eyre::eyre!("missing status"))?;
-                if !status.shutdown_state_available {
-                    status.safe_to_stop = false;
-                    status.would_discard_cached_leases = status.active_leases != 0;
-                    status.stop_reasons =
-                        vec![protocol::stop_reason::StopReason::StatusUnavailable];
-                }
-                Ok(status)
-            }
+            Ok(response) => normalize_status(response),
             Err(e) if e.to_string() == "broker unavailable" => Ok(protocol::Status::stopped()),
             Err(e) => Err(e),
         }
@@ -338,6 +399,44 @@ impl Client {
     }
 }
 
+fn normalize_status(response: Response) -> eyre::Result<protocol::Status> {
+    let mut status = response
+        .status
+        .ok_or_else(|| eyre::eyre!("missing status"))?;
+    if !status.shutdown_state_available {
+        status.safe_to_stop = false;
+        status.would_discard_cached_leases = status.active_leases != 0;
+        status.stop_reasons = vec![protocol::stop_reason::StopReason::StatusUnavailable];
+    }
+    Ok(status)
+}
+
+fn discover_executable_in(
+    current_exe: Option<&Path>,
+    path_var: Option<&OsStr>,
+) -> eyre::Result<PathBuf> {
+    if let Some(dir) = current_exe.and_then(Path::parent) {
+        let sibling = dir.join(BROKER_EXECUTABLE_NAME);
+        if sibling.is_absolute() && sibling.is_file() {
+            return Ok(sibling);
+        }
+    }
+    if let Some(paths) = path_var {
+        for dir in env::split_paths(paths) {
+            if !dir.is_absolute() {
+                continue;
+            }
+            let candidate = dir.join(BROKER_EXECUTABLE_NAME);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err(eyre::eyre!(
+        "broker executable not found; install {BROKER_EXECUTABLE_NAME} on PATH or alongside this app"
+    ))
+}
+
 fn preflight_production_autostart() -> eyre::Result<()> {
     let _setup = user_setup::require_for_current_user()?;
     interactive_desktop::ensure_interactive_desktop()
@@ -353,7 +452,12 @@ fn connection_error(error: &io::Error) -> eyre::Report {
 
 #[cfg(test)]
 mod connection_error_tests {
+    use std::env;
+    use std::fs;
     use std::io;
+    use std::path::Path;
+    use uuid::Uuid;
+
     #[test]
     fn access_denied_is_distinct_and_other_io_payloads_are_redacted() {
         assert_eq!(
@@ -364,5 +468,48 @@ mod connection_error_tests {
             super::connection_error(&io::Error::other("SYNTHETIC_PRIVATE_PATH")).to_string(),
             "broker connection failed"
         );
+    }
+
+    #[test]
+    fn executable_discovery_prefers_sibling_then_absolute_path_and_skips_relative_entries() {
+        let root = env::temp_dir().join(format!("teamy-broker-discover-{}", Uuid::new_v4()));
+        let sibling_dir = root.join("sibling");
+        let path_dir = root.join("on-path");
+        fs::create_dir_all(&sibling_dir).unwrap();
+        fs::create_dir_all(&path_dir).unwrap();
+
+        let fake_caller = sibling_dir.join("consumer.exe");
+        let sibling_broker = sibling_dir.join(super::BROKER_EXECUTABLE_NAME);
+        let path_broker = path_dir.join(super::BROKER_EXECUTABLE_NAME);
+        fs::write(&path_broker, b"synthetic").unwrap();
+
+        // Missing sibling falls back to absolute PATH directory, skipping relative entries.
+        let joined_path = env::join_paths([Path::new("."), path_dir.as_path()]).unwrap();
+        assert_eq!(
+            super::discover_executable_in(Some(&fake_caller), Some(joined_path.as_os_str()))
+                .unwrap(),
+            path_broker
+        );
+
+        // Sibling takes precedence over PATH when present.
+        fs::write(&sibling_broker, b"synthetic").unwrap();
+        assert_eq!(
+            super::discover_executable_in(Some(&fake_caller), Some(joined_path.as_os_str()))
+                .unwrap(),
+            sibling_broker
+        );
+
+        // Missing everywhere fails with an actionable message without echoing local paths.
+        let empty_dir = root.join("empty");
+        fs::create_dir_all(&empty_dir).unwrap();
+        let err = super::discover_executable_in(
+            Some(&empty_dir.join("consumer.exe")),
+            Some(empty_dir.as_os_str()),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("broker executable not found"));
+        assert!(!err.to_string().contains(root.to_string_lossy().as_ref()));
+
+        fs::remove_dir_all(&root).unwrap();
     }
 }

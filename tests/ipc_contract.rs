@@ -183,3 +183,51 @@ async fn sdk_autostart_race_has_one_ready_daemon_and_no_orphan_after_stop() {
     }
     panic!("synthetic daemon did not stop");
 }
+
+#[tokio::test]
+async fn ensure_running_starts_stopped_broker_reuses_live_instance_and_respects_disabled_mode() {
+    let endpoint = test_endpoint();
+    let disabled = Client::new(None)
+        .unwrap()
+        .with_endpoint(endpoint.clone())
+        .with_deadlines(Duration::from_secs(2), Duration::from_secs(3));
+    let err = disabled
+        .ensure_running()
+        .await
+        .expect_err("disabled client must refuse autostart");
+    assert!(err.to_string().contains("autostart not configured"));
+
+    let executable = Path::new(env!("CARGO_BIN_EXE_teamy-broker"))
+        .parent()
+        .unwrap()
+        .join("examples")
+        .join("synthetic_broker.exe");
+    assert!(
+        executable.is_file(),
+        "build synthetic_broker example before running integration tests"
+    );
+    let client = Client::new(Some(executable))
+        .unwrap()
+        .with_endpoint(endpoint.clone())
+        .with_start_arguments(vec![
+            "--synthetic-test-only".into(),
+            "--endpoint".into(),
+            endpoint,
+        ])
+        .with_deadlines(Duration::from_secs(5), Duration::from_secs(10));
+
+    let started = client.ensure_running().await.unwrap();
+    assert!(started.running);
+    // Reusing an already-running broker succeeds even on a non-autostart client.
+    let reused = disabled.ensure_running().await.unwrap();
+    assert!(reused.running);
+
+    client.stop_force().await.unwrap();
+    for _ in 0..100 {
+        if !client.status().await.unwrap().running {
+            return;
+        }
+        time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("synthetic daemon did not stop");
+}
