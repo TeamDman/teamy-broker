@@ -1,5 +1,6 @@
 use crate::broker::preferences::PreferencesAction;
 use crate::broker::preferences::PreferencesRequest;
+use crate::broker::preferences::PreferencesResetScope;
 use arbitrary::Arbitrary;
 use facet::Facet;
 use figue as args;
@@ -8,10 +9,13 @@ use std::path::PathBuf;
 #[derive(Facet, Arbitrary, Debug, PartialEq)]
 #[facet(rename_all = "kebab-case")]
 pub struct ConfigResetArgs {
-    /// Reset only the approve button cooldown back to its built-in default (3 seconds).
+    /// Remove all saved preferences. Use alone.
+    #[facet(args::named, default)]
+    pub all: bool,
+    /// Reset the approve button cooldown back to its built-in default (3 seconds).
     #[facet(args::named, default)]
     pub approve_cooldown: bool,
-    /// Reset only the deny button cooldown back to its built-in default (1 second).
+    /// Reset the deny button cooldown back to its built-in default (1 second).
     #[facet(args::named, default)]
     pub deny_cooldown: bool,
     /// Explicit absolute configuration directory; defaults to the application home.
@@ -21,14 +25,15 @@ pub struct ConfigResetArgs {
 
 impl ConfigResetArgs {
     /// # Errors
-    /// Rejects a relative application home.
+    /// Rejects missing or conflicting targets and relative application homes.
     pub fn into_request(self) -> eyre::Result<PreferencesRequest> {
         PreferencesRequest::new(
             self.app_home.map(PathBuf::from),
-            PreferencesAction::Reset {
-                approve_cooldown: self.approve_cooldown,
-                deny_cooldown: self.deny_cooldown,
-            },
+            PreferencesAction::Reset(PreferencesResetScope::from_flags(
+                self.all,
+                self.approve_cooldown,
+                self.deny_cooldown,
+            )?),
         )
     }
 }

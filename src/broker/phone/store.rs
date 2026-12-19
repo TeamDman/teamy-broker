@@ -1,4 +1,6 @@
+use crate::platform::atomic_file::replace_file;
 use crate::platform::dpapi;
+use eyre::WrapErr;
 use facet::Facet;
 use std::fmt::Debug;
 use std::fmt::Formatter;
@@ -9,13 +11,9 @@ use std::fs::OpenOptions;
 use std::io::ErrorKind;
 use std::io::Read;
 use std::io::Write;
-use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::path::PathBuf;
 use std::str;
-use windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING;
-use windows_sys::Win32::Storage::FileSystem::MOVEFILE_WRITE_THROUGH;
-use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 use zeroize::Zeroizing;
 #[derive(Facet, Clone)]
 pub(super) struct Record {
@@ -90,21 +88,7 @@ impl Store {
     }
 }
 pub(super) fn replace(source: &Path, target: &Path) -> eyre::Result<()> {
-    let source: Vec<_> = source.as_os_str().encode_wide().chain(Some(0)).collect();
-    let target: Vec<_> = target.as_os_str().encode_wide().chain(Some(0)).collect();
-    // SAFETY: both NUL terminated paths remain alive throughout the synchronous atomic replacement.
-    eyre::ensure!(
-        // SAFETY: both path buffers are live and NUL terminated.
-        unsafe {
-            MoveFileExW(
-                source.as_ptr(),
-                target.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        } != 0,
-        "phone store publication failed"
-    );
-    Ok(())
+    replace_file(source, target).wrap_err("phone store publication failed")
 }
 impl Record {
     pub fn validate(&self) -> eyre::Result<()> {

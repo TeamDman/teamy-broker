@@ -248,7 +248,7 @@ fn config_subcommands_convert_to_preferences_requests_and_reject_invalid_inputs(
     for args in [
         vec!["config", "show"],
         vec!["config", "validate"],
-        vec!["config", "reset"],
+        vec!["config", "reset", "--all"],
         vec!["config", "reset", "--approve-cooldown"],
         vec!["config", "reset", "--deny-cooldown"],
         vec!["config", "set", "--approve-cooldown-seconds", "3"],
@@ -276,7 +276,10 @@ fn config_subcommands_convert_to_preferences_requests_and_reject_invalid_inputs(
         vec!["config", "set", "--deny-cooldown-seconds", "60"],
         vec!["config", "show", "--app-home", "relative-home"],
         vec!["config", "validate", "--app-home", "relative-home"],
-        vec!["config", "reset", "--app-home", "relative-home"],
+        vec!["config", "reset"],
+        vec!["config", "reset", "--no-approve-cooldown"],
+        vec!["config", "reset", "--all", "--approve-cooldown"],
+        vec!["config", "reset", "--all", "--app-home", "relative-home"],
         vec![
             "config",
             "set",

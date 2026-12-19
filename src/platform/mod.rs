@@ -10,6 +10,7 @@ mod approval_secret_input;
 mod approval_window_layout;
 mod approval_window_paint;
 mod approval_window_theme;
+pub(crate) mod atomic_file;
 pub mod autostart;
 pub(crate) mod broker_tray;
 pub mod cache_reader;

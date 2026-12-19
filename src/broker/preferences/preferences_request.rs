@@ -1,9 +1,11 @@
+use super::PreferencesResetScope;
 use super::approval_cooldown_seconds::ApprovalCooldownSeconds;
 use super::preferences_action::PreferencesAction;
 use super::preferences_error::PreferencesError;
 use super::preferences_report::PreferencesReport;
 use super::user_preferences::UserPreferences;
 use crate::paths::AppHome;
+use std::io;
 use std::path::PathBuf;
 
 /// Validated preference operation inputs. Application home is resolved only when invoked.
@@ -58,16 +60,27 @@ impl PreferencesRequest {
                 approve_cooldown_seconds,
                 deny_cooldown_seconds,
             } => Self::set(&home, approve_cooldown_seconds, deny_cooldown_seconds),
-            PreferencesAction::Reset {
-                approve_cooldown,
-                deny_cooldown,
-            } => Self::reset(&home, approve_cooldown, deny_cooldown),
+            PreferencesAction::Reset(scope) => Self::reset(&home, scope),
         }
     }
 
     fn load(home: &AppHome) -> eyre::Result<Option<UserPreferences>> {
-        UserPreferences::load_optional(home)
-            .map_err(|_redacted| PreferencesError::InvalidPreferences.into())
+        UserPreferences::load_optional(home).map_err(|error| {
+            let kind = error.downcast_ref::<io::Error>().map(io::Error::kind);
+            tracing::warn!(%error, ?kind, "Failed to load user preferences");
+            match kind {
+                Some(io::ErrorKind::PermissionDenied) => PreferencesError::AccessDenied,
+                Some(_) => PreferencesError::ReadFailed,
+                None => PreferencesError::InvalidPreferences,
+            }
+            .into()
+        })
+    }
+
+    fn publication_error(error: &eyre::Report) -> PreferencesError {
+        let kind = error.downcast_ref::<io::Error>().map(io::Error::kind);
+        tracing::warn!(%error, ?kind, "Failed to publish user preferences");
+        PreferencesError::PublicationFailed
     }
 
     fn set(
@@ -84,20 +97,14 @@ impl PreferencesRequest {
         }
         let changed = next
             .save(home)
-            .map_err(|_redacted| PreferencesError::PublicationFailed)?;
+            .map_err(|error| Self::publication_error(&error))?;
         Ok(PreferencesReport::new(next, true, changed))
     }
 
-    fn reset(
-        home: &AppHome,
-        approve_cooldown: bool,
-        deny_cooldown: bool,
-    ) -> eyre::Result<PreferencesReport> {
-        let reset_all =
-            (!approve_cooldown && !deny_cooldown) || (approve_cooldown && deny_cooldown);
-        if reset_all {
-            let changed = UserPreferences::remove(home)
-                .map_err(|_redacted| PreferencesError::PublicationFailed)?;
+    fn reset(home: &AppHome, scope: PreferencesResetScope) -> eyre::Result<PreferencesReport> {
+        if scope == PreferencesResetScope::All {
+            let changed =
+                UserPreferences::remove(home).map_err(|error| Self::publication_error(&error))?;
             return Ok(PreferencesReport::new(
                 UserPreferences::default(),
                 false,
@@ -113,20 +120,19 @@ impl PreferencesRequest {
             ));
         };
         let mut next = existing;
-        if approve_cooldown {
+        if scope == PreferencesResetScope::Approve {
             next.approval_cooldowns.approve = ApprovalCooldownSeconds::default_approve();
-        }
-        if deny_cooldown {
+        } else {
             next.approval_cooldowns.deny = ApprovalCooldownSeconds::default_deny();
         }
         if next == UserPreferences::default() {
-            let changed = UserPreferences::remove(home)
-                .map_err(|_redacted| PreferencesError::PublicationFailed)?;
+            let changed =
+                UserPreferences::remove(home).map_err(|error| Self::publication_error(&error))?;
             Ok(PreferencesReport::new(next, false, changed))
         } else {
             let changed = next
                 .save(home)
-                .map_err(|_redacted| PreferencesError::PublicationFailed)?;
+                .map_err(|error| Self::publication_error(&error))?;
             Ok(PreferencesReport::new(next, true, changed))
         }
     }

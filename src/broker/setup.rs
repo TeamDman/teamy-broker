@@ -1,4 +1,5 @@
 use crate::paths::AppHome;
+use crate::platform::atomic_file::replace_file;
 use crate::platform::identity;
 use crate::platform::interactive_desktop;
 use crate::platform::user_setup::SetupError;
@@ -11,7 +12,6 @@ use std::env;
 use std::fs;
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -21,9 +21,6 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::time;
 use uuid::Uuid;
-use windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING;
-use windows_sys::Win32::Storage::FileSystem::MOVEFILE_WRITE_THROUGH;
-use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
 const MAX_OP_CHECK_BYTES: usize = 65_536;
 
@@ -169,29 +166,10 @@ pub(crate) fn save_record(home: &AppHome, record: &UserSetupRecord) -> eyre::Res
         file.write_all(encoded.as_bytes())?;
         file.sync_all()?;
         drop(file);
-        replace_file(&temporary, &destination)
+        replace_file(&temporary, &destination).map_err(Into::into)
     })();
     let _ = fs::remove_file(&temporary);
     result.map_err(|_redacted| SetupError::SaveFailed.into())
-}
-
-fn replace_file(source: &Path, destination: &Path) -> eyre::Result<()> {
-    let source_wide: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
-    let destination_wide: Vec<u16> = destination
-        .as_os_str()
-        .encode_wide()
-        .chain(Some(0))
-        .collect();
-    // SAFETY: both NUL-terminated UTF-16 paths remain valid for the synchronous Win32 rename call.
-    let replaced = unsafe {
-        MoveFileExW(
-            source_wide.as_ptr(),
-            destination_wide.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
-    eyre::ensure!(replaced != 0, SetupError::SaveFailed);
-    Ok(())
 }
 
 #[cfg(test)]

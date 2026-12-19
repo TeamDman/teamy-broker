@@ -715,6 +715,34 @@ mod tests {
     use crate::platform::approval_dialog_model::ApprovalDialogMode;
     use crate::platform::approval_dialog_model::ApprovalMetadataRow;
     use crate::platform::approval_dialog_model::TOTAL_TIMEOUT_US;
+    use crate::platform::native_approval::build_preview_spec;
+
+    #[test]
+    fn cooldown_changes_pixels_inside_each_button() {
+        let spec = build_preview_spec(4242).with_cooldowns(ApprovalCooldowns::default());
+        let mut state = DialogUiState::new(&spec, false);
+        let layout = WindowLayout::compute(&spec, &state, 96, &WindowFonts::for_dpi(96));
+        let cooling = render_offscreen_bmp(&spec, &state, 96);
+        state.update_visible_elapsed_us(3_000_000);
+        let armed = render_offscreen_bmp(&spec, &state, 96);
+        assert_eq!(cooling.len(), armed.len());
+        for kind in [ApprovalButtonKind::Approve, ApprovalButtonKind::Deny] {
+            let rect = layout
+                .buttons
+                .iter()
+                .find(|button| button.kind == kind)
+                .unwrap()
+                .rect;
+            // Top-down BGRA bitmap with a 54-byte header. Compare only visible channels.
+            let changed = (rect.top + 2..rect.bottom - 2).any(|y| {
+                (rect.left + 2..rect.right - 2).any(|x| {
+                    let offset = 54 + usize::try_from((y * layout.client_width + x) * 4).unwrap();
+                    cooling[offset..offset + 3] != armed[offset..offset + 3]
+                })
+            });
+            assert!(changed, "{kind:?} did not change when armed");
+        }
+    }
 
     #[test]
     fn offscreen_paint_renders_subpixel_progress_edge_and_content() {

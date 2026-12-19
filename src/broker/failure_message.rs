@@ -79,6 +79,10 @@ mod tests {
             PreferencesError::RelativeHome,
             PreferencesError::CooldownOutOfRange,
             PreferencesError::NoSettingsSpecified,
+            PreferencesError::AccessDenied,
+            PreferencesError::ReadFailed,
+            PreferencesError::NoResetTargetSpecified,
+            PreferencesError::ConflictingResetTargets,
             PreferencesError::InvalidPreferences,
             PreferencesError::PublicationFailed,
         ] {

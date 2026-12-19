@@ -1,3 +1,4 @@
+use super::approval_dialog_model::TOTAL_TIMEOUT_MS;
 use crate::broker::work_guard::WorkGuard;
 use crate::broker::work_kind::WorkKind;
 use crate::protocol::FailureKind;
@@ -31,7 +32,9 @@ impl ApprovalDialogState {
         if self.cancel.load(Ordering::SeqCst) {
             return true;
         }
-        if milliseconds >= 60_000 || Instant::now() >= self.deadline {
+        if milliseconds >= usize::try_from(TOTAL_TIMEOUT_MS).unwrap_or(usize::MAX)
+            || Instant::now() >= self.deadline
+        {
             self.timed_out.store(true, Ordering::SeqCst);
             return true;
         }
@@ -60,6 +63,7 @@ impl ApprovalDialogState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::broker::preferences::APPROVAL_DIALOG_TIMEOUT_SECONDS;
     use crate::broker::work_state::WorkState;
     use std::cell::Cell;
     use std::time::Duration;
@@ -74,7 +78,8 @@ mod tests {
     }
     #[test]
     fn cancellation_precedes_timer_attention() {
-        let state = timer_state(Instant::now() + Duration::from_mins(1));
+        let state =
+            timer_state(Instant::now() + Duration::from_secs(APPROVAL_DIALOG_TIMEOUT_SECONDS));
         state.cancel.store(true, Ordering::SeqCst);
         assert!(state.on_timer(1, || panic!("cancelled dialog must not request attention")));
         assert!(!state.timed_out.load(Ordering::SeqCst));

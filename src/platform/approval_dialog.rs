@@ -19,6 +19,7 @@ use super::approval_window_theme::OwnedBrush;
 use super::approval_window_theme::WindowFonts;
 use super::approval_window_theme::mode_palette;
 use super::identity;
+use crate::broker::preferences::APPROVAL_DIALOG_TIMEOUT_SECONDS;
 use crate::broker::shared_preview::SharedPreview;
 use crate::broker::work_guard::WorkGuard;
 use crate::protocol::ApprovalPreviewDisposition;
@@ -945,7 +946,7 @@ pub(crate) fn show_shared(
         dialog: Mutex::new(None),
         cancel: Arc::clone(cancel),
         timed_out: AtomicBool::new(false),
-        deadline: started + Duration::from_mins(1),
+        deadline: started + Duration::from_secs(APPROVAL_DIALOG_TIMEOUT_SECONDS),
     };
     let context = ApprovalDialogContext {
         state: &state,
@@ -983,7 +984,7 @@ pub(crate) fn show_shared(
             selected: DENY,
             closing: false,
             tracking_mouse: false,
-            last_countdown_secs: 60,
+            last_countdown_secs: APPROVAL_DIALOG_TIMEOUT_SECONDS,
             last_approve_arming_secs: initial_approve_arming_secs,
             last_deny_arming_secs: initial_deny_arming_secs,
             last_progress_subpixel: initial_subpixel,

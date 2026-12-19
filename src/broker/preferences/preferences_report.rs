@@ -1,3 +1,4 @@
+use super::PreferencesSource;
 use super::approval_cooldown_seconds::ApprovalCooldownSeconds;
 use super::user_preferences::USER_PREFERENCES_SCHEMA_VERSION;
 use super::user_preferences::UserPreferences;
@@ -7,7 +8,7 @@ use facet::Facet;
 #[derive(Debug, Facet, PartialEq, Eq)]
 pub struct PreferencesReport {
     pub schema_version: u32,
-    pub source: String,
+    pub source: PreferencesSource,
     pub changed: bool,
     pub approve_cooldown_seconds: u64,
     pub deny_cooldown_seconds: u64,
@@ -22,9 +23,9 @@ impl PreferencesReport {
         Self {
             schema_version: USER_PREFERENCES_SCHEMA_VERSION,
             source: if from_file {
-                "file".to_owned()
+                PreferencesSource::File
             } else {
-                "default".to_owned()
+                PreferencesSource::Default
             },
             changed,
             approve_cooldown_seconds: preferences.approval_cooldowns.approve_seconds(),

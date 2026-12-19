@@ -1,5 +1,8 @@
 use super::preferences_error::PreferencesError;
 
+/// Maximum lifetime of an approval dialog.
+pub const APPROVAL_DIALOG_TIMEOUT_SECONDS: u64 = 60;
+
 /// Validated approval-dialog button cooldown duration in whole seconds.
 ///
 /// Bounded strictly below the 60-second dialog timeout so a button can never be locked out permanently.
@@ -12,7 +15,7 @@ impl ApprovalCooldownSeconds {
     /// Default cooldown before the deny button becomes active.
     pub const DEFAULT_DENY_SECONDS: u64 = 1;
     /// Maximum allowed cooldown in whole seconds (strictly below the 60-second dialog timeout).
-    pub const MAX_SECONDS: u64 = 59;
+    pub const MAX_SECONDS: u64 = APPROVAL_DIALOG_TIMEOUT_SECONDS - 1;
 
     /// Built-in default cooldown for the approve button.
     #[must_use]

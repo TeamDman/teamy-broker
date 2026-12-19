@@ -69,7 +69,7 @@ mod tests {
             ["autostart"].as_slice(),
             ["config", "show"].as_slice(),
             ["config", "set", "--approve-cooldown-seconds", "3"].as_slice(),
-            ["config", "reset"].as_slice(),
+            ["config", "reset", "--all"].as_slice(),
             ["config", "validate"].as_slice(),
             ["stop"].as_slice(),
             ["purge", "--all"].as_slice(),

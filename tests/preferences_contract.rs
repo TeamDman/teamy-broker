@@ -3,6 +3,7 @@ use std::fs;
 use std::process::Command;
 use std::process::Output;
 use teamy_broker::broker::preferences::PreferencesReport;
+use teamy_broker::broker::preferences::PreferencesSource;
 use teamy_broker::broker::preferences::USER_PREFERENCES_FILE_NAME;
 use teamy_broker::broker::preferences::UserPreferences;
 use teamy_broker::paths::APP_HOME_ENV_VAR;
@@ -46,7 +47,14 @@ fn parse_report(output: &Output) -> PreferencesReport {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout.clone()).expect("UTF-8 stdout");
-    facet_json::from_str(&stdout).expect("valid PreferencesReport JSON")
+    let report: PreferencesReport =
+        facet_json::from_str(&stdout).expect("valid PreferencesReport JSON");
+    let expected = match report.source {
+        PreferencesSource::Default => r#""default""#,
+        PreferencesSource::File => r#""file""#,
+    };
+    assert!(stdout.contains(expected));
+    report
 }
 
 #[test]
@@ -57,7 +65,7 @@ fn config_cli_manages_isolated_homes_and_dialog_loader_reads_saved_cooldowns() {
     // Defaults require no file and create no files on show/validate.
     let shown = parse_report(&first.run(&["--output-format", "json", "config", "show"]));
     assert_eq!(shown.schema_version, 1);
-    assert_eq!(shown.source, "default");
+    assert_eq!(shown.source, PreferencesSource::Default);
     assert!(!shown.changed);
     assert_eq!(shown.approve_cooldown_seconds, 3);
     assert_eq!(shown.deny_cooldown_seconds, 1);
@@ -79,7 +87,7 @@ fn config_cli_manages_isolated_homes_and_dialog_loader_reads_saved_cooldowns() {
         "--deny-cooldown-secs",
         "0",
     ]));
-    assert_eq!(set_first.source, "file");
+    assert_eq!(set_first.source, PreferencesSource::File);
     assert!(set_first.changed);
     assert_eq!(set_first.approve_cooldown_seconds, 2);
     assert_eq!(set_first.deny_cooldown_seconds, 0);
@@ -110,8 +118,9 @@ fn config_cli_manages_isolated_homes_and_dialog_loader_reads_saved_cooldowns() {
     assert_eq!(first_after.deny_cooldown_seconds, 0);
 
     // Reset restores defaults and removes preferences.json.
-    let reset_first = parse_report(&first.run(&["--output-format", "json", "config", "reset"]));
-    assert_eq!(reset_first.source, "default");
+    let reset_first =
+        parse_report(&first.run(&["--output-format", "json", "config", "reset", "--all"]));
+    assert_eq!(reset_first.source, PreferencesSource::Default);
     assert!(reset_first.changed);
     assert_eq!(reset_first.approve_cooldown_seconds, 3);
     assert_eq!(reset_first.deny_cooldown_seconds, 1);
@@ -151,8 +160,9 @@ fn config_cli_rejects_invalid_range_empty_set_and_corrupt_files_with_actionable_
     );
 
     // Reset recovers cleanly from a corrupted preferences file.
-    let recovered = parse_report(&home.run(&["--output-format", "json", "config", "reset"]));
-    assert_eq!(recovered.source, "default");
+    let recovered =
+        parse_report(&home.run(&["--output-format", "json", "config", "reset", "--all"]));
+    assert_eq!(recovered.source, PreferencesSource::Default);
     assert!(recovered.changed);
 }
 
@@ -191,4 +201,35 @@ fn config_help_exposes_subcommands_and_flags_without_side_effects() {
         assert!(text.contains(expected), "{text}");
     }
     assert!(!home.0.0.exists(), "help must create no files");
+}
+
+#[test]
+fn unknown_keys_and_invalid_reset_selections_preserve_the_document() {
+    let home = HomeGuard::new("strict");
+    home.0.ensure_dir().unwrap();
+    let path = home.0.file_path(USER_PREFERENCES_FILE_NAME);
+    let document = r#"{"schema_version":1,"approve_cooldown_seconds":5,"deny_cooldown_seconds":2,"approve_cooldown_secs":0}"#;
+    fs::write(&path, document).unwrap();
+    for (args, message) in [
+        (vec!["config", "show"], "Preferences file is invalid"),
+        (vec!["config", "validate"], "Preferences file is invalid"),
+        (vec!["config", "reset"], "Specify --all"),
+        (
+            vec!["config", "reset", "--no-approve-cooldown"],
+            "Specify --all",
+        ),
+        (
+            vec!["config", "reset", "--all", "--approve-cooldown"],
+            "Use --all alone",
+        ),
+    ] {
+        let output = home.run(&args);
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(message), "{stderr}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), document);
+    }
+    let both = home.run(&["config", "reset", "--approve-cooldown", "--deny-cooldown"]);
+    assert!(both.status.success());
+    assert!(!path.exists());
 }

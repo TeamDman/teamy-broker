@@ -4,19 +4,16 @@ use super::user_preferences_preflight::UserPreferencesPreflight;
 use super::user_preferences_v1::UserPreferencesV1;
 use super::user_preferences_v1_read::UserPreferencesV1Read;
 use crate::paths::AppHome;
+use crate::platform::atomic_file::replace_file;
 use std::fs;
 use std::fs::File;
 use std::fs::OpenOptions;
+use std::io;
 use std::io::ErrorKind;
 use std::io::Read;
 use std::io::Write;
-use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
 use std::str;
 use uuid::Uuid;
-use windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING;
-use windows_sys::Win32::Storage::FileSystem::MOVEFILE_WRITE_THROUGH;
-use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
 pub const USER_PREFERENCES_FILE_NAME: &str = "preferences.json";
 pub const USER_PREFERENCES_SCHEMA_VERSION: u32 = UserPreferencesV1::SCHEMA_VERSION;
@@ -58,8 +55,10 @@ impl UserPreferences {
     pub fn load_for_dialog() -> Self {
         match AppHome::resolve() {
             Ok(home) => Self::load_for_dialog_in(&home),
-            Err(_redacted) => {
+            Err(error) => {
                 tracing::warn!(
+                    %error,
+                    kind = ?error.downcast_ref::<io::Error>().map(io::Error::kind),
                     default_approve_cooldown_seconds =
                         ApprovalCooldownSeconds::DEFAULT_APPROVE_SECONDS,
                     default_deny_cooldown_seconds = ApprovalCooldownSeconds::DEFAULT_DENY_SECONDS,
@@ -78,12 +77,14 @@ impl UserPreferences {
         match Self::load_optional(home) {
             Ok(Some(preferences)) => preferences,
             Ok(None) => Self::default(),
-            Err(_redacted) => {
+            Err(error) => {
                 tracing::warn!(
+                    %error,
+                    kind = ?error.downcast_ref::<io::Error>().map(io::Error::kind),
                     default_approve_cooldown_seconds =
                         ApprovalCooldownSeconds::DEFAULT_APPROVE_SECONDS,
                     default_deny_cooldown_seconds = ApprovalCooldownSeconds::DEFAULT_DENY_SECONDS,
-                    "User preferences file is invalid; using default approval cooldowns"
+                    "Could not load user preferences; using default approval cooldowns"
                 );
                 Self::default()
             }
@@ -126,8 +127,10 @@ impl UserPreferences {
     pub fn save(&self, home: &AppHome) -> eyre::Result<bool> {
         let encoded = self.to_json()?;
         let destination = home.file_path(USER_PREFERENCES_FILE_NAME);
-        if fs::read(&destination).is_ok_and(|bytes| bytes == encoded.as_bytes()) {
-            return Ok(false);
+        match fs::read(&destination) {
+            Ok(bytes) if bytes == encoded.as_bytes() => return Ok(false),
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
+            Ok(_) | Err(_) => {}
         }
         home.ensure_dir()?;
         let temporary = home.file_path(&format!("preferences-{}.tmp", Uuid::new_v4()));
@@ -139,7 +142,7 @@ impl UserPreferences {
             file.write_all(encoded.as_bytes())?;
             file.sync_all()?;
             drop(file);
-            replace_file(&temporary, &destination)
+            replace_file(&temporary, &destination).map_err(Into::into)
         })();
         let _ = fs::remove_file(&temporary);
         result?;
@@ -158,25 +161,6 @@ impl UserPreferences {
             Err(error) => Err(error.into()),
         }
     }
-}
-
-fn replace_file(source: &Path, destination: &Path) -> eyre::Result<()> {
-    let source_wide: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
-    let destination_wide: Vec<u16> = destination
-        .as_os_str()
-        .encode_wide()
-        .chain(Some(0))
-        .collect();
-    // SAFETY: both NUL-terminated UTF-16 paths remain live for the synchronous Win32 rename call.
-    let replaced = unsafe {
-        MoveFileExW(
-            source_wide.as_ptr(),
-            destination_wide.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
-    eyre::ensure!(replaced != 0, "atomic preferences replacement failed");
-    Ok(())
 }
 
 #[cfg(test)]
@@ -215,6 +199,7 @@ mod tests {
             r#"{"schema_version":1,"approve_cooldown_seconds":60,"deny_cooldown_seconds":1}"#,
             r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":60}"#,
             r#"{"schema_version":1,"approve_cooldown_seconds":3}"#,
+            r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"approve_cooldown_secs":0}"#,
             "not-json",
         ] {
             let _ = UserPreferences::parse_json(invalid).unwrap_err();

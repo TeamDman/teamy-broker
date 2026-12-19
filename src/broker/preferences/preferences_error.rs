@@ -7,6 +7,10 @@ pub enum PreferencesError {
     RelativeHome,
     CooldownOutOfRange,
     NoSettingsSpecified,
+    AccessDenied,
+    ReadFailed,
+    NoResetTargetSpecified,
+    ConflictingResetTargets,
     InvalidPreferences,
     PublicationFailed,
 }
@@ -22,8 +26,18 @@ impl PreferencesError {
             Self::NoSettingsSpecified => {
                 "Specify at least one preference to update (for example --approve-cooldown-seconds or --deny-cooldown-seconds)"
             }
+            Self::AccessDenied => {
+                "Access denied reading preferences.json. Check file and directory permissions."
+            }
+            Self::ReadFailed => {
+                "Could not read preferences.json. Check the file path and any file locks."
+            }
+            Self::NoResetTargetSpecified => {
+                "Specify --all or select --approve-cooldown, --deny-cooldown, or both."
+            }
+            Self::ConflictingResetTargets => "Use --all alone or select individual cooldowns.",
             Self::InvalidPreferences => {
-                "Preferences file is invalid or uses an unsupported schema; fix it or run `teamy-broker config reset`"
+                "Preferences file is invalid or uses an unsupported schema; fix it or run `teamy-broker config reset --all`"
             }
             Self::PublicationFailed => "Preferences could not be saved; previous settings remain",
         }

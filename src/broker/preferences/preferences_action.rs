@@ -1,3 +1,4 @@
+use super::PreferencesResetScope;
 use super::approval_cooldown_seconds::ApprovalCooldownSeconds;
 
 /// Typed preference configuration operation.
@@ -8,9 +9,6 @@ pub enum PreferencesAction {
         approve_cooldown_seconds: Option<ApprovalCooldownSeconds>,
         deny_cooldown_seconds: Option<ApprovalCooldownSeconds>,
     },
-    Reset {
-        approve_cooldown: bool,
-        deny_cooldown: bool,
-    },
+    Reset(PreferencesResetScope),
     Validate,
 }

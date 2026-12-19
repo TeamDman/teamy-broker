@@ -1,6 +1,12 @@
+use super::DENY;
+use super::VK_RETURN;
 use super::WINDOW_CLASS_NAME;
+use super::WM_KEYDOWN;
 use super::disposition;
+use super::identity;
 use super::show_shared;
+use crate::broker::preferences::ApprovalCooldownSeconds;
+use crate::broker::preferences::ApprovalCooldowns;
 use crate::broker::work_state::WorkState;
 use crate::platform::native_approval::build_credential_spec;
 use crate::platform::native_approval::build_preview_spec;
@@ -13,6 +19,11 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
+use std::time::Instant;
+use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
+use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 #[test]
 fn cancelled_or_expired_test_cannot_report_approval() {
@@ -113,4 +124,83 @@ fn credential_and_fixture_specs_build_structured_rows_without_truncating() {
     assert!(fixture.show_supply_section);
     assert!(fixture.mode_notice.is_some());
     assert!(fixture.initial_banner.is_none());
+}
+
+#[test]
+fn enter_is_blocked_until_deny_arms() {
+    check_enter(ApprovalCooldowns::default());
+}
+
+#[test]
+fn enter_denies_immediately_with_zero_cooldowns() {
+    let zero = ApprovalCooldownSeconds::try_from(0).unwrap();
+    check_enter(ApprovalCooldowns {
+        approve: zero,
+        deny: zero,
+    });
+}
+
+fn check_enter(cooldowns: ApprovalCooldowns) {
+    let mut spec = build_preview_spec(4242).with_cooldowns(cooldowns);
+    spec.window_title = format!("Cooldown test {}", uuid::Uuid::new_v4());
+    let title = identity::wide(&spec.window_title);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let trigger = Arc::clone(&cancel);
+    let driver = thread::spawn(move || {
+        let class = identity::wide(WINDOW_CLASS_NAME);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let success = 'drive: {
+            let hwnd = loop {
+                if Instant::now() >= deadline {
+                    break 'drive false;
+                }
+                // SAFETY: both UTF-16 strings are terminated and live through the call.
+                let hwnd = unsafe { FindWindowW(class.as_ptr(), title.as_ptr()) };
+                // SAFETY: visibility is queried only for the matching test window.
+                if !hwnd.is_null() && unsafe { IsWindowVisible(hwnd) } != 0 {
+                    break hwnd;
+                }
+                thread::sleep(Duration::from_millis(10));
+            };
+            // SAFETY: the key message carries only scalar values, with no borrowed pointers.
+            let enter =
+                || unsafe { PostMessageW(hwnd, WM_KEYDOWN, usize::from(VK_RETURN), 1) != 0 };
+            // SAFETY: IsWindow accepts a potentially destroyed window handle.
+            let open = || unsafe { IsWindow(hwnd) != 0 };
+            let visible = Instant::now();
+            if cooldowns.deny_seconds() != 0 {
+                thread::sleep(Duration::from_millis(200));
+                if !enter() {
+                    break 'drive false;
+                }
+                thread::sleep(Duration::from_millis(250));
+                if !open() {
+                    break 'drive false;
+                }
+                thread::sleep(Duration::from_millis(700));
+            }
+            if !enter() {
+                break 'drive false;
+            }
+            while open() {
+                if Instant::now() >= deadline {
+                    break 'drive false;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            cooldowns.deny_seconds() != 0 || visible.elapsed() < Duration::from_secs(1)
+        };
+        if !success {
+            trigger.store(true, Ordering::SeqCst);
+        }
+        success
+    });
+    let result = show_shared(&spec, 4242, &cancel, None, true, None).unwrap();
+    assert!(
+        driver.join().unwrap(),
+        "Window did not follow the expected cooldown timing"
+    );
+    assert_eq!(result.disposition, ApprovalPreviewDisposition::DeniedTest);
+    assert_eq!(result.selected_button, DENY);
+    assert_eq!(result.task_dialog_hresult, 0);
 }

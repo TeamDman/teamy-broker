@@ -1,4 +1,5 @@
 use super::*;
+use crate::broker::preferences::PreferencesSource;
 use crate::broker::preferences::USER_PREFERENCES_FILE_NAME;
 use std::env;
 use std::fs;
@@ -44,7 +45,7 @@ fn isolated_homes_configure_independently_and_preserve_partial_updates() {
         .unwrap()
         .invoke()
         .unwrap();
-    assert_eq!(default_report.source, "default");
+    assert_eq!(default_report.source, PreferencesSource::Default);
     assert_eq!(default_report.approve_cooldown_seconds, 3);
     assert_eq!(default_report.deny_cooldown_seconds, 1);
     assert!(!default_report.changed);
@@ -61,7 +62,7 @@ fn isolated_homes_configure_independently_and_preserve_partial_updates() {
     .unwrap()
     .invoke()
     .unwrap();
-    assert_eq!(updated.source, "file");
+    assert_eq!(updated.source, PreferencesSource::File);
     assert!(updated.changed);
     assert_eq!(updated.approve_cooldown_seconds, 4);
     assert_eq!(updated.deny_cooldown_seconds, 1);
@@ -106,32 +107,26 @@ fn isolated_homes_configure_independently_and_preserve_partial_updates() {
     // Partial reset on second home resets only approve, keeping deny = 2s.
     let partial_reset = PreferencesRequest::new(
         Some(second.path()),
-        PreferencesAction::Reset {
-            approve_cooldown: true,
-            deny_cooldown: false,
-        },
+        PreferencesAction::Reset(PreferencesResetScope::Approve),
     )
     .unwrap()
     .invoke()
     .unwrap();
     assert!(partial_reset.changed);
-    assert_eq!(partial_reset.source, "file");
+    assert_eq!(partial_reset.source, PreferencesSource::File);
     assert_eq!(partial_reset.approve_cooldown_seconds, 3);
     assert_eq!(partial_reset.deny_cooldown_seconds, 2);
 
     // Resetting the remaining customized field removes preferences.json cleanly.
     let final_reset = PreferencesRequest::new(
         Some(second.path()),
-        PreferencesAction::Reset {
-            approve_cooldown: false,
-            deny_cooldown: true,
-        },
+        PreferencesAction::Reset(PreferencesResetScope::Deny),
     )
     .unwrap()
     .invoke()
     .unwrap();
     assert!(final_reset.changed);
-    assert_eq!(final_reset.source, "default");
+    assert_eq!(final_reset.source, PreferencesSource::Default);
     assert!(!second.file().exists());
 }
 
@@ -148,10 +143,7 @@ fn invalid_preferences_fail_show_validate_set_and_recover_via_full_reset() {
             approve_cooldown_seconds: Some(ApprovalCooldownSeconds::try_from(2).unwrap()),
             deny_cooldown_seconds: None,
         },
-        PreferencesAction::Reset {
-            approve_cooldown: true,
-            deny_cooldown: false,
-        },
+        PreferencesAction::Reset(PreferencesResetScope::Approve),
     ] {
         let error = PreferencesRequest::new(Some(fixture.path()), action)
             .unwrap()
@@ -166,16 +158,13 @@ fn invalid_preferences_fail_show_validate_set_and_recover_via_full_reset() {
     // Full reset clears the invalid file cleanly.
     let recovered = PreferencesRequest::new(
         Some(fixture.path()),
-        PreferencesAction::Reset {
-            approve_cooldown: false,
-            deny_cooldown: false,
-        },
+        PreferencesAction::Reset(PreferencesResetScope::All),
     )
     .unwrap()
     .invoke()
     .unwrap();
     assert!(recovered.changed);
-    assert_eq!(recovered.source, "default");
+    assert_eq!(recovered.source, PreferencesSource::Default);
     assert!(!fixture.file().exists());
 }
 
@@ -240,4 +229,33 @@ fn request_construction_rejects_relative_home_and_empty_set_without_io() {
         empty_set.downcast_ref::<PreferencesError>(),
         Some(&PreferencesError::NoSettingsSpecified)
     );
+}
+
+#[test]
+fn locked_file_and_invalid_documents_have_distinct_errors() {
+    let fixture = HomeFixture::new();
+    fixture.0.ensure_dir().unwrap();
+    let failure = || {
+        PreferencesRequest::load(&fixture.0)
+            .unwrap_err()
+            .downcast::<PreferencesError>()
+            .unwrap()
+    };
+    for invalid in [
+        "{broken",
+        r#"{"schema_version":2,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1}"#,
+        r#"{"schema_version":1,"approve_cooldown_seconds":60,"deny_cooldown_seconds":1}"#,
+    ] {
+        fs::write(fixture.file(), invalid).unwrap();
+        assert_eq!(failure(), PreferencesError::InvalidPreferences);
+    }
+    let _locked = OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(fixture.file())
+        .unwrap();
+    assert!(matches!(
+        failure(),
+        PreferencesError::ReadFailed | PreferencesError::AccessDenied
+    ));
 }

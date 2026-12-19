@@ -1,3 +1,4 @@
+use crate::broker::preferences::APPROVAL_DIALOG_TIMEOUT_SECONDS;
 use crate::broker::preferences::ApprovalCooldowns;
 use crate::broker::shared_preview::SharedPreview;
 use std::sync::atomic::Ordering;
@@ -6,7 +7,7 @@ pub(crate) const APPROVE: i32 = 100;
 pub(crate) const DENY: i32 = 101;
 pub(crate) const SUPPLY: i32 = 102;
 pub(crate) const CLOSED: i32 = 2;
-pub(crate) const TOTAL_TIMEOUT_MS: u64 = 60_000;
+pub(crate) const TOTAL_TIMEOUT_MS: u64 = APPROVAL_DIALOG_TIMEOUT_SECONDS * 1_000;
 pub(crate) const TOTAL_TIMEOUT_US: u64 = TOTAL_TIMEOUT_MS * 1_000;
 
 /// Visual mode of the custom approval window.
@@ -253,7 +254,9 @@ impl DialogUiState {
 
     #[must_use]
     pub fn countdown_seconds(&self) -> u64 {
-        self.remaining_us.div_ceil(1_000_000).min(60)
+        self.remaining_us
+            .div_ceil(1_000_000)
+            .min(APPROVAL_DIALOG_TIMEOUT_SECONDS)
     }
 
     /// Compute `(full_pixels, edge_alpha_0_to_255)` for smooth sub-pixel progress bar rendering.
