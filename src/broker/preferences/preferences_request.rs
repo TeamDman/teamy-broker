@@ -1,0 +1,137 @@
+use super::approval_cooldown_seconds::ApprovalCooldownSeconds;
+use super::preferences_action::PreferencesAction;
+use super::preferences_error::PreferencesError;
+use super::preferences_report::PreferencesReport;
+use super::user_preferences::UserPreferences;
+use crate::paths::AppHome;
+use std::path::PathBuf;
+
+/// Validated preference operation inputs. Application home is resolved only when invoked.
+#[derive(Debug, PartialEq)]
+pub struct PreferencesRequest {
+    home: Option<AppHome>,
+    action: PreferencesAction,
+}
+
+impl PreferencesRequest {
+    /// Validate preference arguments without performing filesystem I/O.
+    ///
+    /// # Errors
+    /// Rejects a relative explicit home or a `set` request with no fields specified.
+    pub fn new(home: Option<PathBuf>, action: PreferencesAction) -> eyre::Result<Self> {
+        eyre::ensure!(
+            home.as_ref().is_none_or(|path| path.is_absolute()),
+            PreferencesError::RelativeHome
+        );
+        if let PreferencesAction::Set {
+            approve_cooldown_seconds,
+            deny_cooldown_seconds,
+        } = action
+        {
+            eyre::ensure!(
+                approve_cooldown_seconds.is_some() || deny_cooldown_seconds.is_some(),
+                PreferencesError::NoSettingsSpecified
+            );
+        }
+        Ok(Self {
+            home: home.map(AppHome),
+            action,
+        })
+    }
+
+    /// Execute the preference operation against the resolved `AppHome`.
+    ///
+    /// # Errors
+    /// Returns [`PreferencesError`] when existing preferences are invalid or cannot be published.
+    pub fn invoke(self) -> eyre::Result<PreferencesReport> {
+        let home = self.home.map_or_else(AppHome::resolve, Ok)?;
+        match self.action {
+            PreferencesAction::Show | PreferencesAction::Validate => {
+                let loaded = Self::load(&home)?;
+                Ok(PreferencesReport::new(
+                    loaded.unwrap_or_default(),
+                    loaded.is_some(),
+                    false,
+                ))
+            }
+            PreferencesAction::Set {
+                approve_cooldown_seconds,
+                deny_cooldown_seconds,
+            } => Self::set(&home, approve_cooldown_seconds, deny_cooldown_seconds),
+            PreferencesAction::Reset {
+                approve_cooldown,
+                deny_cooldown,
+            } => Self::reset(&home, approve_cooldown, deny_cooldown),
+        }
+    }
+
+    fn load(home: &AppHome) -> eyre::Result<Option<UserPreferences>> {
+        UserPreferences::load_optional(home)
+            .map_err(|_redacted| PreferencesError::InvalidPreferences.into())
+    }
+
+    fn set(
+        home: &AppHome,
+        approve_cooldown_seconds: Option<ApprovalCooldownSeconds>,
+        deny_cooldown_seconds: Option<ApprovalCooldownSeconds>,
+    ) -> eyre::Result<PreferencesReport> {
+        let mut next = Self::load(home)?.unwrap_or_default();
+        if let Some(approve) = approve_cooldown_seconds {
+            next.approval_cooldowns.approve = approve;
+        }
+        if let Some(deny) = deny_cooldown_seconds {
+            next.approval_cooldowns.deny = deny;
+        }
+        let changed = next
+            .save(home)
+            .map_err(|_redacted| PreferencesError::PublicationFailed)?;
+        Ok(PreferencesReport::new(next, true, changed))
+    }
+
+    fn reset(
+        home: &AppHome,
+        approve_cooldown: bool,
+        deny_cooldown: bool,
+    ) -> eyre::Result<PreferencesReport> {
+        let reset_all =
+            (!approve_cooldown && !deny_cooldown) || (approve_cooldown && deny_cooldown);
+        if reset_all {
+            let changed = UserPreferences::remove(home)
+                .map_err(|_redacted| PreferencesError::PublicationFailed)?;
+            return Ok(PreferencesReport::new(
+                UserPreferences::default(),
+                false,
+                changed,
+            ));
+        }
+
+        let Some(existing) = Self::load(home)? else {
+            return Ok(PreferencesReport::new(
+                UserPreferences::default(),
+                false,
+                false,
+            ));
+        };
+        let mut next = existing;
+        if approve_cooldown {
+            next.approval_cooldowns.approve = ApprovalCooldownSeconds::default_approve();
+        }
+        if deny_cooldown {
+            next.approval_cooldowns.deny = ApprovalCooldownSeconds::default_deny();
+        }
+        if next == UserPreferences::default() {
+            let changed = UserPreferences::remove(home)
+                .map_err(|_redacted| PreferencesError::PublicationFailed)?;
+            Ok(PreferencesReport::new(next, false, changed))
+        } else {
+            let changed = next
+                .save(home)
+                .map_err(|_redacted| PreferencesError::PublicationFailed)?;
+            Ok(PreferencesReport::new(next, true, changed))
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "preferences_request_tests.rs"]
+mod tests;

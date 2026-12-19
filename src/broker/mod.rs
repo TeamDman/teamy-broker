@@ -30,6 +30,7 @@ pub mod phone;
 pub mod phone_authorization_mode;
 pub mod phone_authorization_request;
 mod phone_control_session;
+pub mod preferences;
 #[cfg(test)]
 mod publication_gate;
 pub mod purge_scope;

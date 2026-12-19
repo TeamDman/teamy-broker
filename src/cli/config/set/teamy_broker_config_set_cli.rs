@@ -1,0 +1,43 @@
+use crate::broker::preferences::ApprovalCooldownSeconds;
+use crate::broker::preferences::PreferencesAction;
+use crate::broker::preferences::PreferencesRequest;
+use arbitrary::Arbitrary;
+use facet::Facet;
+use figue as args;
+use std::path::PathBuf;
+
+#[derive(Facet, Arbitrary, Debug, PartialEq)]
+#[facet(rename_all = "kebab-case")]
+pub struct ConfigSetArgs {
+    /// Cooldown in whole seconds (0-59) before the approve and manual-supply buttons become active (default: 3).
+    #[facet(args::named, args::alias = "approve-cooldown-secs")]
+    pub approve_cooldown_seconds: Option<u64>,
+    /// Cooldown in whole seconds (0-59) before the deny button becomes active (default: 1).
+    #[facet(args::named, args::alias = "deny-cooldown-secs")]
+    pub deny_cooldown_seconds: Option<u64>,
+    /// Explicit absolute configuration directory; defaults to the application home.
+    #[facet(args::named)]
+    pub app_home: Option<String>,
+}
+
+impl ConfigSetArgs {
+    /// # Errors
+    /// Rejects out-of-range cooldowns, relative homes, or requests with no settings specified.
+    pub fn into_request(self) -> eyre::Result<PreferencesRequest> {
+        let approve_cooldown_seconds = self
+            .approve_cooldown_seconds
+            .map(ApprovalCooldownSeconds::try_from)
+            .transpose()?;
+        let deny_cooldown_seconds = self
+            .deny_cooldown_seconds
+            .map(ApprovalCooldownSeconds::try_from)
+            .transpose()?;
+        PreferencesRequest::new(
+            self.app_home.map(PathBuf::from),
+            PreferencesAction::Set {
+                approve_cooldown_seconds,
+                deny_cooldown_seconds,
+            },
+        )
+    }
+}

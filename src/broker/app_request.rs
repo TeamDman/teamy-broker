@@ -3,6 +3,7 @@ use super::pairing_attempt_id::PairingAttemptId;
 use super::phone_authorization_request::PhoneAuthorizationRequest;
 use super::purge_scope::PurgeScope;
 use crate::broker::phone::config::phone_config_request::PhoneConfigRequest;
+use crate::broker::preferences::PreferencesRequest;
 use crate::protocol::pairing_comparison::PairingCode;
 use std::path::PathBuf;
 
@@ -16,6 +17,7 @@ pub enum AutostartAction {
 #[derive(Debug)]
 pub enum AppRequest {
     PhoneConfig(PhoneConfigRequest),
+    Preferences(PreferencesRequest),
     Setup {
         op_executable: PathBuf,
     },

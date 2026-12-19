@@ -1,0 +1,243 @@
+use super::*;
+use crate::broker::preferences::USER_PREFERENCES_FILE_NAME;
+use std::env;
+use std::fs;
+use std::fs::OpenOptions;
+use std::os::windows::fs::OpenOptionsExt;
+use uuid::Uuid;
+
+struct HomeFixture(AppHome);
+
+impl HomeFixture {
+    fn new() -> Self {
+        Self(AppHome(
+            env::temp_dir().join(format!("teamy-broker-prefs-test-{}", Uuid::new_v4())),
+        ))
+    }
+
+    fn path(&self) -> PathBuf {
+        self.0.0.clone()
+    }
+
+    fn file(&self) -> PathBuf {
+        self.0.file_path(USER_PREFERENCES_FILE_NAME)
+    }
+}
+
+impl Drop for HomeFixture {
+    fn drop(&mut self) {
+        if let Ok(entries) = fs::read_dir(&self.0.0) {
+            for entry in entries.flatten() {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+        let _ = fs::remove_dir(&self.0.0);
+    }
+}
+
+#[test]
+fn isolated_homes_configure_independently_and_preserve_partial_updates() {
+    let first = HomeFixture::new();
+    let second = HomeFixture::new();
+
+    let default_report = PreferencesRequest::new(Some(first.path()), PreferencesAction::Show)
+        .unwrap()
+        .invoke()
+        .unwrap();
+    assert_eq!(default_report.source, "default");
+    assert_eq!(default_report.approve_cooldown_seconds, 3);
+    assert_eq!(default_report.deny_cooldown_seconds, 1);
+    assert!(!default_report.changed);
+    assert!(default_report.applies_on_next_dialog);
+
+    // Update approve only in first home; deny stays at default 1s.
+    let updated = PreferencesRequest::new(
+        Some(first.path()),
+        PreferencesAction::Set {
+            approve_cooldown_seconds: Some(ApprovalCooldownSeconds::try_from(4).unwrap()),
+            deny_cooldown_seconds: None,
+        },
+    )
+    .unwrap()
+    .invoke()
+    .unwrap();
+    assert_eq!(updated.source, "file");
+    assert!(updated.changed);
+    assert_eq!(updated.approve_cooldown_seconds, 4);
+    assert_eq!(updated.deny_cooldown_seconds, 1);
+
+    // Re-applying identical value is idempotent.
+    let repeat = PreferencesRequest::new(
+        Some(first.path()),
+        PreferencesAction::Set {
+            approve_cooldown_seconds: Some(ApprovalCooldownSeconds::try_from(4).unwrap()),
+            deny_cooldown_seconds: None,
+        },
+    )
+    .unwrap()
+    .invoke()
+    .unwrap();
+    assert!(!repeat.changed);
+    assert_eq!(repeat.approve_cooldown_seconds, 4);
+    assert_eq!(repeat.deny_cooldown_seconds, 1);
+
+    // Configure second home with different values and prove first home is untouched.
+    let second_set = PreferencesRequest::new(
+        Some(second.path()),
+        PreferencesAction::Set {
+            approve_cooldown_seconds: Some(ApprovalCooldownSeconds::try_from(0).unwrap()),
+            deny_cooldown_seconds: Some(ApprovalCooldownSeconds::try_from(2).unwrap()),
+        },
+    )
+    .unwrap()
+    .invoke()
+    .unwrap();
+    assert!(second_set.changed);
+    assert_eq!(second_set.approve_cooldown_seconds, 0);
+    assert_eq!(second_set.deny_cooldown_seconds, 2);
+
+    let first_check = PreferencesRequest::new(Some(first.path()), PreferencesAction::Show)
+        .unwrap()
+        .invoke()
+        .unwrap();
+    assert_eq!(first_check.approve_cooldown_seconds, 4);
+    assert_eq!(first_check.deny_cooldown_seconds, 1);
+
+    // Partial reset on second home resets only approve, keeping deny = 2s.
+    let partial_reset = PreferencesRequest::new(
+        Some(second.path()),
+        PreferencesAction::Reset {
+            approve_cooldown: true,
+            deny_cooldown: false,
+        },
+    )
+    .unwrap()
+    .invoke()
+    .unwrap();
+    assert!(partial_reset.changed);
+    assert_eq!(partial_reset.source, "file");
+    assert_eq!(partial_reset.approve_cooldown_seconds, 3);
+    assert_eq!(partial_reset.deny_cooldown_seconds, 2);
+
+    // Resetting the remaining customized field removes preferences.json cleanly.
+    let final_reset = PreferencesRequest::new(
+        Some(second.path()),
+        PreferencesAction::Reset {
+            approve_cooldown: false,
+            deny_cooldown: true,
+        },
+    )
+    .unwrap()
+    .invoke()
+    .unwrap();
+    assert!(final_reset.changed);
+    assert_eq!(final_reset.source, "default");
+    assert!(!second.file().exists());
+}
+
+#[test]
+fn invalid_preferences_fail_show_validate_set_and_recover_via_full_reset() {
+    let fixture = HomeFixture::new();
+    fixture.0.ensure_dir().unwrap();
+    fs::write(fixture.file(), b"{invalid").unwrap();
+
+    for action in [
+        PreferencesAction::Show,
+        PreferencesAction::Validate,
+        PreferencesAction::Set {
+            approve_cooldown_seconds: Some(ApprovalCooldownSeconds::try_from(2).unwrap()),
+            deny_cooldown_seconds: None,
+        },
+        PreferencesAction::Reset {
+            approve_cooldown: true,
+            deny_cooldown: false,
+        },
+    ] {
+        let error = PreferencesRequest::new(Some(fixture.path()), action)
+            .unwrap()
+            .invoke()
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<PreferencesError>(),
+            Some(&PreferencesError::InvalidPreferences)
+        );
+    }
+
+    // Full reset clears the invalid file cleanly.
+    let recovered = PreferencesRequest::new(
+        Some(fixture.path()),
+        PreferencesAction::Reset {
+            approve_cooldown: false,
+            deny_cooldown: false,
+        },
+    )
+    .unwrap()
+    .invoke()
+    .unwrap();
+    assert!(recovered.changed);
+    assert_eq!(recovered.source, "default");
+    assert!(!fixture.file().exists());
+}
+
+#[test]
+fn failed_atomic_replacement_preserves_original_and_cleans_staging() {
+    let fixture = HomeFixture::new();
+    PreferencesRequest::new(
+        Some(fixture.path()),
+        PreferencesAction::Set {
+            approve_cooldown_seconds: Some(ApprovalCooldownSeconds::try_from(5).unwrap()),
+            deny_cooldown_seconds: Some(ApprovalCooldownSeconds::try_from(2).unwrap()),
+        },
+    )
+    .unwrap()
+    .invoke()
+    .unwrap();
+    let before = fs::read(fixture.file()).unwrap();
+    // Allow shared reads so load succeeds, while blocking delete/replace on MoveFileExW.
+    let locked = OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(fixture.file())
+        .unwrap();
+    let error = PreferencesRequest::new(
+        Some(fixture.path()),
+        PreferencesAction::Set {
+            approve_cooldown_seconds: Some(ApprovalCooldownSeconds::try_from(1).unwrap()),
+            deny_cooldown_seconds: None,
+        },
+    )
+    .unwrap()
+    .invoke()
+    .unwrap_err();
+    drop(locked);
+    assert_eq!(
+        error.downcast_ref::<PreferencesError>(),
+        Some(&PreferencesError::PublicationFailed)
+    );
+    assert_eq!(fs::read(fixture.file()).unwrap(), before);
+    assert_eq!(fs::read_dir(&fixture.0.0).unwrap().count(), 1);
+}
+
+#[test]
+fn request_construction_rejects_relative_home_and_empty_set_without_io() {
+    let relative =
+        PreferencesRequest::new(Some(PathBuf::from("relative")), PreferencesAction::Show)
+            .unwrap_err();
+    assert_eq!(
+        relative.downcast_ref::<PreferencesError>(),
+        Some(&PreferencesError::RelativeHome)
+    );
+
+    let empty_set = PreferencesRequest::new(
+        None,
+        PreferencesAction::Set {
+            approve_cooldown_seconds: None,
+            deny_cooldown_seconds: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        empty_set.downcast_ref::<PreferencesError>(),
+        Some(&PreferencesError::NoSettingsSpecified)
+    );
+}

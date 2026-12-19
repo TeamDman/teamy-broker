@@ -242,3 +242,54 @@ fn phone_configuration_flags_build_requests_without_reading_state() {
         ));
     }
 }
+
+#[test]
+fn config_subcommands_convert_to_preferences_requests_and_reject_invalid_inputs() {
+    for args in [
+        vec!["config", "show"],
+        vec!["config", "validate"],
+        vec!["config", "reset"],
+        vec!["config", "reset", "--approve-cooldown"],
+        vec!["config", "reset", "--deny-cooldown"],
+        vec!["config", "set", "--approve-cooldown-seconds", "3"],
+        vec!["config", "set", "--approve-cooldown-secs", "0"],
+        vec!["config", "set", "--deny-cooldown-seconds", "1"],
+        vec!["config", "set", "--deny-cooldown-secs", "59"],
+        vec![
+            "config",
+            "set",
+            "--approve-cooldown-seconds",
+            "4",
+            "--deny-cooldown-seconds",
+            "2",
+        ],
+    ] {
+        assert!(matches!(
+            parse(&args).unwrap().command.into_request().unwrap(),
+            AppRequest::Preferences(_)
+        ));
+    }
+
+    for invalid in [
+        vec!["config", "set"],
+        vec!["config", "set", "--approve-cooldown-seconds", "60"],
+        vec!["config", "set", "--deny-cooldown-seconds", "60"],
+        vec!["config", "show", "--app-home", "relative-home"],
+        vec!["config", "validate", "--app-home", "relative-home"],
+        vec!["config", "reset", "--app-home", "relative-home"],
+        vec![
+            "config",
+            "set",
+            "--approve-cooldown-seconds",
+            "3",
+            "--app-home",
+            "relative-home",
+        ],
+    ] {
+        let _ = parse(&invalid)
+            .unwrap()
+            .command
+            .into_request()
+            .expect_err("invalid config request must fail before dispatch");
+    }
+}

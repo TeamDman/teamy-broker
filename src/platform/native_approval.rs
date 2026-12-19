@@ -1,6 +1,8 @@
 use super::approval_dialog_model::ApprovalDialogMode;
 use super::approval_dialog_model::ApprovalDialogSpec;
 use super::approval_dialog_model::ApprovalMetadataRow;
+use crate::broker::preferences::ApprovalCooldowns;
+use crate::broker::preferences::UserPreferences;
 use crate::broker::shared_preview::SharedPreview;
 use crate::broker::work_guard::WorkGuard;
 use crate::protocol::AcquireRequest;
@@ -61,7 +63,9 @@ fn credential_shared_inner(
     request.validate()?;
     let fixture = shared.as_ref().is_some_and(|item| item.synthetic_fixture());
     let allows_supply = shared.as_ref().is_some_and(|item| item.allows_supply());
-    let spec = build_credential_spec(request, pid, fixture, allows_supply, shared.is_some());
+    let cooldowns = UserPreferences::load_for_dialog().approval_cooldowns;
+    let spec = build_credential_spec(request, pid, fixture, allows_supply, shared.is_some())
+        .with_cooldowns(cooldowns);
     super::approval_dialog::show_shared(&spec, pid, cancel, work, false, shared)
 }
 
@@ -133,6 +137,7 @@ pub(crate) fn build_credential_spec(
             supply_hint: Some("Fixture accepts teamy-fixture-input-v1 only.".into()),
             footer_note: "Esc closes desktop only. Deny cancels both devices.".into(),
             show_supply_section: allows_supply,
+            cooldowns: ApprovalCooldowns::default(),
         }
     } else {
         ApprovalDialogSpec {
@@ -153,6 +158,7 @@ pub(crate) fn build_credential_spec(
                 "Closing, Esc, or timeout denies.".into()
             },
             show_supply_section: allows_supply,
+            cooldowns: ApprovalCooldowns::default(),
         }
     }
 }
@@ -187,6 +193,7 @@ pub(crate) fn build_preview_spec(pid: u32) -> ApprovalDialogSpec {
         supply_hint: None,
         footer_note: "Esc closes desktop only. Deny test closes all devices.".into(),
         show_supply_section: false,
+        cooldowns: ApprovalCooldowns::default(),
     }
 }
 
@@ -197,6 +204,7 @@ pub(crate) fn preview_shared(
     work: WorkGuard,
     shared: Arc<SharedPreview>,
 ) -> eyre::Result<ApprovalPreviewResult> {
-    let spec = build_preview_spec(pid);
+    let cooldowns = UserPreferences::load_for_dialog().approval_cooldowns;
+    let spec = build_preview_spec(pid).with_cooldowns(cooldowns);
     super::approval_dialog::show_shared(&spec, pid, cancel, Some(work), true, Some(shared))
 }

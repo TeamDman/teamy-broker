@@ -1,4 +1,3 @@
-use super::approval_dialog_model::ARMING_DELAY_SECS;
 use super::approval_dialog_model::ApprovalButtonKind;
 use super::approval_dialog_model::ApprovalDialogSpec;
 use super::approval_dialog_model::DialogUiState;
@@ -372,9 +371,16 @@ fn layout_buttons(
     let mut widths: Vec<i32> = specs
         .iter()
         .map(|(kind, label)| {
-            // Reserve space for the `(5s)` arming countdown on Approve so buttons never shift at 5s.
-            let measured_text = if *kind == ApprovalButtonKind::Approve {
-                format!("{label} ({ARMING_DELAY_SECS}s)")
+            // Reserve space for the `(Ns)` cooldown suffix so buttons never shift when armed.
+            let max_cooldown_secs = match kind {
+                ApprovalButtonKind::Approve => spec.cooldowns.approve_seconds(),
+                ApprovalButtonKind::Deny => spec.cooldowns.deny_seconds(),
+                ApprovalButtonKind::Supply => 0,
+            };
+            let measured_text = if max_cooldown_secs >= 10 {
+                format!("{label} (88s)")
+            } else if max_cooldown_secs > 0 {
+                format!("{label} ({max_cooldown_secs}s)")
             } else {
                 label.clone()
             };
@@ -477,6 +483,7 @@ fn measure_wrapped_height(hdc: HDC, font: HFONT, text: &str, max_width: i32) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::broker::preferences::ApprovalCooldowns;
     use crate::platform::approval_dialog_model::ApprovalDialogMode;
     use crate::platform::approval_dialog_model::ApprovalMetadataRow;
     use crate::platform::approval_dialog_model::ApprovalStatusBanner;
@@ -525,6 +532,7 @@ mod tests {
             supply_hint: Some("Fixture accepts teamy-fixture-input-v1 only.".into()),
             footer_note: "Esc closes desktop only. Deny cancels both devices.".into(),
             show_supply_section,
+            cooldowns: ApprovalCooldowns::default(),
         }
     }
 
@@ -559,6 +567,63 @@ mod tests {
                     layout.hit_test_button(center_x, center_y),
                     Some(button.kind)
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn button_widths_reserve_space_for_configured_approve_and_deny_cooldowns() {
+        use crate::broker::preferences::ApprovalCooldownSeconds;
+
+        let fonts = WindowFonts::for_dpi(96);
+        let zero = full_spec(true).with_cooldowns(ApprovalCooldowns {
+            approve: ApprovalCooldownSeconds::try_from(0).unwrap(),
+            deny: ApprovalCooldownSeconds::try_from(0).unwrap(),
+        });
+        let defaults = full_spec(true);
+        let two_digit = full_spec(true).with_cooldowns(ApprovalCooldowns {
+            approve: ApprovalCooldownSeconds::try_from(15).unwrap(),
+            deny: ApprovalCooldownSeconds::try_from(10).unwrap(),
+        });
+
+        let zero_layout =
+            WindowLayout::compute(&zero, &DialogUiState::new(&zero, true), 96, &fonts);
+        let default_layout =
+            WindowLayout::compute(&defaults, &DialogUiState::new(&defaults, true), 96, &fonts);
+        let two_digit_layout = WindowLayout::compute(
+            &two_digit,
+            &DialogUiState::new(&two_digit, true),
+            96,
+            &fonts,
+        );
+
+        let width_of = |layout: &WindowLayout, kind: ApprovalButtonKind| {
+            let button = layout
+                .buttons
+                .iter()
+                .find(|item| item.kind == kind)
+                .expect("button expected");
+            button.rect.right - button.rect.left
+        };
+
+        assert!(
+            width_of(&default_layout, ApprovalButtonKind::Approve)
+                > width_of(&zero_layout, ApprovalButtonKind::Approve)
+        );
+        assert!(
+            width_of(&two_digit_layout, ApprovalButtonKind::Approve)
+                >= width_of(&default_layout, ApprovalButtonKind::Approve)
+        );
+        assert!(
+            width_of(&two_digit_layout, ApprovalButtonKind::Deny)
+                >= width_of(&default_layout, ApprovalButtonKind::Deny)
+        );
+        for layout in [&zero_layout, &default_layout, &two_digit_layout] {
+            for pair in layout.buttons.windows(2) {
+                assert!(pair[0].rect.right < pair[1].rect.left);
+            }
+            for button in &layout.buttons {
+                assert!(button.rect.left >= 0 && button.rect.right <= layout.client_width);
             }
         }
     }

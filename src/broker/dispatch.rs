@@ -39,6 +39,7 @@ pub(crate) async fn invoke_with_client(
     cancellation.bail_if_cancelled()?;
     match request {
         AppRequest::PhoneConfig(request) => Ok(AppResult::PhoneConfig(request.invoke()?)),
+        AppRequest::Preferences(request) => Ok(AppResult::Preferences(request.invoke()?)),
         AppRequest::Setup { op_executable } => {
             super::setup::run(op_executable).await.map(AppResult::Setup)
         }

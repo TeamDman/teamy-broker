@@ -1,7 +1,5 @@
 use super::approval_dialog_context::ApprovalDialogContext;
 use super::approval_dialog_model::APPROVE;
-use super::approval_dialog_model::ARMING_DELAY_SECS;
-use super::approval_dialog_model::ARMING_DELAY_US;
 use super::approval_dialog_model::ApprovalButtonKind;
 use super::approval_dialog_model::ApprovalDialogSpec;
 use super::approval_dialog_model::ApprovalStatusBanner;
@@ -168,7 +166,8 @@ struct WindowMutState {
     closing: bool,
     tracking_mouse: bool,
     last_countdown_secs: u64,
-    last_arming_secs: u64,
+    last_approve_arming_secs: u64,
+    last_deny_arming_secs: u64,
     last_progress_subpixel: (i32, u8),
 }
 
@@ -437,19 +436,24 @@ fn handle_timer(hwnd: HWND, runtime: &WindowRuntime<'_>) {
         let mut state = runtime.inner.borrow_mut();
         state.ui.remaining_us = remaining_us;
         let visible_micros = state.shown_at.map_or(0, |shown| {
-            u64::try_from(shown.elapsed().as_micros()).unwrap_or(ARMING_DELAY_US)
+            u64::try_from(shown.elapsed().as_micros()).unwrap_or(u64::MAX)
         });
-        state.ui.arming_remaining_us = ARMING_DELAY_US.saturating_sub(visible_micros);
+        state.ui.update_visible_elapsed_us(visible_micros);
         let secs = state.ui.countdown_seconds();
-        let arming_secs = state.ui.arming_seconds();
+        let approve_arming_secs = state.ui.approve_arming_seconds();
+        let deny_arming_secs = state.ui.deny_arming_seconds();
         let track_w =
             state.layout.progress_track_rect.right - state.layout.progress_track_rect.left;
         let subpixel = state.ui.progress_subpixel(track_w);
-        let armed_now = state.last_arming_secs > 0 && arming_secs == 0;
-        let mut full = secs != state.last_countdown_secs || arming_secs != state.last_arming_secs;
+        let armed_now = (state.last_approve_arming_secs > 0 && approve_arming_secs == 0)
+            || (state.last_deny_arming_secs > 0 && deny_arming_secs == 0);
+        let mut full = secs != state.last_countdown_secs
+            || approve_arming_secs != state.last_approve_arming_secs
+            || deny_arming_secs != state.last_deny_arming_secs;
         let progress_changed = subpixel != state.last_progress_subpixel;
         state.last_countdown_secs = secs;
-        state.last_arming_secs = arming_secs;
+        state.last_approve_arming_secs = approve_arming_secs;
+        state.last_deny_arming_secs = deny_arming_secs;
         state.last_progress_subpixel = subpixel;
         let mut relayout = false;
         if let Some(shared) = &runtime.context.shared
@@ -904,7 +908,7 @@ fn prepare_and_run_modal(hwnd: HWND, runtime: &WindowRuntime<'_>) {
     unsafe { ShowWindow(hwnd, SW_SHOW) };
     // SAFETY: forces immediate initial double-buffered paint before entering loop.
     unsafe { UpdateWindow(hwnd) };
-    // Start the mandatory 5-second clickjacking arming window only once visible on screen.
+    // Start the configured approve/deny button cooldown timers only once visible on screen.
     runtime.inner.borrow_mut().shown_at = Some(Instant::now());
     // SAFETY: places initial keyboard focus on the window (where Deny is the default target).
     unsafe { SetFocus(hwnd) };
@@ -964,6 +968,8 @@ pub(crate) fn show_shared(
     let initial_track_w =
         initial_layout.progress_track_rect.right - initial_layout.progress_track_rect.left;
     let initial_subpixel = initial_ui.progress_subpixel(initial_track_w);
+    let initial_approve_arming_secs = initial_ui.approve_arming_seconds();
+    let initial_deny_arming_secs = initial_ui.deny_arming_seconds();
     let runtime = WindowRuntime {
         spec,
         context: &context,
@@ -978,7 +984,8 @@ pub(crate) fn show_shared(
             closing: false,
             tracking_mouse: false,
             last_countdown_secs: 60,
-            last_arming_secs: ARMING_DELAY_SECS,
+            last_approve_arming_secs: initial_approve_arming_secs,
+            last_deny_arming_secs: initial_deny_arming_secs,
             last_progress_subpixel: initial_subpixel,
         }),
     };

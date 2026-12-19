@@ -12,6 +12,10 @@ cargo build --workspace --release
 .\target\release\teamy-broker.exe setup
 .\target\release\teamy-broker.exe start
 .\target\release\teamy-broker.exe autostart --enable
+.\target\release\teamy-broker.exe config show
+.\target\release\teamy-broker.exe config set --approve-cooldown-seconds 3 --deny-cooldown-seconds 1
+.\target\release\teamy-broker.exe config validate
+.\target\release\teamy-broker.exe config reset
 .\target\release\teamy-broker.exe serve --op-executable 'FULL_PATH_TO_OP_EXE'
 .\target\release\teamy-broker.exe status
 .\target\release\teamy-broker.exe purge --lease-id OPAQUE_UUID
@@ -106,7 +110,7 @@ default, timeout and explicit approval requirements remain in force. Rebuilding
 does not update a running broker; use its guarded shutdown lifecycle to install
 the tested executable when authorized and no requests or cleanup remain active.
 
-The custom native Win32 approval window shows the exact account, item field reference, purpose, claimed application, connected process ID, destination, storage destination and fixed lease duration with a live 60-second countdown. Denial is the default; closing, timing out at 60 seconds, disconnecting or cancelling denies. The connected PID comes from the Windows named pipe API. Application names and intent are caller-supplied claims.
+The custom native Win32 approval window shows the exact account, item field reference, purpose, claimed application, connected process ID, destination, storage destination and fixed lease duration with a live 60-second countdown. By default, Approve (and manual credential send) has a 3-second cooldown and Deny has a 1-second cooldown once the window is visible on screen to reduce accidental clicks or stray keystrokes; both cooldowns are per-user preferences (0–59 seconds) stored in `preferences.json` under `AppHome`, configurable via `teamy-broker config set --approve-cooldown-seconds <N> --deny-cooldown-seconds <N>` (or `config show` / `config validate` / `config reset`) and read on the next approval or preview dialog without restarting the daemon. Denial is the default; closing, timing out at 60 seconds, disconnecting or cancelling denies. The connected PID comes from the Windows named pipe API. Application names and intent are caller-supplied claims.
 
 This is a **cooperative same-user boundary**, not malware isolation. The named pipe rejects remote clients and has an explicit current-user DACL. A same-user program can spoof the UI, impersonate claims, read or modify that user's state, copy authorized bytes, call op directly, or inspect processes. Administrators and compromised OS components are outside the boundary. UI spoofing risk is explicitly accepted. There is no secure-desktop attestation or binary-signature identity proof.
 

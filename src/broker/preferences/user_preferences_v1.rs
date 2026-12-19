@@ -1,0 +1,23 @@
+use super::user_preferences::UserPreferences;
+use facet::Facet;
+
+#[derive(Debug, Facet)]
+pub(super) struct UserPreferencesV1 {
+    pub schema_version: u32,
+    pub approve_cooldown_seconds: u64,
+    pub deny_cooldown_seconds: u64,
+}
+
+impl UserPreferencesV1 {
+    pub const SCHEMA_VERSION: u32 = 1;
+}
+
+impl From<&UserPreferences> for UserPreferencesV1 {
+    fn from(preferences: &UserPreferences) -> Self {
+        Self {
+            schema_version: Self::SCHEMA_VERSION,
+            approve_cooldown_seconds: preferences.approval_cooldowns.approve_seconds(),
+            deny_cooldown_seconds: preferences.approval_cooldowns.deny_seconds(),
+        }
+    }
+}

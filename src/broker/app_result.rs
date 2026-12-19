@@ -1,4 +1,5 @@
 use super::phone::config::phone_config_report::PhoneConfigReport;
+use super::preferences::PreferencesReport;
 use super::setup::SetupReport;
 use crate::platform::autostart::AutostartReport;
 use crate::protocol::ApprovalPreviewResult;
@@ -26,6 +27,7 @@ pub enum AppResult {
     Status(Status),
     PhoneStatus(PhoneStatus),
     PhoneConfig(PhoneConfigReport),
+    Preferences(PreferencesReport),
     PairingInspection(PairingInspection),
     PairingConfirmation(PairingConfirmationResult),
     ApprovalPreview(ApprovalPreviewResult),

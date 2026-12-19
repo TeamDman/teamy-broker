@@ -1,4 +1,5 @@
 use super::phone::config::phone_config_error::PhoneConfigError;
+use super::preferences::PreferencesError;
 use crate::platform::user_setup::SetupError;
 /// Classify into reviewed static messages. Error payloads are never diagnostic output.
 use crate::protocol::FailureKind;
@@ -8,6 +9,9 @@ pub fn classify(error: &eyre::Report) -> &'static str {
         return error.message();
     }
     if let Some(error) = error.downcast_ref::<PhoneConfigError>() {
+        return error.message();
+    }
+    if let Some(error) = error.downcast_ref::<PreferencesError>() {
         return error.message();
     }
     if error.downcast_ref::<FailureKind>() == Some(&FailureKind::ShutdownBlocked) {
@@ -59,6 +63,24 @@ mod tests {
             SetupError::OpUnavailable,
             SetupError::OpAccountsUnavailable,
             SetupError::SaveFailed,
+        ] {
+            let report = eyre::Report::new(variant);
+            assert_eq!(classify(&report), variant.message());
+            assert_ne!(
+                classify(&report),
+                "Command failed; check configuration and diagnostic events"
+            );
+        }
+    }
+
+    #[test]
+    fn preferences_errors_classify_to_actionable_static_messages() {
+        for variant in [
+            PreferencesError::RelativeHome,
+            PreferencesError::CooldownOutOfRange,
+            PreferencesError::NoSettingsSpecified,
+            PreferencesError::InvalidPreferences,
+            PreferencesError::PublicationFailed,
         ] {
             let report = eyre::Report::new(variant);
             assert_eq!(classify(&report), variant.message());

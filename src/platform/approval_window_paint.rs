@@ -492,7 +492,11 @@ fn draw_button(
         text_rect.bottom += shift;
     }
     let arming_secs = state.button_arming_seconds(button.kind);
-    let display_label = if button.kind == ApprovalButtonKind::Approve && arming_secs > 0 {
+    let display_label = if matches!(
+        button.kind,
+        ApprovalButtonKind::Approve | ApprovalButtonKind::Deny
+    ) && arming_secs > 0
+    {
         format!("{} ({arming_secs}s)", button.label)
     } else {
         button.label.clone()
@@ -707,6 +711,7 @@ pub(crate) fn render_offscreen_bmp(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::broker::preferences::ApprovalCooldowns;
     use crate::platform::approval_dialog_model::ApprovalDialogMode;
     use crate::platform::approval_dialog_model::ApprovalMetadataRow;
     use crate::platform::approval_dialog_model::TOTAL_TIMEOUT_US;
@@ -732,6 +737,7 @@ mod tests {
             supply_hint: None,
             footer_note: "Closing, Esc, or timeout denies.".into(),
             show_supply_section: false,
+            cooldowns: ApprovalCooldowns::default(),
         };
         let mut state = DialogUiState::new(&spec, false);
         // Set half a pixel past mid-width so the progress edge column is sub-pixel blended.
@@ -785,7 +791,7 @@ mod tests {
         let live_spec = build_credential_spec(&request, 14820, false, false, false);
         let mut live_state = DialogUiState::new(&live_spec, false);
         live_state.remaining_us = 44_000_000;
-        live_state.arming_remaining_us = 0;
+        live_state.update_visible_elapsed_us(3_000_000);
         live_state.hovered = Some(ApprovalButtonKind::Approve);
         fs::write(
             out_dir.join("01-credential-100dpi.bmp"),
@@ -797,7 +803,7 @@ mod tests {
         let fixture_spec = build_credential_spec(&request, 14820, true, true, true);
         let mut fixture_state = DialogUiState::new(&fixture_spec, true);
         fixture_state.remaining_us = 12_000_000;
-        fixture_state.arming_remaining_us = 0;
+        fixture_state.update_visible_elapsed_us(3_000_000);
         fs::write(
             out_dir.join("02-fixture-supply-100dpi.bmp"),
             render_offscreen_bmp(&fixture_spec, &fixture_state, 96),
@@ -808,17 +814,17 @@ mod tests {
         let preview_spec = build_preview_spec(2048);
         let mut preview_state = DialogUiState::new(&preview_spec, false);
         preview_state.remaining_us = 55_000_000;
-        preview_state.arming_remaining_us = 0;
+        preview_state.update_visible_elapsed_us(3_000_000);
         fs::write(
             out_dir.join("03-preview-150dpi.bmp"),
             render_offscreen_bmp(&preview_spec, &preview_state, 144),
         )
         .unwrap();
 
-        // 4. Live credential approval during mandatory 5s anti-clickjacking window (100% DPI, 57s left, 3s arming)
+        // 4. Live credential approval during default 3s approve / 1s deny cooldowns (100% DPI)
         let mut arming_state = DialogUiState::new(&live_spec, false);
-        arming_state.remaining_us = 57_000_000;
-        arming_state.arming_remaining_us = 2_400_000;
+        arming_state.remaining_us = 59_500_000;
+        arming_state.update_visible_elapsed_us(400_000);
         fs::write(
             out_dir.join("04-credential-arming-100dpi.bmp"),
             render_offscreen_bmp(&live_spec, &arming_state, 96),

@@ -1,0 +1,37 @@
+use super::approval_cooldown_seconds::ApprovalCooldownSeconds;
+use super::user_preferences::USER_PREFERENCES_SCHEMA_VERSION;
+use super::user_preferences::UserPreferences;
+use facet::Facet;
+
+/// Effective per-user approval preferences and whether they come from defaults or saved configuration.
+#[derive(Debug, Facet, PartialEq, Eq)]
+pub struct PreferencesReport {
+    pub schema_version: u32,
+    pub source: String,
+    pub changed: bool,
+    pub approve_cooldown_seconds: u64,
+    pub deny_cooldown_seconds: u64,
+    pub default_approve_cooldown_seconds: u64,
+    pub default_deny_cooldown_seconds: u64,
+    pub applies_on_next_dialog: bool,
+}
+
+impl PreferencesReport {
+    #[must_use]
+    pub fn new(preferences: UserPreferences, from_file: bool, changed: bool) -> Self {
+        Self {
+            schema_version: USER_PREFERENCES_SCHEMA_VERSION,
+            source: if from_file {
+                "file".to_owned()
+            } else {
+                "default".to_owned()
+            },
+            changed,
+            approve_cooldown_seconds: preferences.approval_cooldowns.approve_seconds(),
+            deny_cooldown_seconds: preferences.approval_cooldowns.deny_seconds(),
+            default_approve_cooldown_seconds: ApprovalCooldownSeconds::DEFAULT_APPROVE_SECONDS,
+            default_deny_cooldown_seconds: ApprovalCooldownSeconds::DEFAULT_DENY_SECONDS,
+            applies_on_next_dialog: true,
+        }
+    }
+}

@@ -62,6 +62,7 @@ impl CliOutput {
             AppResult::Status(value) => Self::facet(value, threshold),
             AppResult::PhoneStatus(value) => Self::facet(value, threshold),
             AppResult::PhoneConfig(value) => Self::facet(value, threshold),
+            AppResult::Preferences(value) => Self::facet(value, threshold),
             AppResult::PairingInspection(value) => Self::facet(value, threshold),
             AppResult::PairingConfirmation(value) => Self::facet(value, threshold),
             AppResult::ApprovalPreview(value) => Self::facet(value, threshold),

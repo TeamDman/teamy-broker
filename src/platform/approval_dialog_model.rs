@@ -1,3 +1,4 @@
+use crate::broker::preferences::ApprovalCooldowns;
 use crate::broker::shared_preview::SharedPreview;
 use std::sync::atomic::Ordering;
 
@@ -7,8 +8,6 @@ pub(crate) const SUPPLY: i32 = 102;
 pub(crate) const CLOSED: i32 = 2;
 pub(crate) const TOTAL_TIMEOUT_MS: u64 = 60_000;
 pub(crate) const TOTAL_TIMEOUT_US: u64 = TOTAL_TIMEOUT_MS * 1_000;
-pub(crate) const ARMING_DELAY_SECS: u64 = 5;
-pub(crate) const ARMING_DELAY_US: u64 = ARMING_DELAY_SECS * 1_000_000;
 
 /// Visual mode of the custom approval window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +93,15 @@ pub(crate) struct ApprovalDialogSpec {
     pub supply_hint: Option<String>,
     pub footer_note: String,
     pub show_supply_section: bool,
+    pub cooldowns: ApprovalCooldowns,
+}
+
+impl ApprovalDialogSpec {
+    #[must_use]
+    pub const fn with_cooldowns(mut self, cooldowns: ApprovalCooldowns) -> Self {
+        self.cooldowns = cooldowns;
+        self
+    }
 }
 
 /// Pure UI interaction state for the custom approval window.
@@ -106,7 +114,18 @@ pub(crate) struct DialogUiState {
     pub pressed: Option<ApprovalButtonKind>,
     pub status_banner: Option<ApprovalStatusBanner>,
     pub remaining_us: u64,
-    pub arming_remaining_us: u64,
+    pub cooldowns: ApprovalCooldowns,
+    pub approve_arming_remaining_us: u64,
+    pub deny_arming_remaining_us: u64,
+}
+
+const fn remaining_cooldown_seconds(remaining_us: u64, max_secs: u64) -> u64 {
+    if remaining_us == 0 {
+        0
+    } else {
+        let secs = remaining_us.div_ceil(1_000_000);
+        if secs > max_secs { max_secs } else { secs }
+    }
 }
 
 impl DialogUiState {
@@ -122,46 +141,61 @@ impl DialogUiState {
             pressed: None,
             status_banner: spec.initial_banner.clone(),
             remaining_us: TOTAL_TIMEOUT_US,
-            arming_remaining_us: ARMING_DELAY_US,
+            cooldowns: spec.cooldowns,
+            approve_arming_remaining_us: spec.cooldowns.approve_micros(),
+            deny_arming_remaining_us: spec.cooldowns.deny_micros(),
         }
     }
 
-    /// Whether the mandatory initial anti-clickjacking inactivity window is still active.
-    #[must_use]
-    pub const fn is_arming(&self) -> bool {
-        self.arming_remaining_us > 0
+    /// Update approve and deny cooldown timers from elapsed visible microseconds.
+    pub const fn update_visible_elapsed_us(&mut self, visible_micros: u64) {
+        self.approve_arming_remaining_us = self
+            .cooldowns
+            .approve_micros()
+            .saturating_sub(visible_micros);
+        self.deny_arming_remaining_us = self.cooldowns.deny_micros().saturating_sub(visible_micros);
     }
 
     /// Whole seconds remaining before consent buttons become active (`0` once armed).
     #[must_use]
-    pub const fn arming_seconds(&self) -> u64 {
-        if self.arming_remaining_us == 0 {
-            0
-        } else {
-            let secs = self.arming_remaining_us.div_ceil(1_000_000);
-            if secs > ARMING_DELAY_SECS {
-                ARMING_DELAY_SECS
-            } else {
-                secs
-            }
-        }
+    pub const fn approve_arming_seconds(&self) -> u64 {
+        remaining_cooldown_seconds(
+            self.approve_arming_remaining_us,
+            self.cooldowns.approve_seconds(),
+        )
     }
 
-    /// Whole seconds remaining before `kind` enables from the anti-clickjacking delay (`0` if not waiting on arming).
+    /// Whole seconds remaining before the deny button becomes active (`0` once armed).
+    #[must_use]
+    pub const fn deny_arming_seconds(&self) -> u64 {
+        remaining_cooldown_seconds(self.deny_arming_remaining_us, self.cooldowns.deny_seconds())
+    }
+
+    /// Whole seconds remaining before `kind` enables from its configured cooldown (`0` once armed or disabled).
     #[must_use]
     pub const fn button_arming_seconds(&self, kind: ApprovalButtonKind) -> u64 {
-        if matches!(kind, ApprovalButtonKind::Deny) || !self.button_enabled[kind.index()] {
+        if !self.button_enabled[kind.index()] {
             return 0;
         }
-        self.arming_seconds()
+        match kind {
+            ApprovalButtonKind::Approve | ApprovalButtonKind::Supply => {
+                self.approve_arming_seconds()
+            }
+            ApprovalButtonKind::Deny => self.deny_arming_seconds(),
+        }
     }
 
     #[must_use]
     pub const fn is_button_enabled(&self, kind: ApprovalButtonKind) -> bool {
-        if self.is_arming() && !matches!(kind, ApprovalButtonKind::Deny) {
+        if !self.button_enabled[kind.index()] {
             return false;
         }
-        self.button_enabled[kind.index()]
+        match kind {
+            ApprovalButtonKind::Approve | ApprovalButtonKind::Supply => {
+                self.approve_arming_remaining_us == 0
+            }
+            ApprovalButtonKind::Deny => self.deny_arming_remaining_us == 0,
+        }
     }
 
     pub fn set_button_enabled(&mut self, kind: ApprovalButtonKind, enabled: bool) {
@@ -298,6 +332,7 @@ impl DialogUiState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::broker::preferences::ApprovalCooldownSeconds;
 
     fn sample_spec(show_supply_section: bool) -> ApprovalDialogSpec {
         ApprovalDialogSpec {
@@ -319,18 +354,37 @@ mod tests {
             supply_hint: None,
             footer_note: "Closing, Esc, or timeout denies.".into(),
             show_supply_section,
+            cooldowns: ApprovalCooldowns::default(),
         }
     }
 
     #[test]
-    fn arming_period_blocks_consent_buttons_but_allows_immediate_deny() {
+    fn default_cooldowns_block_deny_for_one_second_and_consent_buttons_for_three_seconds() {
         let spec = sample_spec(true);
         let mut state = DialogUiState::new(&spec, true);
-        assert!(state.is_arming());
-        assert_eq!(state.arming_seconds(), ARMING_DELAY_SECS);
+        assert_eq!(state.approve_arming_seconds(), 3);
+        assert_eq!(state.deny_arming_seconds(), 1);
+        assert_eq!(state.button_arming_seconds(ApprovalButtonKind::Approve), 3);
+        assert_eq!(state.button_arming_seconds(ApprovalButtonKind::Supply), 3);
+        assert_eq!(state.button_arming_seconds(ApprovalButtonKind::Deny), 1);
         assert!(!state.is_button_enabled(ApprovalButtonKind::Approve));
         assert!(!state.is_button_enabled(ApprovalButtonKind::Supply));
+        assert!(!state.is_button_enabled(ApprovalButtonKind::Deny));
+        assert_eq!(state.focus_ring_order(), vec![FocusTarget::SecretInput]);
+
+        // Just before 1 second, Deny is still cooling down.
+        state.update_visible_elapsed_us(999_999);
+        assert_eq!(state.deny_arming_seconds(), 1);
+        assert_eq!(state.approve_arming_seconds(), 3);
+        assert!(!state.is_button_enabled(ApprovalButtonKind::Deny));
+
+        // At 1 second, Deny becomes active while Approve/Supply still have 2 seconds left.
+        state.update_visible_elapsed_us(1_000_000);
+        assert_eq!(state.deny_arming_seconds(), 0);
+        assert_eq!(state.approve_arming_seconds(), 2);
         assert!(state.is_button_enabled(ApprovalButtonKind::Deny));
+        assert!(!state.is_button_enabled(ApprovalButtonKind::Approve));
+        assert!(!state.is_button_enabled(ApprovalButtonKind::Supply));
         assert_eq!(
             state.focus_ring_order(),
             vec![
@@ -339,25 +393,77 @@ mod tests {
             ]
         );
 
-        state.arming_remaining_us = 1;
-        assert!(state.is_arming());
-        assert_eq!(state.arming_seconds(), 1);
+        // Just before 3 seconds, Approve/Supply still show 1s remaining.
+        state.update_visible_elapsed_us(2_999_999);
+        assert_eq!(state.approve_arming_seconds(), 1);
         assert!(!state.is_button_enabled(ApprovalButtonKind::Approve));
         assert!(!state.is_button_enabled(ApprovalButtonKind::Supply));
 
-        state.arming_remaining_us = 0;
-        assert!(!state.is_arming());
-        assert_eq!(state.arming_seconds(), 0);
+        // At 3 seconds, all buttons are enabled.
+        state.update_visible_elapsed_us(3_000_000);
+        assert_eq!(state.approve_arming_seconds(), 0);
+        assert_eq!(state.deny_arming_seconds(), 0);
         assert!(state.is_button_enabled(ApprovalButtonKind::Approve));
         assert!(state.is_button_enabled(ApprovalButtonKind::Supply));
         assert!(state.is_button_enabled(ApprovalButtonKind::Deny));
     }
 
     #[test]
+    fn custom_zero_and_asymmetric_cooldowns_keep_deny_as_initial_focus() {
+        let zero = sample_spec(false).with_cooldowns(ApprovalCooldowns {
+            approve: ApprovalCooldownSeconds::try_from(0).unwrap(),
+            deny: ApprovalCooldownSeconds::try_from(0).unwrap(),
+        });
+        let zero_state = DialogUiState::new(&zero, false);
+        assert!(zero_state.is_button_enabled(ApprovalButtonKind::Approve));
+        assert!(zero_state.is_button_enabled(ApprovalButtonKind::Deny));
+        assert_eq!(
+            zero_state.button_arming_seconds(ApprovalButtonKind::Approve),
+            0
+        );
+        assert_eq!(
+            zero_state.button_arming_seconds(ApprovalButtonKind::Deny),
+            0
+        );
+
+        let asymmetric = sample_spec(false).with_cooldowns(ApprovalCooldowns {
+            approve: ApprovalCooldownSeconds::try_from(0).unwrap(),
+            deny: ApprovalCooldownSeconds::try_from(2).unwrap(),
+        });
+        let asym_state = DialogUiState::new(&asymmetric, false);
+        assert_eq!(
+            asym_state.focused,
+            FocusTarget::Button(ApprovalButtonKind::Deny),
+            "default focus must remain Deny even when Approve has zero cooldown"
+        );
+        assert!(asym_state.is_button_enabled(ApprovalButtonKind::Approve));
+        assert!(!asym_state.is_button_enabled(ApprovalButtonKind::Deny));
+        assert_eq!(
+            asym_state.button_arming_seconds(ApprovalButtonKind::Deny),
+            2
+        );
+    }
+
+    #[test]
+    fn advancing_focus_while_all_buttons_are_cooling_down_stays_on_deny() {
+        let spec = sample_spec(false);
+        let mut state = DialogUiState::new(&spec, false);
+        assert_eq!(state.focus_ring_order(), [] as [FocusTarget; 0]);
+        assert_eq!(
+            state.advance_focus(false),
+            FocusTarget::Button(ApprovalButtonKind::Deny)
+        );
+        assert_eq!(
+            state.advance_focus(true),
+            FocusTarget::Button(ApprovalButtonKind::Deny)
+        );
+    }
+
+    #[test]
     fn focus_defaults_to_deny_and_cycles_enabled_controls() {
         let spec = sample_spec(true);
         let mut state = DialogUiState::new(&spec, true);
-        state.arming_remaining_us = 0;
+        state.update_visible_elapsed_us(3_000_000);
         assert_eq!(state.focused, FocusTarget::Button(ApprovalButtonKind::Deny));
         assert_eq!(state.advance_focus(false), FocusTarget::SecretInput);
         assert_eq!(
@@ -382,7 +488,7 @@ mod tests {
     fn disabling_focused_button_falls_back_to_deny() {
         let spec = sample_spec(false);
         let mut state = DialogUiState::new(&spec, false);
-        state.arming_remaining_us = 0;
+        state.update_visible_elapsed_us(3_000_000);
         state.focused = FocusTarget::Button(ApprovalButtonKind::Approve);
         state.hovered = Some(ApprovalButtonKind::Approve);
         state.set_button_enabled(ApprovalButtonKind::Approve, false);
@@ -398,7 +504,7 @@ mod tests {
     fn supply_stays_disabled_when_capture_exclusion_failed() {
         let spec = sample_spec(true);
         let mut state = DialogUiState::new(&spec, false);
-        state.arming_remaining_us = 0;
+        state.update_visible_elapsed_us(3_000_000);
         assert!(!state.has_secret_input);
         assert!(!state.is_button_enabled(ApprovalButtonKind::Supply));
         assert_eq!(

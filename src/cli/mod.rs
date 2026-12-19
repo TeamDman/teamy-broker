@@ -5,6 +5,7 @@ pub mod autostart;
 pub mod cleanup;
 pub mod command;
 pub mod completion_policy;
+pub mod config;
 pub mod global_args;
 pub mod log_format;
 pub mod output;
