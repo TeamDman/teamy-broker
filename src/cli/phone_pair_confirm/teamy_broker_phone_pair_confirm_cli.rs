@@ -62,7 +62,7 @@ fn read_code(
     cancellation: &CancellationToken,
     timeout: Duration,
 ) -> eyre::Result<PairingCode> {
-    cancellation.bail_if_cancelled()?;
+    crate::bail_if_cancelled(cancellation)?;
     let stop = Arc::new(AtomicBool::new(false));
     let worker_stop = Arc::clone(&stop);
     let worker = thread::Builder::new()
@@ -85,7 +85,7 @@ fn read_code(
     let result = worker
         .join()
         .map_err(|_redacted_error| eyre::eyre!("comparison input unavailable"))?;
-    cancellation.bail_if_cancelled()?;
+    crate::bail_if_cancelled(cancellation)?;
     eyre::ensure!(!expired, "comparison input deadline");
     let bytes = result.map_err(|_redacted_error| eyre::eyre!("comparison input rejected"))?;
     eyre::ensure!(bytes.len() <= 128, "comparison input rejected");

@@ -68,14 +68,14 @@ impl Cli {
         self.command
             .validate_output_format(self.global_args.output_format)?;
         tracing::info!(phase = "request", "Command startup");
-        cancellation.bail_if_cancelled()?;
+        crate::bail_if_cancelled(&cancellation)?;
         let comparison = match &self.command {
             Command::PhonePairConfirm(args) => Some(args.read_comparison(&cancellation)?),
             _ => None,
         };
         let threshold = self.command.elapsed_duration_warn_threshold();
         let request = self.command.into_request_with_comparison(comparison)?;
-        cancellation.bail_if_cancelled()?;
+        crate::bail_if_cancelled(&cancellation)?;
         tracing::info!(phase = "runtime-create", "Command startup");
         let runtime = Builder::new_multi_thread().enable_all().build()?;
         tracing::info!(phase = "runtime-ready", "Command startup");

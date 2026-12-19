@@ -36,7 +36,7 @@ pub(crate) async fn invoke_with_client(
     cancellation: CancellationToken,
     supplied_client: Option<Client>,
 ) -> eyre::Result<AppResult> {
-    cancellation.bail_if_cancelled()?;
+    crate::bail_if_cancelled(&cancellation)?;
     match request {
         AppRequest::PhoneConfig(request) => Ok(AppResult::PhoneConfig(request.invoke()?)),
         AppRequest::Preferences(request) => Ok(AppResult::Preferences(request.invoke()?)),

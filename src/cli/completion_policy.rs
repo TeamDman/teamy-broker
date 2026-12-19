@@ -10,7 +10,7 @@ pub enum CompletionPolicy {
 impl CompletionPolicy {
     pub(crate) fn check(self, cancellation: &CancellationToken) -> eyre::Result<()> {
         match self {
-            Self::CancellationWins => cancellation.bail_if_cancelled(),
+            Self::CancellationWins => crate::bail_if_cancelled(cancellation),
             Self::ReportConfirmedMutation => Ok(()),
         }
     }

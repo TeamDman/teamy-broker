@@ -22,7 +22,21 @@ use chrono::Local;
 use chrono::Utc;
 use std::io::IsTerminal;
 use std::io::{self};
+use teamy_cancellation::CancellationError;
+use teamy_cancellation::CancellationToken;
 use teamy_cancellation::CtrlCHandler;
+
+pub(crate) fn bail_if_cancelled(cancellation: &CancellationToken) -> eyre::Result<()> {
+    if cancellation.is_cancelled() {
+        return Err(CancellationError::new(
+            cancellation
+                .cancellation_reason()
+                .unwrap_or_else(|| "Operation cancelled".to_owned()),
+        )
+        .into());
+    }
+    Ok(())
+}
 
 /// Version string combining package version, git repository metadata, and build time.
 fn version() -> String {
