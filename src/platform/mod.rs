@@ -1,3 +1,4 @@
+pub(crate) mod app_icon;
 mod approval_dialog;
 mod approval_dialog_context;
 pub(crate) mod approval_dialog_model;

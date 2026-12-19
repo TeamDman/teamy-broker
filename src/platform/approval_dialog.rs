@@ -1,3 +1,4 @@
+use super::app_icon;
 use super::approval_dialog_context::ApprovalDialogContext;
 use super::approval_dialog_model::APPROVE;
 use super::approval_dialog_model::ApprovalButtonKind;
@@ -195,12 +196,12 @@ fn ensure_window_class() -> bool {
             cbClsExtra: 0,
             cbWndExtra: 0,
             hInstance: instance,
-            hIcon: ptr::null_mut(),
+            hIcon: app_icon::load_large(),
             hCursor: cursor,
             hbrBackground: ptr::null_mut(),
             lpszMenuName: ptr::null(),
             lpszClassName: class_name.as_ptr(),
-            hIconSm: ptr::null_mut(),
+            hIconSm: app_icon::load_small(),
         };
         // SAFETY: `wc` and `class_name` stay live for synchronous registration.
         unsafe { RegisterClassExW(&raw const wc) != 0 }

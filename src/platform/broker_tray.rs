@@ -1,3 +1,4 @@
+use super::app_icon;
 use super::autostart;
 use super::identity;
 use super::tray_console;
@@ -45,8 +46,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetMessageW;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW;
 use windows_sys::Win32::UI::WindowsAndMessaging::HICON;
-use windows_sys::Win32::UI::WindowsAndMessaging::IDI_APPLICATION;
-use windows_sys::Win32::UI::WindowsAndMessaging::LoadIconW;
 use windows_sys::Win32::UI::WindowsAndMessaging::MF_BYCOMMAND;
 use windows_sys::Win32::UI::WindowsAndMessaging::MF_CHECKED;
 use windows_sys::Win32::UI::WindowsAndMessaging::MF_GRAYED;
@@ -264,12 +263,12 @@ fn ensure_tray_window_class() -> bool {
             cbClsExtra: 0,
             cbWndExtra: 0,
             hInstance: instance,
-            hIcon: ptr::null_mut(),
+            hIcon: app_icon::load_large(),
             hCursor: ptr::null_mut(),
             hbrBackground: ptr::null_mut(),
             lpszMenuName: ptr::null(),
             lpszClassName: class_name.as_ptr(),
-            hIconSm: ptr::null_mut(),
+            hIconSm: app_icon::load_small(),
         };
         // SAFETY: `wc` and `class_name` stay live for synchronous registration.
         unsafe { RegisterClassExW(&raw const wc) != 0 }
@@ -343,16 +342,7 @@ fn run_tray_thread(
 }
 
 fn load_tray_icon() -> HICON {
-    // SAFETY: queries this executable's `HINSTANCE`.
-    let module = unsafe { GetModuleHandleW(ptr::null()) };
-    let resource_name = identity::wide("main_icon");
-    // SAFETY: loads embedded `main_icon` resource from our own executable.
-    let icon = unsafe { LoadIconW(module, resource_name.as_ptr()) };
-    if !icon.is_null() {
-        return icon;
-    }
-    // SAFETY: falls back to standard system application icon.
-    unsafe { LoadIconW(ptr::null_mut(), IDI_APPLICATION) }
+    app_icon::load_small()
 }
 
 fn build_notify_icon_data(hwnd: HWND, icon: HICON) -> NOTIFYICONDATAW {
