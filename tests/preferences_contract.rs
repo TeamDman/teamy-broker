@@ -86,16 +86,20 @@ fn config_cli_manages_isolated_homes_and_dialog_loader_reads_saved_cooldowns() {
         "2",
         "--deny-cooldown-secs",
         "0",
+        "--max-grant-duration-secs",
+        "14400",
     ]));
     assert_eq!(set_first.source, PreferencesSource::File);
     assert!(set_first.changed);
     assert_eq!(set_first.approve_cooldown_seconds, 2);
     assert_eq!(set_first.deny_cooldown_seconds, 0);
+    assert_eq!(set_first.max_grant_duration_seconds, 14_400);
 
-    // Dialog preference loader immediately observes the CLI-saved cooldowns.
+    // Dialog preference loader immediately observes the CLI-saved cooldowns and max grant duration.
     let loaded = UserPreferences::load_for_dialog_in(&first.0);
     assert_eq!(loaded.approval_cooldowns.approve_seconds(), 2);
     assert_eq!(loaded.approval_cooldowns.deny_seconds(), 0);
+    assert_eq!(loaded.max_grant_duration.as_u64(), 14_400);
 
     // Configure second home via --app-home and prove first home stays untouched.
     let set_second = parse_report(&first.run(&[
@@ -196,6 +200,8 @@ fn config_help_exposes_subcommands_and_flags_without_side_effects() {
         "approve-cooldown-secs",
         "--deny-cooldown-seconds",
         "deny-cooldown-secs",
+        "--max-grant-duration-seconds",
+        "max-grant-duration-secs",
         "--app-home",
     ] {
         assert!(text.contains(expected), "{text}");
@@ -229,7 +235,13 @@ fn unknown_keys_and_invalid_reset_selections_preserve_the_document() {
         assert!(stderr.contains(message), "{stderr}");
         assert_eq!(fs::read_to_string(&path).unwrap(), document);
     }
-    let both = home.run(&["config", "reset", "--approve-cooldown", "--deny-cooldown"]);
-    assert!(both.status.success());
+    let all_individual = home.run(&[
+        "config",
+        "reset",
+        "--approve-cooldown",
+        "--deny-cooldown",
+        "--max-grant-duration",
+    ]);
+    assert!(all_individual.status.success());
     assert!(!path.exists());
 }

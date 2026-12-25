@@ -1,5 +1,6 @@
 use super::approval_cooldown_seconds::ApprovalCooldownSeconds;
 use super::approval_cooldowns::ApprovalCooldowns;
+use super::max_grant_duration_seconds::MaxGrantDurationSeconds;
 use super::user_preferences_preflight::UserPreferencesPreflight;
 use super::user_preferences_v1::UserPreferencesV1;
 use super::user_preferences_v1_read::UserPreferencesV1Read;
@@ -23,6 +24,7 @@ const MAX_USER_PREFERENCES_BYTES: usize = 4096;
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct UserPreferences {
     pub approval_cooldowns: ApprovalCooldowns,
+    pub max_grant_duration: MaxGrantDurationSeconds,
 }
 
 impl UserPreferences {
@@ -169,23 +171,40 @@ mod tests {
     use std::env;
 
     #[test]
-    fn defaults_are_three_seconds_approve_and_one_second_deny() {
+    fn defaults_are_three_seconds_approve_one_second_deny_and_seven_day_max_grant() {
         let prefs = UserPreferences::default();
         assert_eq!(prefs.approval_cooldowns.approve_seconds(), 3);
         assert_eq!(prefs.approval_cooldowns.deny_seconds(), 1);
+        assert_eq!(
+            prefs.max_grant_duration.as_u64(),
+            MaxGrantDurationSeconds::DEFAULT_SECONDS
+        );
     }
 
     #[test]
-    fn json_roundtrips_and_rejects_malformed_or_unsupported_documents() {
+    fn json_roundtrips_backwards_compatible_v1_and_rejects_malformed_documents() {
         let prefs = UserPreferences {
             approval_cooldowns: ApprovalCooldowns {
                 approve: ApprovalCooldownSeconds::try_from(4).unwrap(),
                 deny: ApprovalCooldownSeconds::try_from(2).unwrap(),
             },
+            max_grant_duration: MaxGrantDurationSeconds::try_from(14_400).unwrap(),
         };
         let encoded = prefs.to_json().unwrap();
         assert!(encoded.contains(r#""schema_version": 1"#));
+        assert!(encoded.contains(r#""max_grant_duration_seconds": 14400"#));
         assert_eq!(UserPreferences::parse_json(&encoded).unwrap(), prefs);
+
+        // Existing v1 files written before `max_grant_duration_seconds` remain valid.
+        let legacy_v1 =
+            r#"{"schema_version":1,"approve_cooldown_seconds":5,"deny_cooldown_seconds":2}"#;
+        let parsed_legacy = UserPreferences::parse_json(legacy_v1).unwrap();
+        assert_eq!(parsed_legacy.approval_cooldowns.approve_seconds(), 5);
+        assert_eq!(parsed_legacy.approval_cooldowns.deny_seconds(), 2);
+        assert_eq!(
+            parsed_legacy.max_grant_duration,
+            MaxGrantDurationSeconds::default()
+        );
 
         for invalid in [
             "{}",
@@ -198,6 +217,10 @@ mod tests {
             r#"{"schema_version":1,"approve_cooldown_seconds":-1,"deny_cooldown_seconds":1}"#,
             r#"{"schema_version":1,"approve_cooldown_seconds":60,"deny_cooldown_seconds":1}"#,
             r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":60}"#,
+            r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"max_grant_duration_seconds":null}"#,
+            r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"max_grant_duration_seconds":"3600"}"#,
+            r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"max_grant_duration_seconds":-1}"#,
+            r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"max_grant_duration_seconds":604801}"#,
             r#"{"schema_version":1,"approve_cooldown_seconds":3}"#,
             r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"approve_cooldown_secs":0}"#,
             "not-json",
@@ -218,6 +241,7 @@ mod tests {
                 approve: ApprovalCooldownSeconds::try_from(5).unwrap(),
                 deny: ApprovalCooldownSeconds::try_from(2).unwrap(),
             },
+            max_grant_duration: MaxGrantDurationSeconds::try_from(3_600).unwrap(),
         };
         assert!(custom.save(&home).unwrap());
         assert_eq!(UserPreferences::load_for_dialog_in(&home), custom);

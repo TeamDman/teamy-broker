@@ -1,3 +1,4 @@
+use super::grants::ApprovalDuration;
 use crate::protocol::ApprovalPreviewDisposition;
 use crate::protocol::FailureKind;
 use crate::protocol::MAX_SECRET;
@@ -27,6 +28,8 @@ pub struct SharedPreview {
     cancel: Arc<AtomicBool>,
     outcome: Mutex<Option<ApprovalPreviewDisposition>>,
     supplied: Mutex<Option<zeroize::Zeroizing<Vec<u8>>>>,
+    selected_duration: Mutex<ApprovalDuration>,
+    supplied_manually: AtomicBool,
     pub provider_requested: AtomicBool,
     pub provider_failed: AtomicBool,
 }
@@ -93,6 +96,8 @@ impl SharedPreviewHub {
             cancel,
             outcome: Mutex::new(None),
             supplied: Mutex::new(None),
+            selected_duration: Mutex::new(ApprovalDuration::Once15m),
+            supplied_manually: AtomicBool::new(false),
             provider_requested: AtomicBool::new(false),
             provider_failed: AtomicBool::new(false),
         });
@@ -216,6 +221,40 @@ impl SharedPreview {
     pub fn allows_supply(&self) -> bool {
         self.snapshot.credential.as_ref().is_some_and(|c| c.supply)
     }
+    /// Record the desktop user's chosen approval duration before starting provider read.
+    ///
+    /// Synthetic fixtures always stay at `Once15m`.
+    ///
+    /// # Panics
+    /// Panics if internal approval state mutexes are poisoned.
+    pub fn set_selected_duration(&self, duration: ApprovalDuration) {
+        if self.synthetic_fixture() {
+            return;
+        }
+        let outcome = self.outcome.lock().expect("approval outcome lock");
+        if outcome.is_none() {
+            *self.selected_duration.lock().expect("duration lock") = duration;
+        }
+    }
+
+    /// Return the effective approval duration (`Once15m` for fixtures and manual supply).
+    ///
+    /// # Panics
+    /// Panics if internal approval state mutexes are poisoned.
+    #[must_use]
+    pub fn selected_duration(&self) -> ApprovalDuration {
+        if self.synthetic_fixture() || self.supplied_manually.load(Ordering::Acquire) {
+            return ApprovalDuration::Once15m;
+        }
+        *self.selected_duration.lock().expect("duration lock")
+    }
+
+    /// Whether the credential came from manual entry instead of upstream 1Password read.
+    #[must_use]
+    pub fn was_manually_supplied(&self) -> bool {
+        self.supplied_manually.load(Ordering::Acquire)
+    }
+
     /// # Panics
     /// Panics if approval state mutexes are poisoned.
     pub fn request_provider(&self) -> bool {
@@ -262,6 +301,8 @@ impl SharedPreview {
         let Ok(now) = wire::unix_ms() else {
             return false;
         };
+        self.supplied_manually
+            .store(require_supply, Ordering::Release);
         *self.resolved_at.lock().expect("resolution lock") = Some((now, Instant::now()));
         *self.supplied.lock().expect("approval secret lock") = Some(bytes);
         *outcome = Some(ApprovalPreviewDisposition::ApprovedTest);
@@ -444,6 +485,8 @@ mod tests {
             cancel: Arc::new(AtomicBool::new(false)),
             outcome: Mutex::new(None),
             supplied: Mutex::new(None),
+            selected_duration: Mutex::new(ApprovalDuration::Once15m),
+            supplied_manually: AtomicBool::new(false),
             provider_requested: AtomicBool::new(false),
             provider_failed: AtomicBool::new(false),
         };

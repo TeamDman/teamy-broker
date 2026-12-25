@@ -1,4 +1,5 @@
 use super::Command;
+use super::grants::GrantsCommand;
 use super::output::OutputFormat;
 
 pub(crate) const UNSUPPORTED_CSV: &str =
@@ -22,6 +23,7 @@ pub(crate) fn validate(command: &Command, format: Option<OutputFormat>) -> eyre:
         | Command::PhonePairConfirm(_)
         | Command::PhonePairInspect(_) => true,
         Command::Preview(args) => !args.show_test_dialog,
+        Command::Grants(args) => matches!(args.command, GrantsCommand::Revoke(_)),
         Command::Status(_)
         | Command::PhonePair(_)
         | Command::PhoneRevoke(_)
@@ -71,6 +73,7 @@ mod tests {
             ["config", "set", "--approve-cooldown-seconds", "3"].as_slice(),
             ["config", "reset", "--all"].as_slice(),
             ["config", "validate"].as_slice(),
+            ["grants", "revoke", "--all"].as_slice(),
             ["stop"].as_slice(),
             ["purge", "--all"].as_slice(),
             ["cleanup", "--lease-id", "fixture-id"].as_slice(),
@@ -119,13 +122,14 @@ mod tests {
         )
         .emit_to(&mut bytes, Some(OutputFormat::Csv), false)
         .unwrap();
-        assert_eq!(bytes, b"1,default,false,3,1,3,1,true\n");
+        assert_eq!(bytes, b"1,default,false,3,1,604800,3,1,604800,true\n");
     }
 
     #[test]
     fn nested_results_require_text_or_json() {
         for args in [
             ["status"].as_slice(),
+            ["grants", "list"].as_slice(),
             ["phone-pair"].as_slice(),
             ["phone-revoke"].as_slice(),
             ["phone-list"].as_slice(),

@@ -50,10 +50,22 @@ impl Approval for NativeApproval {
             if let Some(grant) = super::phone::Controller::resident()?.claim_permission(request)? {
                 super::credential_approvals::approve(request.clone(), pid, cancel, work, &grant)
             } else {
-                Ok(if self.approve(request, pid, cancel, work).await? {
-                    super::approval_decision::ApprovalDecision::DesktopRead
-                } else {
-                    super::approval_decision::ApprovalDecision::Denied
+                let request = request.clone();
+                let approved = task::spawn_blocking(move || {
+                    native_approval::approve_tracked_with_duration(
+                        &request,
+                        pid,
+                        &cancel,
+                        Some(work),
+                    )
+                })
+                .await
+                .map_err(|_redacted_error| eyre::Report::new(FailureKind::ApprovalUnavailable))??;
+                Ok(match approved {
+                    Some(duration) => {
+                        super::approval_decision::ApprovalDecision::DesktopRead(duration)
+                    }
+                    None => super::approval_decision::ApprovalDecision::Denied,
                 })
             }
         })

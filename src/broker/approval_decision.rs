@@ -1,3 +1,4 @@
+use super::grants::ApprovalDuration;
 use std::fmt::Debug;
 use std::fmt::Formatter;
 use std::fmt::Result as FmtResult;
@@ -5,8 +6,11 @@ use std::sync::Arc;
 use zeroize::Zeroizing;
 pub enum ApprovalDecision {
     Denied,
-    DesktopRead,
-    Supplied(Zeroizing<Vec<u8>>),
+    DesktopRead(ApprovalDuration),
+    Supplied {
+        bytes: Zeroizing<Vec<u8>>,
+        duration: ApprovalDuration,
+    },
     Shared(Arc<super::shared_preview::SharedPreview>),
 }
 impl Debug for ApprovalDecision {

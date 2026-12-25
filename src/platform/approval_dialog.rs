@@ -10,6 +10,7 @@ use super::approval_dialog_model::DENY;
 use super::approval_dialog_model::DialogUiState;
 use super::approval_dialog_model::FocusTarget;
 use super::approval_dialog_model::TOTAL_TIMEOUT_US;
+use super::approval_dialog_outcome::ApprovalDialogOutcome;
 use super::approval_secret_input;
 use super::approval_window_layout::WindowLayout;
 use super::approval_window_paint;
@@ -20,6 +21,7 @@ use super::approval_window_theme::OwnedBrush;
 use super::approval_window_theme::WindowFonts;
 use super::approval_window_theme::mode_palette;
 use super::identity;
+use crate::broker::grants::ApprovalDuration;
 use crate::broker::preferences::APPROVAL_DIALOG_TIMEOUT_SECONDS;
 use crate::broker::shared_preview::SharedPreview;
 use crate::broker::work_guard::WorkGuard;
@@ -72,7 +74,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::TME_LEAVE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::TRACKMOUSEEVENT;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::TrackMouseEvent;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_END;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_HOME;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_LEFT;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_RETURN;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_RIGHT;
@@ -337,6 +341,8 @@ fn activate_button(hwnd: HWND, runtime: &WindowRuntime<'_>, kind: ApprovalButton
     if let Some(shared) = &runtime.context.shared {
         match kind {
             ApprovalButtonKind::Approve if shared.is_credential() => {
+                let selected_duration = runtime.inner.borrow().ui.selected_duration;
+                shared.set_selected_duration(selected_duration);
                 shared.request_provider();
                 update_after_provider_request(runtime, shared);
                 invalidate(hwnd);
@@ -514,8 +520,14 @@ fn sync_hover_from_cursor(hwnd: HWND, runtime: &WindowRuntime<'_>) -> bool {
         .layout
         .hit_test_button(cursor.x, cursor.y)
         .filter(|kind| state.ui.is_button_enabled(*kind));
+    let hovered_duration = state
+        .ui
+        .is_duration_selector_enabled()
+        .then(|| state.layout.hit_test_duration_pill(cursor.x, cursor.y))
+        .flatten();
     state.ui.hovered = hovered;
-    hovered.is_some()
+    state.ui.hovered_duration = hovered_duration;
+    hovered.is_some() || hovered_duration.is_some()
 }
 
 fn handle_dpi_changed(hwnd: HWND, runtime: &WindowRuntime<'_>, wparam: WPARAM, lparam: LPARAM) {
@@ -599,8 +611,15 @@ fn handle_mouse_move(hwnd: HWND, runtime: &WindowRuntime<'_>, lparam: LPARAM) {
             .layout
             .hit_test_button(x, y)
             .filter(|kind| state.ui.is_button_enabled(*kind));
-        let changed = state.ui.hovered != next_hover;
+        let next_duration_hover = state
+            .ui
+            .is_duration_selector_enabled()
+            .then(|| state.layout.hit_test_duration_pill(x, y))
+            .flatten();
+        let changed =
+            state.ui.hovered != next_hover || state.ui.hovered_duration != next_duration_hover;
         state.ui.hovered = next_hover;
+        state.ui.hovered_duration = next_duration_hover;
         let start = !state.tracking_mouse;
         state.tracking_mouse = true;
         (changed, start)
@@ -622,19 +641,34 @@ fn handle_mouse_move(hwnd: HWND, runtime: &WindowRuntime<'_>, lparam: LPARAM) {
 
 fn handle_mouse_down(hwnd: HWND, runtime: &WindowRuntime<'_>, lparam: LPARAM) {
     let (x, y) = point_from_lparam(lparam);
-    let hit = {
+    let (hit_button, hit_duration) = {
         let mut state = runtime.inner.borrow_mut();
-        let hit = state
-            .layout
-            .hit_test_button(x, y)
-            .filter(|kind| state.ui.is_button_enabled(*kind));
-        if let Some(kind) = hit {
-            state.ui.pressed = Some(kind);
-            state.ui.focused = FocusTarget::Button(kind);
+        let pill = state
+            .ui
+            .is_duration_selector_enabled()
+            .then(|| state.layout.hit_test_duration_pill(x, y))
+            .flatten();
+        if let Some(duration) = pill {
+            let _ = state.ui.select_duration(duration);
+            state.ui.focused = FocusTarget::DurationSelector;
+            (None, true)
+        } else {
+            let hit = state
+                .layout
+                .hit_test_button(x, y)
+                .filter(|kind| state.ui.is_button_enabled(*kind));
+            if let Some(kind) = hit {
+                state.ui.pressed = Some(kind);
+                state.ui.focused = FocusTarget::Button(kind);
+            }
+            (hit, false)
         }
-        hit
     };
-    if hit.is_some() {
+    if hit_duration {
+        // SAFETY: keeps keyboard focus on our owned window when selecting a consent duration pill.
+        unsafe { SetFocus(hwnd) };
+        invalidate(hwnd);
+    } else if hit_button.is_some() {
         // SAFETY: returns keyboard focus to our owned window when clicking a custom button.
         unsafe { SetFocus(hwnd) };
         // SAFETY: captures mouse until release on our owned window.
@@ -674,6 +708,7 @@ fn handle_set_cursor(runtime: &WindowRuntime<'_>, lparam: LPARAM) -> bool {
             .ui
             .hovered
             .is_some_and(|kind| state.ui.is_button_enabled(kind))
+            || (state.ui.is_duration_selector_enabled() && state.ui.hovered_duration.is_some())
     };
     let cursor_id = if over_enabled { IDC_HAND } else { IDC_ARROW };
     // SAFETY: loads standard system arrow/hand cursor.
@@ -780,7 +815,9 @@ unsafe extern "system" fn wnd_proc(
             let changed = {
                 let mut state = runtime.inner.borrow_mut();
                 state.tracking_mouse = false;
-                state.ui.hovered.take().is_some() || state.ui.pressed.take().is_some()
+                state.ui.hovered.take().is_some()
+                    || state.ui.hovered_duration.take().is_some()
+                    || state.ui.pressed.take().is_some()
             };
             if changed {
                 invalidate(hwnd);
@@ -840,24 +877,51 @@ fn handle_modal_keydown(hwnd: HWND, runtime: &WindowRuntime<'_>, msg: &MSG) -> b
         }
         let target = runtime.inner.borrow().ui.focused;
         match target {
+            FocusTarget::DurationSelector => {
+                // Deliberately ignore Enter while choosing a duration so selection never triggers consent.
+            }
             FocusTarget::SecretInput => activate_button(hwnd, runtime, ApprovalButtonKind::Supply),
             FocusTarget::Button(kind) => activate_button(hwnd, runtime, kind),
         }
         return true;
     }
-    if msg.hwnd == hwnd
-        && vk == VK_SPACE
-        && let FocusTarget::Button(kind) = runtime.inner.borrow().ui.focused
-    {
-        if !is_repeat {
-            activate_button(hwnd, runtime, kind);
+    if msg.hwnd == hwnd && vk == VK_SPACE {
+        let target = runtime.inner.borrow().ui.focused;
+        if let FocusTarget::Button(kind) = target {
+            if !is_repeat {
+                activate_button(hwnd, runtime, kind);
+            }
+            return true;
         }
-        return true;
+        if target == FocusTarget::DurationSelector {
+            return true;
+        }
     }
     if msg.hwnd == hwnd && (vk == VK_LEFT || vk == VK_RIGHT) {
+        let focused = runtime.inner.borrow().ui.focused;
+        if focused == FocusTarget::DurationSelector {
+            if runtime.inner.borrow_mut().ui.step_duration(vk == VK_LEFT) {
+                invalidate(hwnd);
+            }
+            return true;
+        }
         let next = runtime.inner.borrow_mut().ui.advance_focus(vk == VK_LEFT);
         focus_target(hwnd, runtime, next);
         return true;
+    }
+    if msg.hwnd == hwnd && (vk == VK_HOME || vk == VK_END) {
+        let focused = runtime.inner.borrow().ui.focused;
+        if focused == FocusTarget::DurationSelector {
+            let changed = if vk == VK_HOME {
+                runtime.inner.borrow_mut().ui.select_first_duration()
+            } else {
+                runtime.inner.borrow_mut().ui.select_last_duration()
+            };
+            if changed {
+                invalidate(hwnd);
+            }
+            return true;
+        }
     }
     false
 }
@@ -870,7 +934,7 @@ fn focus_target(hwnd: HWND, runtime: &WindowRuntime<'_>, target: FocusTarget) {
                 unsafe { SetFocus(edit as HWND) };
             }
         }
-        FocusTarget::Button(_) => {
+        FocusTarget::DurationSelector | FocusTarget::Button(_) => {
             // SAFETY: returns focus to our owned top-level approval window.
             unsafe { SetFocus(hwnd) };
         }
@@ -932,6 +996,29 @@ fn prepare_and_run_modal(hwnd: HWND, runtime: &WindowRuntime<'_>) {
     }
 }
 
+fn initial_window_state(spec: &ApprovalDialogSpec) -> WindowMutState {
+    let fonts = WindowFonts::for_dpi(96);
+    let ui = DialogUiState::new(spec, spec.show_supply_section);
+    let layout = WindowLayout::compute(spec, &ui, 96, &fonts);
+    let track_w = layout.progress_track_rect.right - layout.progress_track_rect.left;
+    let subpixel = ui.progress_subpixel(track_w);
+    let approve_arming_secs = ui.approve_arming_seconds();
+    let deny_arming_secs = ui.deny_arming_seconds();
+    WindowMutState {
+        ui,
+        fonts,
+        layout,
+        shown_at: None,
+        selected: DENY,
+        closing: false,
+        tracking_mouse: false,
+        last_countdown_secs: APPROVAL_DIALOG_TIMEOUT_SECONDS,
+        last_approve_arming_secs: approve_arming_secs,
+        last_deny_arming_secs: deny_arming_secs,
+        last_progress_subpixel: subpixel,
+    }
+}
+
 pub(crate) fn show_shared(
     spec: &ApprovalDialogSpec,
     pid: u32,
@@ -939,7 +1026,7 @@ pub(crate) fn show_shared(
     work: Option<WorkGuard>,
     preview: bool,
     shared: Option<Arc<SharedPreview>>,
-) -> eyre::Result<ApprovalPreviewResult> {
+) -> eyre::Result<ApprovalDialogOutcome> {
     let started_unix_ms = wire::unix_ms()?;
     let started = Instant::now();
     let state = super::approval_dialog_state::ApprovalDialogState {
@@ -961,35 +1048,23 @@ pub(crate) fn show_shared(
     };
 
     if !ensure_window_class() {
-        return finish(context, DENY, -1, started_unix_ms, pid, preview);
+        return finish(
+            context,
+            DENY,
+            ApprovalDuration::Once15m,
+            -1,
+            started_unix_ms,
+            pid,
+            preview,
+        );
     }
 
-    let initial_fonts = WindowFonts::for_dpi(96);
-    let initial_ui = DialogUiState::new(spec, spec.show_supply_section);
-    let initial_layout = WindowLayout::compute(spec, &initial_ui, 96, &initial_fonts);
-    let initial_track_w =
-        initial_layout.progress_track_rect.right - initial_layout.progress_track_rect.left;
-    let initial_subpixel = initial_ui.progress_subpixel(initial_track_w);
-    let initial_approve_arming_secs = initial_ui.approve_arming_seconds();
-    let initial_deny_arming_secs = initial_ui.deny_arming_seconds();
     let runtime = WindowRuntime {
         spec,
         context: &context,
         started,
         edit_bg_brush: OwnedBrush::solid(COLOR_INPUT_BG),
-        inner: RefCell::new(WindowMutState {
-            ui: initial_ui,
-            fonts: initial_fonts,
-            layout: initial_layout,
-            shown_at: None,
-            selected: DENY,
-            closing: false,
-            tracking_mouse: false,
-            last_countdown_secs: APPROVAL_DIALOG_TIMEOUT_SECONDS,
-            last_approve_arming_secs: initial_approve_arming_secs,
-            last_deny_arming_secs: initial_deny_arming_secs,
-            last_progress_subpixel: initial_subpixel,
-        }),
+        inner: RefCell::new(initial_window_state(spec)),
     };
 
     let class_name = identity::wide(WINDOW_CLASS_NAME);
@@ -1015,22 +1090,47 @@ pub(crate) fn show_shared(
         )
     };
     if hwnd.is_null() {
-        return finish(context, DENY, -1, started_unix_ms, pid, preview);
+        return finish(
+            context,
+            DENY,
+            ApprovalDuration::Once15m,
+            -1,
+            started_unix_ms,
+            pid,
+            preview,
+        );
     }
 
     prepare_and_run_modal(hwnd, &runtime);
-    let selected = runtime.inner.borrow().selected;
-    finish(context, selected, 0, started_unix_ms, pid, preview)
+    let (selected, selected_duration) = {
+        let inner = runtime.inner.borrow();
+        let duration = if inner.selected == APPROVE {
+            inner.ui.selected_duration
+        } else {
+            ApprovalDuration::Once15m
+        };
+        (inner.selected, duration)
+    };
+    finish(
+        context,
+        selected,
+        selected_duration,
+        0,
+        started_unix_ms,
+        pid,
+        preview,
+    )
 }
 
 fn finish(
     context: ApprovalDialogContext<'_>,
     selected: i32,
+    selected_duration: ApprovalDuration,
     hresult: i32,
     started_unix_ms: u64,
     pid: u32,
     preview: bool,
-) -> eyre::Result<ApprovalPreviewResult> {
+) -> eyre::Result<ApprovalDialogOutcome> {
     let validation = context.state.result(selected == APPROVE);
     let cancelled = validation.as_ref().is_err_and(|error| {
         error.downcast_ref::<FailureKind>() == Some(&FailureKind::RequestCancelled)
@@ -1041,6 +1141,11 @@ fn finish(
         hresult,
         selected,
     );
+    let duration = if disposition == ApprovalPreviewDisposition::ApprovedTest {
+        selected_duration
+    } else {
+        ApprovalDuration::Once15m
+    };
     let (broker_executable, broker_sha256) = if preview {
         super::approval_preview_identity::executable()
     } else {
@@ -1054,27 +1159,30 @@ fn finish(
     let mut startup = STARTUPINFOW::default();
     // SAFETY: initialized writable structure receives only this process's startup metadata.
     unsafe { GetStartupInfoW(&raw mut startup) };
-    Ok(ApprovalPreviewResult {
-        disposition,
-        started_unix_ms,
-        finished_unix_ms: wire::unix_ms()?,
-        broker_pid,
-        connected_client_pid: pid,
-        broker_executable,
-        broker_sha256,
-        task_dialog_hresult: hresult,
-        selected_button: selected,
-        startup_flags: startup.dwFlags,
-        startup_show_window: startup.wShowWindow,
-        presentation: context
-            .presentation_outcome
-            .into_inner()
-            .expect("preview presentation lock"),
-        attention: context
-            .outcome
-            .into_inner()
-            .expect("preview attention lock"),
-        events,
+    Ok(ApprovalDialogOutcome {
+        preview: ApprovalPreviewResult {
+            disposition,
+            started_unix_ms,
+            finished_unix_ms: wire::unix_ms()?,
+            broker_pid,
+            connected_client_pid: pid,
+            broker_executable,
+            broker_sha256,
+            task_dialog_hresult: hresult,
+            selected_button: selected,
+            startup_flags: startup.dwFlags,
+            startup_show_window: startup.wShowWindow,
+            presentation: context
+                .presentation_outcome
+                .into_inner()
+                .expect("preview presentation lock"),
+            attention: context
+                .outcome
+                .into_inner()
+                .expect("preview attention lock"),
+            events,
+        },
+        duration,
     })
 }
 

@@ -1,3 +1,4 @@
+use super::grants::GrantRevokeScope;
 use super::lease_id::LeaseId;
 use super::pairing_attempt_id::PairingAttemptId;
 use super::phone_authorization_request::PhoneAuthorizationRequest;
@@ -34,6 +35,8 @@ pub enum AppRequest {
     StopWhenIdle,
     StopForce,
     Purge(PurgeScope),
+    GrantsList,
+    GrantsRevoke(GrantRevokeScope),
     Cleanup(LeaseId),
     PreviewProposal,
     ApprovalPreview,

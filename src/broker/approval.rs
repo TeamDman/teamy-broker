@@ -28,7 +28,9 @@ pub trait Approval: Send + Sync {
     > {
         Box::pin(async move {
             Ok(if self.approve(request, pid, cancel, work).await? {
-                super::approval_decision::ApprovalDecision::DesktopRead
+                super::approval_decision::ApprovalDecision::DesktopRead(
+                    super::grants::ApprovalDuration::Once15m,
+                )
             } else {
                 super::approval_decision::ApprovalDecision::Denied
             })

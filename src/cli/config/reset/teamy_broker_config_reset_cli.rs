@@ -8,6 +8,10 @@ use std::path::PathBuf;
 
 #[derive(Facet, Arbitrary, Debug, PartialEq)]
 #[facet(rename_all = "kebab-case")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Independent CLI reset selector flags parsed by Figue"
+)]
 pub struct ConfigResetArgs {
     /// Remove all saved preferences. Use alone.
     #[facet(args::named, default)]
@@ -18,6 +22,9 @@ pub struct ConfigResetArgs {
     /// Reset the deny button cooldown back to its built-in default (1 second).
     #[facet(args::named, default)]
     pub deny_cooldown: bool,
+    /// Reset the maximum remembered grant duration back to its built-in default (7 days).
+    #[facet(args::named, default)]
+    pub max_grant_duration: bool,
     /// Explicit absolute configuration directory; defaults to the application home.
     #[facet(args::named)]
     pub app_home: Option<String>,
@@ -33,6 +40,7 @@ impl ConfigResetArgs {
                 self.all,
                 self.approve_cooldown,
                 self.deny_cooldown,
+                self.max_grant_duration,
             )?),
         )
     }

@@ -2,6 +2,8 @@ use super::app_request::AppRequest;
 use super::app_request::AutostartAction;
 use super::app_result::AppResult;
 use super::app_result::StartReport;
+use super::grants::GrantRevokeScope;
+use super::grants::GrantStore;
 use super::phone_authorization_mode::PhoneAuthorizationMode;
 use super::phone_authorization_request::PhoneAuthorizationRequest;
 use super::purge_scope::PurgeScope;
@@ -119,6 +121,13 @@ pub(crate) async fn invoke_with_client(
             control_client(supplied_client)?.purge(wire_id).await?;
             Ok(AppResult::Completed)
         }
+        AppRequest::GrantsList => {
+            let client = control_client(supplied_client)?;
+            await_cancellable(client.list_remembered_grants(), &cancellation)
+                .await
+                .map(AppResult::RememberedGrants)
+        }
+        AppRequest::GrantsRevoke(scope) => grants_revoke(scope, supplied_client).await,
         AppRequest::StopWhenIdle | AppRequest::StopForce => {
             let client = control_client(supplied_client)?;
             if matches!(request, AppRequest::StopForce) {
@@ -129,6 +138,20 @@ pub(crate) async fn invoke_with_client(
             Ok(AppResult::Completed)
         }
     }
+}
+
+async fn grants_revoke(
+    scope: GrantRevokeScope,
+    supplied_client: Option<Client>,
+) -> eyre::Result<AppResult> {
+    let wire_id = match scope {
+        GrantRevokeScope::All => None,
+        GrantRevokeScope::Grant(id) => Some(id.into_string()),
+    };
+    control_client(supplied_client)?
+        .revoke_remembered_grants(wire_id)
+        .await
+        .map(AppResult::RememberedGrantsRevoked)
 }
 
 async fn phone_authorize(
@@ -224,13 +247,17 @@ async fn serve(
         "provider executable required"
     );
     tracing::info!(phase = "engine-create", "Broker startup");
-    let engine = Arc::new(super::engine::Engine::new(
-        Arc::new(super::one_password::OnePassword {
-            executable: op_executable,
-        }),
-        Arc::new(super::native_approval::NativeApproval),
-        Arc::new(super::native_storage::NativeStorage),
-    ));
+    let grants = Arc::new(GrantStore::current_user()?);
+    let engine = Arc::new(
+        super::engine::Engine::new(
+            Arc::new(super::one_password::OnePassword {
+                executable: op_executable,
+            }),
+            Arc::new(super::native_approval::NativeApproval),
+            Arc::new(super::native_storage::NativeStorage),
+        )
+        .with_grant_store(grants),
+    );
     tracing::info!(phase = "engine-ready", "Broker startup");
     super::server::serve_with_tray(engine, cancellation, !no_tray).await?;
     Ok(AppResult::Completed)

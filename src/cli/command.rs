@@ -16,8 +16,10 @@ pub enum Command {
     Serve(super::serve::ServeArgs),
     /// Enable, disable, or inspect automatic startup at Windows sign-in for the current user.
     Autostart(super::autostart::AutostartArgs),
-    /// Show, update, validate, or reset per-user broker preferences (such as approval button cooldowns).
+    /// Show, update, validate, or reset per-user broker preferences (such as approval button cooldowns and max remembered grant duration).
     Config(super::config::ConfigArgs),
+    /// List or revoke remembered consent grants.
+    Grants(super::grants::GrantsArgs),
     /// Save runtime phone settings while the broker is stopped; revoke before changing an enrolled profile.
     PhoneConfigure(super::phone_configure::PhoneConfigureArgs),
     /// Show local profile readiness; private values require --show-values.
@@ -76,6 +78,7 @@ impl Command {
             | Self::Status(_)
             | Self::Preview(_) => CompletionPolicy::CancellationWins,
             Self::Config(args) => args.completion_policy(),
+            Self::Grants(args) => args.completion_policy(),
         }
     }
 
@@ -86,6 +89,7 @@ impl Command {
             Self::Start(_)
             | Self::Autostart(_)
             | Self::Config(_)
+            | Self::Grants(_)
             | Self::PhoneConfigure(_)
             | Self::PhoneConfigShow(_)
             | Self::PhoneConfigValidate(_)
@@ -121,6 +125,7 @@ impl Command {
             Self::Serve(_) => "serve",
             Self::Autostart(_) => "autostart",
             Self::Config(args) => args.name(),
+            Self::Grants(args) => args.name(),
             Self::PhoneConfigure(_) => "phone-configure",
             Self::PhoneConfigShow(_) => "phone-config-show",
             Self::PhoneConfigValidate(_) => "phone-config-validate",
@@ -160,6 +165,7 @@ impl Command {
             Self::Serve(args) => args.into_request()?,
             Self::Autostart(args) => args.into_request()?,
             Self::Config(args) => AppRequest::Preferences(args.into_request()?),
+            Self::Grants(args) => args.into_request()?,
             Self::Status(_) => AppRequest::Status,
             Self::PhonePair(_) => AppRequest::PhonePair,
             Self::PhonePairCancel(args) => args.into_request()?,

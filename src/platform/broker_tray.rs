@@ -85,7 +85,8 @@ const CMD_HIDE_LOGS: usize = 0x4002;
 const CMD_TOGGLE_AUTOSTART: usize = 0x4003;
 const CMD_OPEN_CONFIG: usize = 0x4004;
 const CMD_PURGE_ALL: usize = 0x4005;
-const CMD_STOP_BROKER: usize = 0x4006;
+const CMD_REVOKE_GRANTS: usize = 0x4006;
+const CMD_STOP_BROKER: usize = 0x4007;
 
 /// Running Windows system tray controller for the resident broker daemon.
 ///
@@ -238,6 +239,21 @@ impl TrayState {
             match engine.purge(None).await {
                 Ok(()) => tracing::info!("Purged all broker leases from system tray"),
                 Err(_redacted) => tracing::warn!("Tray lease purge reported incomplete cleanup"),
+            }
+        });
+    }
+
+    fn revoke_all_grants(&self) {
+        let engine = Arc::clone(&self.engine);
+        self.runtime.spawn(async move {
+            match engine.revoke_remembered_grants(None).await {
+                Ok(result) => tracing::info!(
+                    revoked_count = result.revoked_count,
+                    "Revoked all remembered broker grants from system tray"
+                ),
+                Err(_redacted) => {
+                    tracing::warn!("Tray remembered-grant revocation failed");
+                }
             }
         });
     }
@@ -417,6 +433,12 @@ fn show_context_menu(hwnd: HWND, state: &mut TrayState) {
     // SAFETY: appends separator to our owned popup menu.
     let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null()) };
     append_menu_item(menu, MF_STRING, CMD_PURGE_ALL, "Purge all leases");
+    append_menu_item(
+        menu,
+        MF_STRING,
+        CMD_REVOKE_GRANTS,
+        "Revoke all remembered grants",
+    );
     append_menu_item(menu, MF_STRING, CMD_STOP_BROKER, "Stop broker");
 
     if state.console_mode == ConsoleMode::Owned {
@@ -453,6 +475,7 @@ fn show_context_menu(hwnd: HWND, state: &mut TrayState) {
         CMD_TOGGLE_AUTOSTART => TrayState::toggle_autostart(),
         CMD_OPEN_CONFIG => TrayState::open_config_folder(),
         CMD_PURGE_ALL => state.purge_all_leases(),
+        CMD_REVOKE_GRANTS => state.revoke_all_grants(),
         CMD_STOP_BROKER => state.request_stop(hwnd),
         _ => {}
     }

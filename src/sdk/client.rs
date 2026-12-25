@@ -142,10 +142,16 @@ impl Client {
                                     .capabilities
                                     .iter()
                                     .any(|cap| Some(cap.as_str()) == require_capability),
-                            if require_capability == Some("shutdown-state-v1") {
-                                "broker shutdown status unsupported; update broker explicitly"
-                            } else {
-                                "broker approval preview unsupported; update broker explicitly"
+                            match require_capability {
+                                Some("shutdown-state-v1") => {
+                                    "broker shutdown status unsupported; update broker explicitly"
+                                }
+                                Some(protocol::REMEMBERED_GRANTS_CAPABILITY) => {
+                                    "broker remembered grants unsupported; update broker explicitly"
+                                }
+                                _ => {
+                                    "broker approval preview unsupported; update broker explicitly"
+                                }
                             }
                         );
                         let peer = Hello {
@@ -153,6 +159,7 @@ impl Client {
                             capabilities: protocol::CAPABILITIES
                                 .iter()
                                 .copied()
+                                .chain([protocol::VARIABLE_LEASE_CAPABILITY])
                                 .chain(require_capability)
                                 .map(str::to_string)
                                 .collect(),

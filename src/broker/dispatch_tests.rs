@@ -1,6 +1,7 @@
 use super::app_request::AppRequest;
 use super::app_result::AppResult;
 use super::dispatch::invoke_with_client;
+use super::grants::GrantRevokeScope;
 use super::phone_authorization_mode::PhoneAuthorizationMode;
 use super::phone_authorization_request::PhoneAuthorizationRequest;
 use super::purge_scope::PurgeScope;
@@ -14,6 +15,8 @@ use crate::protocol::CAPABILITIES;
 use crate::protocol::FailureKind;
 use crate::protocol::Hello;
 use crate::protocol::PhoneStatus;
+use crate::protocol::REMEMBERED_GRANTS_CAPABILITY;
+use crate::protocol::RememberedGrantRevokeResult;
 use crate::protocol::Request;
 use crate::protocol::Response;
 use crate::protocol::VERSION;
@@ -49,7 +52,11 @@ async fn receive(pipe: &mut NamedPipeServer) -> Request {
             capabilities: CAPABILITIES
                 .iter()
                 .copied()
-                .chain(["shutdown-state-v1", "persistent-no-vault-phone-v1"])
+                .chain([
+                    "shutdown-state-v1",
+                    "persistent-no-vault-phone-v1",
+                    REMEMBERED_GRANTS_CAPABILITY,
+                ])
                 .map(Into::into)
                 .collect(),
         },
@@ -81,6 +88,7 @@ async fn read_only_control_cancellation_closes_the_owned_exchange_promptly() {
     let id = Uuid::new_v4().to_string();
     for (request, operation) in [
         (AppRequest::Status, "status"),
+        (AppRequest::GrantsList, "grants-list"),
         (AppRequest::PhoneStatus, "phone-status"),
         (AppRequest::PhoneList, "phone-list"),
         (
@@ -323,6 +331,45 @@ async fn typed_control_requests_preserve_existing_wire_operations_and_scopes() {
             result,
             AppResult::Completed | AppResult::PhoneStatus(_) | AppResult::PairingConfirmation(_)
         ));
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn grants_revoke_dispatch_preserves_wire_operation_and_scope() {
+    let id = Uuid::new_v4().to_string().to_uppercase();
+    for (scope, expected_id) in [
+        (GrantRevokeScope::All, None),
+        (
+            GrantRevokeScope::Grant(id.clone().try_into().unwrap()),
+            Some(id),
+        ),
+    ] {
+        let (mut pipe, client) = endpoint();
+        let server = tokio::spawn(async move {
+            let request = receive(&mut pipe).await;
+            assert_eq!(request.operation, "grants-revoke");
+            assert_eq!(request.lease_id, expected_id);
+            assert!(request.acquire.is_none());
+            wire::write(&mut pipe, &Response::code("grants-revoke"))
+                .await
+                .unwrap();
+            wire::write(&mut pipe, &RememberedGrantRevokeResult { revoked_count: 1 })
+                .await
+                .unwrap();
+        });
+        let result = time::timeout(
+            Duration::from_secs(2),
+            invoke_with_client(
+                AppRequest::GrantsRevoke(scope),
+                CancellationToken::new(),
+                Some(client),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(matches!(result, AppResult::RememberedGrantsRevoked(_)));
         server.await.unwrap();
     }
 }

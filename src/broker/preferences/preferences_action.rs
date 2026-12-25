@@ -1,3 +1,4 @@
+use super::MaxGrantDurationSeconds;
 use super::PreferencesResetScope;
 use super::approval_cooldown_seconds::ApprovalCooldownSeconds;
 
@@ -8,6 +9,7 @@ pub enum PreferencesAction {
     Set {
         approve_cooldown_seconds: Option<ApprovalCooldownSeconds>,
         deny_cooldown_seconds: Option<ApprovalCooldownSeconds>,
+        max_grant_duration_seconds: Option<MaxGrantDurationSeconds>,
     },
     Reset(PreferencesResetScope),
     Validate,

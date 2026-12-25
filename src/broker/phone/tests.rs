@@ -21,6 +21,7 @@ use crate::protocol::ApprovalPreviewDisposition;
 use crate::protocol::Backend;
 use crate::protocol::CAPABILITIES;
 use crate::protocol::Hello;
+use crate::protocol::LEASE_MILLIS;
 use crate::protocol::Request;
 use crate::protocol::VERSION;
 use crate::protocol::pairing_comparison::PairingCode;
@@ -779,6 +780,7 @@ async fn typed_fixture_ipc_rejects_missing_expired_consumed_grants_and_ignores_l
         zeroize::Zeroizing::new(b"ordinary-live-cache-match".to_vec()),
         wire::unix_ms()?,
         Instant::now(),
+        Duration::from_millis(LEASE_MILLIS),
     )?;
     let cache_id = cached.id.clone();
     engine.leases.lock().await.insert(cache_id.clone(), cached);

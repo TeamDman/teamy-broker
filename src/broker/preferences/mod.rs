@@ -1,5 +1,6 @@
 mod approval_cooldown_seconds;
 mod approval_cooldowns;
+mod max_grant_duration_seconds;
 mod preferences_action;
 mod preferences_error;
 mod preferences_report;
@@ -14,6 +15,7 @@ mod user_preferences_v1_read;
 pub use approval_cooldown_seconds::APPROVAL_DIALOG_TIMEOUT_SECONDS;
 pub use approval_cooldown_seconds::ApprovalCooldownSeconds;
 pub use approval_cooldowns::ApprovalCooldowns;
+pub use max_grant_duration_seconds::MaxGrantDurationSeconds;
 pub use preferences_action::PreferencesAction;
 pub use preferences_error::PreferencesError;
 pub use preferences_report::PreferencesReport;

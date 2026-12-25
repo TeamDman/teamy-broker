@@ -1,6 +1,8 @@
 use std::env;
+use std::fs;
 use tokio::task;
 use tokio::task::JoinSet;
+use tokio::time;
 mod support;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -12,9 +14,14 @@ use support::fake_approval::FakeApproval;
 use support::fake_storage::FakeStorage;
 use support::request;
 use teamy_broker::broker::engine::Engine;
+use teamy_broker::broker::grants::ApprovalDuration;
+use teamy_broker::broker::grants::GrantStore;
+use teamy_broker::broker::grants::RememberedGrant;
 use teamy_broker::broker::lease::Lease;
 use teamy_broker::protocol::Backend;
 use teamy_broker::protocol::Hello;
+use teamy_broker::protocol::LEASE_MILLIS;
+use teamy_broker::protocol::MAX_LEASE_MILLIS;
 use teamy_broker::protocol::Request;
 use teamy_broker::protocol::{self};
 use teamy_broker::sdk::resolve_provider;
@@ -196,20 +203,213 @@ async fn all_explicit_backends_obey_same_approval_and_purge_contract() {
     }
 }
 #[test]
-fn lease_is_exactly_fifteen_minutes_and_boundary_rejects_even_before_cleanup() {
+fn lease_duration_bounds_and_boundary_reject_even_before_cleanup() {
     let now = protocol::wire::unix_ms().unwrap();
     let mut lease = Lease::new(
         request(Backend::Memory),
         zeroize::Zeroizing::new(b"synthetic".to_vec()),
         now,
         Instant::now(),
+        Duration::from_millis(LEASE_MILLIS),
     )
     .unwrap();
-    assert_eq!(lease.expires - now, 900_000);
+    assert_eq!(lease.expires - now, LEASE_MILLIS);
     assert!(lease.valid(lease.expires - 1));
     assert!(!lease.valid(lease.expires));
     lease.deadline = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
     assert!(!lease.valid(now));
+
+    let four_hours = Duration::from_hours(4);
+    let extended = Lease::new(
+        request(Backend::Memory),
+        zeroize::Zeroizing::new(b"synthetic".to_vec()),
+        now,
+        Instant::now(),
+        four_hours,
+    )
+    .unwrap();
+    assert_eq!(extended.expires - now, 4 * 60 * 60 * 1_000);
+
+    let _ = Lease::new(
+        request(Backend::Memory),
+        zeroize::Zeroizing::new(b"synthetic".to_vec()),
+        now,
+        Instant::now(),
+        Duration::ZERO,
+    )
+    .unwrap_err();
+    let _ = Lease::new(
+        request(Backend::Memory),
+        zeroize::Zeroizing::new(b"synthetic".to_vec()),
+        now,
+        Instant::now(),
+        Duration::from_millis(MAX_LEASE_MILLIS + 1),
+    )
+    .unwrap_err();
+}
+
+#[tokio::test]
+async fn remembered_grant_skips_second_prompt_and_persists_across_restart() {
+    let temp_dir = env::temp_dir().join(format!(
+        "teamy-broker-restart-grants-{}",
+        uuid::Uuid::new_v4()
+    ));
+    fs::create_dir_all(&temp_dir).unwrap();
+    let store_path = temp_dir.join("grants-v1.dpapi");
+
+    let adapter = Arc::new(FakeAdapter::default());
+    let approval = Arc::new(FakeApproval {
+        duration: ApprovalDuration::SevenDays,
+        ..Default::default()
+    });
+    let store = Arc::new(GrantStore::at_path(store_path.clone()).unwrap());
+    let first_engine = Engine::new(
+        Arc::<FakeAdapter>::clone(&adapter),
+        Arc::<FakeApproval>::clone(&approval),
+        Arc::new(FakeStorage::default()),
+    )
+    .with_grant_store(store);
+
+    let req = request(Backend::Memory);
+    let first_grant = first_engine
+        .acquire(req.clone(), 1, Arc::new(AtomicBool::new(false)))
+        .await
+        .unwrap();
+    let now = protocol::wire::unix_ms().unwrap();
+    // Seven-day remembered consent caps active lease at MAX_LEASE_MILLIS (24 hours).
+    assert!(first_grant.expires > now + LEASE_MILLIS);
+    assert!(first_grant.expires <= now + MAX_LEASE_MILLIS + 1_000);
+    assert_eq!(approval.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(adapter.calls.load(Ordering::SeqCst), 1);
+    let status = first_engine.status().await.unwrap();
+    assert_eq!(status.active_leases, 1);
+    assert_eq!(status.active_remembered_grants, 1);
+
+    // Purging active cached leases preserves the Layer 1 remembered grant; re-acquiring skips the prompt.
+    first_engine.purge(None).await.unwrap();
+    assert_eq!(first_engine.status().await.unwrap().active_leases, 0);
+    assert_eq!(
+        first_engine
+            .status()
+            .await
+            .unwrap()
+            .active_remembered_grants,
+        1
+    );
+    let second_grant = first_engine
+        .acquire(req.clone(), 2, Arc::new(AtomicBool::new(false)))
+        .await
+        .unwrap();
+    assert_ne!(second_grant.id, first_grant.id);
+    assert_eq!(approval.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(adapter.calls.load(Ordering::SeqCst), 2);
+
+    // Different scope must still prompt.
+    let mut other_scope = req.clone();
+    other_scope.destination = "https://other.example.invalid".into();
+    let _ = first_engine
+        .acquire(other_scope, 3, Arc::new(AtomicBool::new(false)))
+        .await
+        .unwrap();
+    assert_eq!(approval.calls.load(Ordering::SeqCst), 2);
+    drop(first_engine);
+
+    // Simulated broker restart: fresh Engine with reloaded DPAPI GrantStore has 0 active leases
+    // (cached secrets wiped on restart) but retains remembered consent and skips prompt.
+    let restarted_adapter = Arc::new(FakeAdapter::default());
+    let restarted_approval = Arc::new(FakeApproval {
+        duration: ApprovalDuration::Once15m,
+        ..Default::default()
+    });
+    let restarted_engine = Engine::new(
+        Arc::<FakeAdapter>::clone(&restarted_adapter),
+        Arc::<FakeApproval>::clone(&restarted_approval),
+        Arc::new(FakeStorage::default()),
+    )
+    .with_grant_store(Arc::new(GrantStore::at_path(store_path).unwrap()));
+    let restarted_status = restarted_engine.status().await.unwrap();
+    assert_eq!(restarted_status.active_leases, 0);
+    assert_eq!(restarted_status.active_remembered_grants, 2);
+    assert!(restarted_status.safe_to_stop);
+
+    let _ = restarted_engine
+        .acquire(req, 4, Arc::new(AtomicBool::new(false)))
+        .await
+        .unwrap();
+    assert_eq!(restarted_approval.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(restarted_adapter.calls.load(Ordering::SeqCst), 1);
+    let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn revoking_or_expiring_remembered_grant_retires_active_lease_and_reprompts() {
+    let temp_dir = env::temp_dir().join(format!(
+        "teamy-broker-revoke-expire-{}",
+        uuid::Uuid::new_v4()
+    ));
+    fs::create_dir_all(&temp_dir).unwrap();
+    let req = request(Backend::Memory);
+
+    let approval = Arc::new(FakeApproval {
+        duration: ApprovalDuration::FourHours,
+        ..Default::default()
+    });
+    let engine = Engine::new(
+        Arc::new(FakeAdapter::default()),
+        Arc::<FakeApproval>::clone(&approval),
+        Arc::new(FakeStorage::default()),
+    )
+    .with_grant_store(Arc::new(
+        GrantStore::at_path(temp_dir.join("grants-v1.dpapi")).unwrap(),
+    ));
+    let granted = engine
+        .acquire(req.clone(), 1, Arc::new(AtomicBool::new(false)))
+        .await
+        .unwrap();
+    assert_eq!(approval.calls.load(Ordering::SeqCst), 1);
+
+    let listed = engine.list_remembered_grants().await.unwrap();
+    assert_eq!(listed.grants.len(), 1);
+    let revoked = engine
+        .revoke_remembered_grants(Some(listed.grants[0].id.clone()))
+        .await
+        .unwrap();
+    assert_eq!(revoked.revoked_count, 1);
+    assert_eq!(engine.status().await.unwrap().active_leases, 0);
+    let _ = engine.validate_lease(&granted.id).await.unwrap_err();
+    let _ = engine
+        .acquire(req.clone(), 2, Arc::new(AtomicBool::new(false)))
+        .await
+        .unwrap();
+    assert_eq!(approval.calls.load(Ordering::SeqCst), 2);
+
+    // Expired remembered grant must re-prompt.
+    let now = protocol::wire::unix_ms().unwrap();
+    let expiring_store =
+        Arc::new(GrantStore::at_path(temp_dir.join("expiring-grants-v1.dpapi")).unwrap());
+    let short_grant = RememberedGrant {
+        id: uuid::Uuid::new_v4().to_string(),
+        request: req.clone(),
+        created_unix_ms: now.saturating_sub(1_000),
+        expires_unix_ms: now + 80,
+        lease_duration_millis: LEASE_MILLIS,
+    };
+    expiring_store.record(short_grant, now).unwrap();
+    let expiry_approval = Arc::new(FakeApproval::default());
+    let expiry_engine = Engine::new(
+        Arc::new(FakeAdapter::default()),
+        Arc::<FakeApproval>::clone(&expiry_approval),
+        Arc::new(FakeStorage::default()),
+    )
+    .with_grant_store(expiring_store);
+    time::sleep(Duration::from_millis(120)).await;
+    let _ = expiry_engine
+        .acquire(req, 3, Arc::new(AtomicBool::new(false)))
+        .await
+        .unwrap();
+    assert_eq!(expiry_approval.calls.load(Ordering::SeqCst), 1);
+
+    let _ = fs::remove_dir_all(&temp_dir);
 }
 #[test]
 fn provider_conflicts_and_invalid_explicit_choices_never_fallback() {

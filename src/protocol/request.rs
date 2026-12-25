@@ -37,7 +37,7 @@ impl Request {
                     .validate()
             }
             "status" | "stop" | "stop-force" | "approval-preview" | "preview-state"
-            | "phone-pair" | "phone-revoke" | "phone-list" | "phone-status" => {
+            | "phone-pair" | "phone-revoke" | "phone-list" | "phone-status" | "grants-list" => {
                 eyre::ensure!(
                     self.acquire.is_none() && self.lease_id.is_none(),
                     "invalid request shape"
@@ -55,7 +55,7 @@ impl Request {
                 .map_err(|_redacted_error| eyre::eyre!("invalid preview ID"))?;
                 Ok(())
             }
-            "purge" | "validate" => {
+            "purge" | "validate" | "grants-revoke" => {
                 eyre::ensure!(self.acquire.is_none(), "invalid request shape");
                 eyre::ensure!(
                     self.operation != "validate" || self.lease_id.is_some(),

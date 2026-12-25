@@ -1,5 +1,7 @@
+use crate::broker::grants::ApprovalDuration;
 use crate::broker::preferences::APPROVAL_DIALOG_TIMEOUT_SECONDS;
 use crate::broker::preferences::ApprovalCooldowns;
+use crate::broker::preferences::MaxGrantDurationSeconds;
 use crate::broker::shared_preview::SharedPreview;
 use std::sync::atomic::Ordering;
 
@@ -73,6 +75,7 @@ impl ApprovalButtonKind {
 /// Keyboard focus target inside the custom approval window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FocusTarget {
+    DurationSelector,
     SecretInput,
     Button(ApprovalButtonKind),
 }
@@ -95,6 +98,8 @@ pub(crate) struct ApprovalDialogSpec {
     pub footer_note: String,
     pub show_supply_section: bool,
     pub cooldowns: ApprovalCooldowns,
+    /// Permitted consent duration presets (`Once15m` first); empty hides the selector row.
+    pub duration_options: Vec<ApprovalDuration>,
 }
 
 impl ApprovalDialogSpec {
@@ -103,12 +108,35 @@ impl ApprovalDialogSpec {
         self.cooldowns = cooldowns;
         self
     }
+
+    #[must_use]
+    pub fn with_max_grant_duration(mut self, max_grant_duration: MaxGrantDurationSeconds) -> Self {
+        if self.mode == ApprovalDialogMode::Credential {
+            let options = ApprovalDuration::available_for_cap(max_grant_duration.as_u64());
+            self.duration_options = if options.len() > 1 {
+                options
+            } else {
+                Vec::new()
+            };
+            self.subtitle = ApprovalDuration::Once15m.subtitle().into();
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn show_duration_selector(&self) -> bool {
+        self.duration_options.len() > 1
+    }
 }
 
 /// Pure UI interaction state for the custom approval window.
 #[derive(Debug, Clone)]
 pub(crate) struct DialogUiState {
     button_enabled: [bool; 3],
+    duration_selector_enabled: bool,
+    pub duration_options: Vec<ApprovalDuration>,
+    pub selected_duration: ApprovalDuration,
+    pub hovered_duration: Option<ApprovalDuration>,
     pub has_secret_input: bool,
     pub focused: FocusTarget,
     pub hovered: Option<ApprovalButtonKind>,
@@ -133,8 +161,18 @@ impl DialogUiState {
     #[must_use]
     pub fn new(spec: &ApprovalDialogSpec, has_secret_input: bool) -> Self {
         let supply_ready = spec.show_supply_section && has_secret_input;
+        let show_duration = spec.show_duration_selector();
         Self {
             button_enabled: [true, supply_ready, true],
+            duration_selector_enabled: show_duration,
+            duration_options: if show_duration {
+                spec.duration_options.clone()
+            } else {
+                Vec::new()
+            },
+            // Always defaults strictly to Once15m so accidental confirmation never remembers consent.
+            selected_duration: ApprovalDuration::Once15m,
+            hovered_duration: None,
             has_secret_input: supply_ready,
             // Denial is always the default keyboard target.
             focused: FocusTarget::Button(ApprovalButtonKind::Deny),
@@ -146,6 +184,72 @@ impl DialogUiState {
             approve_arming_remaining_us: spec.cooldowns.approve_micros(),
             deny_arming_remaining_us: spec.cooldowns.deny_micros(),
         }
+    }
+
+    /// Dynamic subtitle reflecting the active consent duration on credential prompts.
+    #[must_use]
+    pub fn effective_subtitle<'a>(&self, spec: &'a ApprovalDialogSpec) -> &'a str {
+        if spec.mode == ApprovalDialogMode::Credential {
+            self.selected_duration.subtitle()
+        } else {
+            &spec.subtitle
+        }
+    }
+
+    #[must_use]
+    pub fn is_duration_selector_enabled(&self) -> bool {
+        self.duration_selector_enabled && self.duration_options.len() > 1
+    }
+
+    /// Select an explicit permitted consent duration, returning whether the selection changed.
+    pub fn select_duration(&mut self, duration: ApprovalDuration) -> bool {
+        if !self.is_duration_selector_enabled() || !self.duration_options.contains(&duration) {
+            return false;
+        }
+        if self.selected_duration == duration {
+            return false;
+        }
+        self.selected_duration = duration;
+        true
+    }
+
+    /// Step the selected consent duration directionally without wrapping from `Once15m` to the longest cap.
+    pub fn step_duration(&mut self, reverse: bool) -> bool {
+        if !self.is_duration_selector_enabled() {
+            return false;
+        }
+        let current = self
+            .duration_options
+            .iter()
+            .position(|item| *item == self.selected_duration)
+            .unwrap_or(0);
+        let next = if reverse {
+            current.saturating_sub(1)
+        } else {
+            (current + 1).min(self.duration_options.len().saturating_sub(1))
+        };
+        let target = self.duration_options[next];
+        if target == self.selected_duration {
+            return false;
+        }
+        self.selected_duration = target;
+        true
+    }
+
+    /// Reset selection back to the safest option (`Once15m`).
+    pub fn select_first_duration(&mut self) -> bool {
+        let Some(&first) = self.duration_options.first() else {
+            return false;
+        };
+        self.select_duration(first)
+    }
+
+    /// Jump selection to the longest permitted option.
+    pub fn select_last_duration(&mut self) -> bool {
+        let Some(&last) = self.duration_options.last() else {
+            return false;
+        };
+        self.select_duration(last)
     }
 
     /// Update approve and deny cooldown timers from elapsed visible microseconds.
@@ -214,7 +318,10 @@ impl DialogUiState {
 
     #[must_use]
     pub fn focus_ring_order(&self) -> Vec<FocusTarget> {
-        let mut order = Vec::with_capacity(4);
+        let mut order = Vec::with_capacity(5);
+        if self.is_duration_selector_enabled() {
+            order.push(FocusTarget::DurationSelector);
+        }
         if self.has_secret_input {
             order.push(FocusTarget::SecretInput);
         }
@@ -324,6 +431,14 @@ impl DialogUiState {
             self.set_button_enabled(ApprovalButtonKind::Approve, false);
             changed = true;
         }
+        if provider_requested && self.duration_selector_enabled {
+            self.duration_selector_enabled = false;
+            self.hovered_duration = None;
+            if self.focused == FocusTarget::DurationSelector {
+                self.focused = FocusTarget::Button(ApprovalButtonKind::Deny);
+            }
+            changed = true;
+        }
         if (provider_requested || provider_failed) && self.status_banner != desired_banner {
             self.status_banner = desired_banner;
             changed = true;
@@ -358,7 +473,76 @@ mod tests {
             footer_note: "Closing, Esc, or timeout denies.".into(),
             show_supply_section,
             cooldowns: ApprovalCooldowns::default(),
+            duration_options: Vec::new(),
         }
+    }
+
+    #[test]
+    fn duration_selector_defaults_to_once_15m_keeps_deny_focus_and_clamps_keyboard_stepping() {
+        let spec = sample_spec(false)
+            .with_max_grant_duration(MaxGrantDurationSeconds::try_from(14_400).unwrap());
+        assert_eq!(
+            spec.duration_options,
+            vec![
+                ApprovalDuration::Once15m,
+                ApprovalDuration::OneHour,
+                ApprovalDuration::FourHours,
+            ]
+        );
+        let mut state = DialogUiState::new(&spec, false);
+        assert_eq!(state.selected_duration, ApprovalDuration::Once15m);
+        assert_eq!(state.focused, FocusTarget::Button(ApprovalButtonKind::Deny));
+        assert_eq!(
+            state.effective_subtitle(&spec),
+            "15-minute lease from approval. Not remembered."
+        );
+
+        // Left arrow from Once15m must clamp safely instead of wrapping to the longest option.
+        assert!(!state.step_duration(true));
+        assert_eq!(state.selected_duration, ApprovalDuration::Once15m);
+
+        // Right arrow advances cleanly through allowed presets and updates dynamic subtitle.
+        assert!(state.step_duration(false));
+        assert_eq!(state.selected_duration, ApprovalDuration::OneHour);
+        assert_eq!(
+            state.effective_subtitle(&spec),
+            "Remembered for 1 hour (active lease up to 1 hour; revocable anytime)."
+        );
+        assert!(state.step_duration(false));
+        assert_eq!(state.selected_duration, ApprovalDuration::FourHours);
+        assert_eq!(
+            state.effective_subtitle(&spec),
+            "Remembered for 4 hours (active lease up to 4 hours; revocable anytime)."
+        );
+        assert!(!state.step_duration(false));
+        assert_eq!(state.selected_duration, ApprovalDuration::FourHours);
+
+        // Selecting a disallowed preset above the configured cap is rejected.
+        assert!(!state.select_duration(ApprovalDuration::SevenDays));
+        assert_eq!(state.selected_duration, ApprovalDuration::FourHours);
+
+        // Home resets to Once15m; focus ring includes DurationSelector before buttons.
+        assert!(state.select_first_duration());
+        assert_eq!(state.selected_duration, ApprovalDuration::Once15m);
+        state.update_visible_elapsed_us(3_000_000);
+        assert_eq!(
+            state.focus_ring_order(),
+            vec![
+                FocusTarget::DurationSelector,
+                FocusTarget::Button(ApprovalButtonKind::Approve),
+                FocusTarget::Button(ApprovalButtonKind::Deny),
+            ]
+        );
+    }
+
+    #[test]
+    fn zero_max_grant_duration_hides_selector_and_keeps_once_15m() {
+        let spec = sample_spec(false)
+            .with_max_grant_duration(MaxGrantDurationSeconds::try_from(0).unwrap());
+        assert!(!spec.show_duration_selector());
+        let state = DialogUiState::new(&spec, false);
+        assert!(!state.is_duration_selector_enabled());
+        assert_eq!(state.selected_duration, ApprovalDuration::Once15m);
     }
 
     #[test]

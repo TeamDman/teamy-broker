@@ -1,5 +1,6 @@
 mod approval_preview;
 pub mod client;
+mod grants;
 mod phone;
 pub mod provider;
 pub mod secret;
@@ -8,6 +9,9 @@ pub use crate::platform::user_setup::SetupError;
 pub use crate::protocol::AcquireRequest;
 pub use crate::protocol::Backend;
 pub use crate::protocol::FailureKind;
+pub use crate::protocol::RememberedGrantList;
+pub use crate::protocol::RememberedGrantRevokeResult;
+pub use crate::protocol::RememberedGrantSummary;
 pub use crate::protocol::Status;
 pub use client::Client;
 pub use provider::resolve_provider;

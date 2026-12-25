@@ -171,6 +171,7 @@ pub(crate) fn draw_scene(
     );
     draw_header(hdc, spec, state, layout, fonts);
     draw_metadata_rows(hdc, spec, layout, fonts);
+    draw_duration_section(hdc, spec, state, layout, fonts);
     draw_banner(hdc, state, layout, fonts);
     draw_supply_section(hdc, spec, state, layout, fonts);
     draw_footer_bar(hdc, spec, state, layout, fonts);
@@ -235,7 +236,7 @@ fn draw_header(
     draw_text_wrapped(
         hdc,
         fonts.subtitle.0,
-        &spec.subtitle,
+        state.effective_subtitle(spec),
         layout.subtitle_rect,
         COLOR_TEXT_SECONDARY,
     );
@@ -299,6 +300,92 @@ fn draw_metadata_rows(
                 COLOR_DIVIDER,
             );
         }
+    }
+}
+
+fn draw_duration_section(
+    hdc: HDC,
+    spec: &ApprovalDialogSpec,
+    state: &DialogUiState,
+    layout: &WindowLayout,
+    fonts: &WindowFonts,
+) {
+    let (Some(divider_y), Some(label_rect)) =
+        (layout.duration_divider_y, layout.duration_label_rect)
+    else {
+        return;
+    };
+    if layout.duration_pills.is_empty() {
+        return;
+    }
+    let dpi = layout.dpi;
+    let line_h = scale(1, dpi).max(1);
+    let margin = layout.headline_rect.left;
+    let palette = mode_palette(spec.mode);
+    let enabled = state.is_duration_selector_enabled();
+
+    fill_solid(
+        hdc,
+        rect(
+            margin,
+            divider_y,
+            layout.client_width - margin,
+            divider_y + line_h,
+        ),
+        COLOR_DIVIDER,
+    );
+    draw_text_single_left(hdc, fonts.label.0, "Remember", label_rect, COLOR_TEXT_MUTED);
+
+    let radius = scale(4, dpi).max(2);
+    let group_focused = enabled && state.focused == FocusTarget::DurationSelector;
+    for pill in &layout.duration_pills {
+        let selected = state.selected_duration == pill.duration;
+        let hovered = enabled && state.hovered_duration == Some(pill.duration);
+        let (bg, border, text_color) = if !enabled {
+            (
+                COLOR_DISABLED_BG,
+                COLOR_DISABLED_BORDER,
+                COLOR_DISABLED_TEXT,
+            )
+        } else if selected {
+            let fill = if hovered {
+                palette.primary_hover
+            } else {
+                palette.primary_normal
+            };
+            (fill, palette.primary_hover, COLOR_TEXT_PRIMARY)
+        } else if hovered {
+            (
+                COLOR_SECONDARY_HOVER,
+                COLOR_SECONDARY_BORDER,
+                COLOR_TEXT_PRIMARY,
+            )
+        } else {
+            (
+                COLOR_SECONDARY_NORMAL,
+                COLOR_SECONDARY_BORDER,
+                COLOR_TEXT_SECONDARY,
+            )
+        };
+        if group_focused && selected {
+            let halo_pad = scale(2, dpi).max(2);
+            let halo_width = scale(2, dpi).max(2);
+            draw_rounded_box(
+                hdc,
+                rect(
+                    pill.rect.left - halo_pad,
+                    pill.rect.top - halo_pad,
+                    pill.rect.right + halo_pad,
+                    pill.rect.bottom + halo_pad,
+                ),
+                radius + scale(2, dpi),
+                COLOR_BG,
+                COLOR_FOCUS_RING,
+                halo_width,
+            );
+        }
+        draw_rounded_box(hdc, pill.rect, radius, bg, border, line_h);
+        draw_text_centered(hdc, fonts.button.0, &pill.label, pill.rect, text_color);
     }
 }
 
@@ -766,6 +853,7 @@ mod tests {
             footer_note: "Closing, Esc, or timeout denies.".into(),
             show_supply_section: false,
             cooldowns: ApprovalCooldowns::default(),
+            duration_options: Vec::new(),
         };
         let mut state = DialogUiState::new(&spec, false);
         // Set half a pixel past mid-width so the progress edge column is sub-pixel blended.
@@ -787,6 +875,47 @@ mod tests {
             &pixels[edge_idx..edge_idx + 3],
             &pixels[track_idx..track_idx + 3]
         );
+    }
+
+    #[test]
+    fn switching_duration_pill_updates_subtitle_and_pill_pixels() {
+        use crate::broker::grants::ApprovalDuration;
+        use crate::platform::native_approval::build_credential_spec;
+        use crate::protocol::AcquireRequest;
+        use crate::protocol::Backend;
+
+        let request = AcquireRequest {
+            account: "synthetic-account".into(),
+            secret_ref: "op://Synthetic/Service/credential".into(),
+            purpose: "verify duration pill repaint".into(),
+            requesting_app: "synthetic-app".into(),
+            destination: "https://api.example.invalid".into(),
+            backend: Backend::Memory,
+        };
+        let spec = build_credential_spec(&request, 4242, false, false, false);
+        let mut state = DialogUiState::new(&spec, false);
+        let layout = WindowLayout::compute(&spec, &state, 96, &WindowFonts::for_dpi(96));
+        let before = render_offscreen_bmp(&spec, &state, 96);
+        assert!(state.select_duration(ApprovalDuration::FourHours));
+        let after = render_offscreen_bmp(&spec, &state, 96);
+        assert_eq!(before.len(), after.len());
+
+        let region_changed = |area: RECT| {
+            (area.top + 1..area.bottom - 1).any(|y| {
+                (area.left + 1..area.right - 1).any(|x| {
+                    let offset = 54 + usize::try_from((y * layout.client_width + x) * 4).unwrap();
+                    before[offset..offset + 3] != after[offset..offset + 3]
+                })
+            })
+        };
+        assert!(region_changed(layout.subtitle_rect));
+        let four_hour_pill = layout
+            .duration_pills
+            .iter()
+            .find(|pill| pill.duration == ApprovalDuration::FourHours)
+            .unwrap()
+            .rect;
+        assert!(region_changed(four_hour_pill));
     }
 
     #[test]

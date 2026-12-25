@@ -186,7 +186,7 @@ async fn session(
     let is_stop = matches!(request.operation.as_str(), "stop" | "stop-force");
     let _control_work = if matches!(
         request.operation.as_str(),
-        "purge" | "validate" | "phone-pair" | "phone-revoke"
+        "purge" | "validate" | "phone-pair" | "phone-revoke" | "grants-revoke"
     ) {
         Some(engine.control_work()?)
     } else {
@@ -201,6 +201,9 @@ async fn session(
         }
         "approval-preview" => {
             return super::approval_preview_session::execute(&mut pipe, &engine, &peer).await;
+        }
+        "grants-list" | "grants-revoke" => {
+            return super::grants_session::execute(&mut pipe, &engine, &peer, &request).await;
         }
         "acquire" | "acquire-fixture" => {
             return super::acquire_session::execute(&mut pipe, &engine, &peer, request).await;
@@ -304,6 +307,8 @@ fn server_hello(instance_id: String) -> Hello {
                 "stop-force",
                 protocol::APPROVAL_PREVIEW_CAPABILITY,
                 protocol::SHARED_PREVIEW_CAPABILITY,
+                protocol::VARIABLE_LEASE_CAPABILITY,
+                protocol::REMEMBERED_GRANTS_CAPABILITY,
                 "persistent-no-vault-phone-v1",
                 "isolated-credential-fixture-v1",
             ])

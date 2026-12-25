@@ -1,10 +1,14 @@
+use super::APPROVE;
 use super::DENY;
 use super::VK_RETURN;
+use super::VK_RIGHT;
+use super::VK_TAB;
 use super::WINDOW_CLASS_NAME;
 use super::WM_KEYDOWN;
 use super::disposition;
 use super::identity;
 use super::show_shared;
+use crate::broker::grants::ApprovalDuration;
 use crate::broker::preferences::ApprovalCooldownSeconds;
 use crate::broker::preferences::ApprovalCooldowns;
 use crate::broker::work_state::WorkState;
@@ -72,7 +76,8 @@ fn custom_window_opens_paints_captures_metadata_and_cancels_cleanly() {
         thread::sleep(Duration::from_millis(250));
         cancel_trigger.store(true, Ordering::SeqCst);
     });
-    let result = show_shared(&spec, 4242, &cancel, Some(work), true, None).unwrap();
+    let outcome = show_shared(&spec, 4242, &cancel, Some(work), true, None).unwrap();
+    let result = outcome.preview;
     stopper.join().unwrap();
 
     assert_eq!(result.disposition, ApprovalPreviewDisposition::Cancelled);
@@ -195,7 +200,8 @@ fn check_enter(cooldowns: ApprovalCooldowns) {
         }
         success
     });
-    let result = show_shared(&spec, 4242, &cancel, None, true, None).unwrap();
+    let outcome = show_shared(&spec, 4242, &cancel, None, true, None).unwrap();
+    let result = outcome.preview;
     assert!(
         driver.join().unwrap(),
         "Window did not follow the expected cooldown timing"
@@ -203,4 +209,89 @@ fn check_enter(cooldowns: ApprovalCooldowns) {
     assert_eq!(result.disposition, ApprovalPreviewDisposition::DeniedTest);
     assert_eq!(result.selected_button, DENY);
     assert_eq!(result.task_dialog_hresult, 0);
+}
+
+#[test]
+fn credential_dialog_keyboard_selects_duration_blocks_enter_on_selector_and_returns_duration() {
+    let request = AcquireRequest {
+        account: "synthetic-account".into(),
+        secret_ref: "op://Synthetic/Service/credential".into(),
+        purpose: "verify keyboard duration selection".into(),
+        requesting_app: "synthetic-app".into(),
+        destination: "https://api.example.invalid".into(),
+        backend: Backend::Memory,
+    };
+    let zero = ApprovalCooldownSeconds::try_from(0).unwrap();
+    let mut spec = build_credential_spec(&request, 4242, false, false, false).with_cooldowns(
+        ApprovalCooldowns {
+            approve: zero,
+            deny: zero,
+        },
+    );
+    spec.window_title = format!("Duration test {}", uuid::Uuid::new_v4());
+    let title = identity::wide(&spec.window_title);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let trigger = Arc::clone(&cancel);
+    let driver = thread::spawn(move || {
+        let class = identity::wide(WINDOW_CLASS_NAME);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let success = 'drive: {
+            let hwnd = loop {
+                if Instant::now() >= deadline {
+                    break 'drive false;
+                }
+                // SAFETY: both UTF-16 strings are NUL-terminated and live through the call.
+                let hwnd = unsafe { FindWindowW(class.as_ptr(), title.as_ptr()) };
+                // SAFETY: visibility is queried only for the matching test window.
+                if !hwnd.is_null() && unsafe { IsWindowVisible(hwnd) } != 0 {
+                    break hwnd;
+                }
+                thread::sleep(Duration::from_millis(10));
+            };
+            // SAFETY: key messages carry scalar virtual keys with no borrowed pointers.
+            let send_key =
+                |vk: u16| unsafe { PostMessageW(hwnd, WM_KEYDOWN, usize::from(vk), 1) != 0 };
+            // SAFETY: IsWindow accepts a potentially destroyed window handle.
+            let open = || unsafe { IsWindow(hwnd) != 0 };
+
+            // Tab from initial Deny focus -> DurationSelector, step Right twice -> 4h.
+            if !send_key(VK_TAB) || !send_key(VK_RIGHT) || !send_key(VK_RIGHT) {
+                break 'drive false;
+            }
+            // Pressing Enter on DurationSelector must NEVER approve or close the window.
+            if !send_key(VK_RETURN) {
+                break 'drive false;
+            }
+            thread::sleep(Duration::from_millis(120));
+            if !open() {
+                break 'drive false;
+            }
+            // Tab to Approve button and confirm with Enter.
+            if !send_key(VK_TAB) || !send_key(VK_RETURN) {
+                break 'drive false;
+            }
+            while open() {
+                if Instant::now() >= deadline {
+                    break 'drive false;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            true
+        };
+        if !success {
+            trigger.store(true, Ordering::SeqCst);
+        }
+        success
+    });
+    let outcome = show_shared(&spec, 4242, &cancel, None, true, None).unwrap();
+    assert!(
+        driver.join().unwrap(),
+        "Window did not follow expected duration keyboard flow"
+    );
+    assert_eq!(
+        outcome.preview.disposition,
+        ApprovalPreviewDisposition::ApprovedTest
+    );
+    assert_eq!(outcome.preview.selected_button, APPROVE);
+    assert_eq!(outcome.duration, ApprovalDuration::FourHours);
 }

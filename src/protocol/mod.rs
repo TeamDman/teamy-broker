@@ -13,10 +13,18 @@ pub mod backend;
 pub mod hello;
 pub mod pairing_comparison;
 pub mod phone_status;
+pub mod remembered_grant_list;
+pub mod remembered_grant_list_header;
+pub mod remembered_grant_revoke_result;
+pub mod remembered_grant_summary;
 pub mod request;
 pub mod response;
 pub mod status;
 pub use phone_status::PhoneStatus;
+pub use remembered_grant_list::RememberedGrantList;
+pub use remembered_grant_list_header::RememberedGrantListHeader;
+pub use remembered_grant_revoke_result::RememberedGrantRevokeResult;
+pub use remembered_grant_summary::RememberedGrantSummary;
 pub mod stop_reason;
 pub mod wire;
 pub use approval_attention_outcome::ApprovalAttentionOutcome;
@@ -25,6 +33,8 @@ pub use approval_preview_event::ApprovalPreviewEvent;
 pub use approval_preview_event_kind::ApprovalPreviewEventKind;
 pub use approval_preview_result::ApprovalPreviewResult;
 pub const APPROVAL_PREVIEW_CAPABILITY: &str = "approval-preview-v2";
+pub const VARIABLE_LEASE_CAPABILITY: &str = "variable-lease-duration-v1";
+pub const REMEMBERED_GRANTS_CAPABILITY: &str = "remembered-grants-v1";
 pub mod approval_presentation_outcome;
 pub use acquire_request::AcquireRequest;
 pub use approval_presentation_outcome::ApprovalPresentationOutcome;
@@ -34,7 +44,14 @@ pub use request::Request;
 pub use response::Response;
 pub use status::Status;
 pub const VERSION: u32 = 2;
+/// Default single-use active lease duration (15 minutes).
 pub const LEASE_MILLIS: u64 = 900_000;
+/// Maximum bounded duration of a single active cached lease (24 hours).
+pub const MAX_LEASE_MILLIS: u64 = 24 * 60 * 60 * 1_000;
+/// Maximum allowed remembered consent duration (7 days).
+pub const MAX_REMEMBER_DURATION_SECS: u64 = 7 * 24 * 60 * 60;
+/// Maximum number of persisted remembered consent grants.
+pub const MAX_REMEMBERED_GRANTS: usize = 256;
 pub const MAX_SECRET: usize = 4096;
 pub const CAPABILITIES: &[&str] = &[
     "typed-acquisition-errors-v1",

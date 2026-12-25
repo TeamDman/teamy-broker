@@ -1,6 +1,8 @@
 use super::approval_dialog_model::ApprovalDialogMode;
 use super::approval_dialog_model::ApprovalDialogSpec;
 use super::approval_dialog_model::ApprovalMetadataRow;
+use super::approval_dialog_outcome::ApprovalDialogOutcome;
+use crate::broker::grants::ApprovalDuration;
 use crate::broker::preferences::ApprovalCooldowns;
 use crate::broker::preferences::UserPreferences;
 use crate::broker::shared_preview::SharedPreview;
@@ -25,18 +27,34 @@ pub(crate) fn approve_tracked(
     cancel: &Arc<AtomicBool>,
     work: Option<WorkGuard>,
 ) -> eyre::Result<bool> {
+    approve_tracked_with_duration(request, pid, cancel, work).map(|duration| duration.is_some())
+}
+
+pub(crate) fn approve_tracked_with_duration(
+    request: &AcquireRequest,
+    pid: u32,
+    cancel: &Arc<AtomicBool>,
+    work: Option<WorkGuard>,
+) -> eyre::Result<Option<ApprovalDuration>> {
     eyre::ensure!(
         super::interactive_desktop::is_current_interactive_default(),
         FailureKind::ApprovalUnavailable
     );
-    let result = credential_shared_inner(request, pid, cancel, work, None)?;
+    let preferences = UserPreferences::load_for_dialog();
+    let outcome = credential_shared_inner(request, pid, cancel, work, None, preferences)?;
     eyre::ensure!(
-        result.task_dialog_hresult >= 0,
+        outcome.preview.task_dialog_hresult >= 0,
         FailureKind::ApprovalUnavailable
     );
-    match result.disposition {
-        ApprovalPreviewDisposition::ApprovedTest => Ok(true),
-        ApprovalPreviewDisposition::DeniedTest | ApprovalPreviewDisposition::Closed => Ok(false),
+    match outcome.preview.disposition {
+        ApprovalPreviewDisposition::ApprovedTest => {
+            let duration = outcome
+                .duration
+                .validate_against_cap(preferences.max_grant_duration.as_u64())
+                .unwrap_or(ApprovalDuration::Once15m);
+            Ok(Some(duration))
+        }
+        ApprovalPreviewDisposition::DeniedTest | ApprovalPreviewDisposition::Closed => Ok(None),
         ApprovalPreviewDisposition::Cancelled => Err(FailureKind::RequestCancelled.into()),
         ApprovalPreviewDisposition::TimedOut => Err(FailureKind::ApprovalTimedOut.into()),
         ApprovalPreviewDisposition::Unavailable => Err(FailureKind::ApprovalUnavailable.into()),
@@ -50,7 +68,9 @@ pub(crate) fn credential_shared(
     work: Option<WorkGuard>,
     shared: Arc<SharedPreview>,
 ) -> eyre::Result<ApprovalPreviewResult> {
-    credential_shared_inner(request, pid, cancel, work, Some(shared))
+    let preferences = UserPreferences::load_for_dialog();
+    credential_shared_inner(request, pid, cancel, work, Some(shared), preferences)
+        .map(|outcome| outcome.preview)
 }
 
 fn credential_shared_inner(
@@ -59,13 +79,14 @@ fn credential_shared_inner(
     cancel: &Arc<AtomicBool>,
     work: Option<WorkGuard>,
     shared: Option<Arc<SharedPreview>>,
-) -> eyre::Result<ApprovalPreviewResult> {
+    preferences: UserPreferences,
+) -> eyre::Result<ApprovalDialogOutcome> {
     request.validate()?;
     let fixture = shared.as_ref().is_some_and(|item| item.synthetic_fixture());
     let allows_supply = shared.as_ref().is_some_and(|item| item.allows_supply());
-    let cooldowns = UserPreferences::load_for_dialog().approval_cooldowns;
     let spec = build_credential_spec(request, pid, fixture, allows_supply, shared.is_some())
-        .with_cooldowns(cooldowns);
+        .with_cooldowns(preferences.approval_cooldowns)
+        .with_max_grant_duration(preferences.max_grant_duration);
     super::approval_dialog::show_shared(&spec, pid, cancel, work, false, shared)
 }
 
@@ -138,6 +159,7 @@ pub(crate) fn build_credential_spec(
             footer_note: "Esc closes desktop only. Deny cancels both devices.".into(),
             show_supply_section: allows_supply,
             cooldowns: ApprovalCooldowns::default(),
+            duration_options: Vec::new(),
         }
     } else {
         ApprovalDialogSpec {
@@ -145,7 +167,7 @@ pub(crate) fn build_credential_spec(
             window_title: "teamy-broker item approval".into(),
             mode_notice: None,
             headline: format!("Allow {} to read this secret?", request.requesting_app),
-            subtitle: "15-minute lease from approval. Does not renew on use.".into(),
+            subtitle: ApprovalDuration::Once15m.subtitle().into(),
             rows,
             initial_banner: None,
             approve_label: "Use desktop 1Password".into(),
@@ -159,6 +181,7 @@ pub(crate) fn build_credential_spec(
             },
             show_supply_section: allows_supply,
             cooldowns: ApprovalCooldowns::default(),
+            duration_options: ApprovalDuration::ALL.to_vec(),
         }
     }
 }
@@ -194,6 +217,7 @@ pub(crate) fn build_preview_spec(pid: u32) -> ApprovalDialogSpec {
         footer_note: "Esc closes desktop only. Deny test closes all devices.".into(),
         show_supply_section: false,
         cooldowns: ApprovalCooldowns::default(),
+        duration_options: Vec::new(),
     }
 }
 
@@ -207,4 +231,5 @@ pub(crate) fn preview_shared(
     let cooldowns = UserPreferences::load_for_dialog().approval_cooldowns;
     let spec = build_preview_spec(pid).with_cooldowns(cooldowns);
     super::approval_dialog::show_shared(&spec, pid, cancel, Some(work), true, Some(shared))
+        .map(|outcome| outcome.preview)
 }

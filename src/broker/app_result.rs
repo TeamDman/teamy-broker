@@ -4,6 +4,8 @@ use super::setup::SetupReport;
 use crate::platform::autostart::AutostartReport;
 use crate::protocol::ApprovalPreviewResult;
 use crate::protocol::PhoneStatus;
+use crate::protocol::RememberedGrantList;
+use crate::protocol::RememberedGrantRevokeResult;
 use crate::protocol::Status;
 use crate::protocol::pairing_comparison::PairingConfirmationResult;
 use crate::protocol::pairing_comparison::PairingInspection;
@@ -25,6 +27,8 @@ pub enum AppResult {
     Start(StartReport),
     Autostart(AutostartReport),
     Status(Status),
+    RememberedGrants(RememberedGrantList),
+    RememberedGrantsRevoked(RememberedGrantRevokeResult),
     PhoneStatus(PhoneStatus),
     PhoneConfig(PhoneConfigReport),
     Preferences(PreferencesReport),

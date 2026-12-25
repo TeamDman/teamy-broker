@@ -6,6 +6,7 @@ pub(super) struct UserPreferencesV1 {
     pub schema_version: u32,
     pub approve_cooldown_seconds: u64,
     pub deny_cooldown_seconds: u64,
+    pub max_grant_duration_seconds: u64,
 }
 
 impl UserPreferencesV1 {
@@ -18,6 +19,7 @@ impl From<&UserPreferences> for UserPreferencesV1 {
             schema_version: Self::SCHEMA_VERSION,
             approve_cooldown_seconds: preferences.approval_cooldowns.approve_seconds(),
             deny_cooldown_seconds: preferences.approval_cooldowns.deny_seconds(),
+            max_grant_duration_seconds: preferences.max_grant_duration.as_u64(),
         }
     }
 }

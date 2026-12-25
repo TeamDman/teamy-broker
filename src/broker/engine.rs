@@ -1,7 +1,11 @@
 use super::adapter::Adapter;
 use super::approval::Approval;
+use super::approval_decision::ApprovalDecision;
 use super::cancel_guard::CancelGuard;
 use super::grant::Grant;
+use super::grants::ApprovalDuration;
+use super::grants::GrantStore;
+use super::grants::RememberedGrant;
 use super::lease::Lease;
 use super::storage::Storage;
 use super::work_kind::WorkKind;
@@ -10,6 +14,8 @@ use crate::protocol::ApprovalPreviewDisposition;
 use crate::protocol::ApprovalPreviewResult;
 use crate::protocol::FailureKind;
 use crate::protocol::MAX_SECRET;
+use crate::protocol::RememberedGrantList;
+use crate::protocol::RememberedGrantRevokeResult;
 use crate::protocol::Response;
 use crate::protocol::Status;
 use crate::protocol::stop_reason::StopReason;
@@ -44,6 +50,7 @@ pub struct Engine {
     adapter: Arc<dyn Adapter>,
     approval: Arc<dyn Approval>,
     storage: Arc<EngineStorage>,
+    grants: Arc<GrantStore>,
     pub(crate) leases: Arc<Mutex<HashMap<String, Lease>>>,
     #[cfg(test)]
     pub(crate) fixture_controller: SyncMutex<Option<Arc<super::phone::Controller>>>,
@@ -71,6 +78,7 @@ impl Engine {
             adapter,
             approval,
             leases: Arc::clone(&storage.leases),
+            grants: Arc::new(GrantStore::in_memory()),
             #[cfg(test)]
             fixture_controller: SyncMutex::new(None),
             gate: Arc::new(Mutex::new(())),
@@ -80,6 +88,13 @@ impl Engine {
             #[cfg(test)]
             publication_gate: SyncMutex::new(None),
         }
+    }
+
+    /// Attach an explicit DPAPI-backed or custom remembered-consent store.
+    #[must_use]
+    pub fn with_grant_store(mut self, grants: Arc<GrantStore>) -> Self {
+        self.grants = grants;
+        self
     }
     /// Acquire an exact-use lease through approval, provider read and owned publication.
     /// # Errors
@@ -146,60 +161,101 @@ impl Engine {
         self.expire().await?;
         let now = wire::unix_ms()?;
         if fixture_grant.is_none() {
-            let leases = self.leases.lock().await;
-            if let Some(lease) = leases
-                .values()
-                .find(|l| l.request == request && l.valid(now))
+            if let Some((id, expires, deadline, bytes)) =
+                self.find_cached_lease(&request, now).await
             {
                 return Ok(Grant {
                     _work: request_work,
-                    id: lease.id.clone(),
-                    expires: lease.expires,
-                    deadline: lease.deadline,
-                    bytes: zeroize::Zeroizing::new(lease.secret.to_vec()),
+                    id,
+                    expires,
+                    deadline,
+                    bytes,
                 });
             }
+            if let Some(remembered) = self.find_remembered_grant(&request, now).await? {
+                return self
+                    .acquire_from_remembered_grant(
+                        request,
+                        remembered,
+                        request_work,
+                        cancel,
+                        epoch,
+                        gate,
+                    )
+                    .await;
+            }
         }
-        let approved = if let Some(grant) = &fixture_grant {
-            let approved = time::timeout(
-                Duration::from_secs(65),
-                self.approval.fixture_decision(
-                    &request,
-                    pid,
-                    Arc::clone(&cancel),
-                    request_work.phase(super::work_kind::WorkKind::Approval),
-                    Arc::clone(grant),
-                ),
+        let approved = self
+            .resolve_fixture_or_interactive(
+                &request,
+                pid,
+                Arc::clone(&cancel),
+                &request_work,
+                fixture_grant.as_ref(),
             )
-            .await
-            .map_err(|_redacted| FailureKind::ApprovalTimedOut)??;
-            eyre::ensure!(
-                matches!(&approved,super::approval_decision::ApprovalDecision::Shared(shared) if shared.synthetic_fixture()&&shared.bound_to(grant)),
-                "bound fixture approval required"
-            );
-            approved
-        } else {
-            self.resolve_approval(&request, pid, Arc::clone(&cancel), &request_work)
-                .await?
-        };
+            .await?;
+        self.ensure_not_cancelled(&approved, &cancel, epoch)?;
+        let (decision_duration, should_remember, provenance) =
+            approval_policy(&approved, fixture_grant.is_none())?;
+        let (bytes, approved_at, tick) = self
+            .read_approved(approved, &request, &request_work)
+            .await?;
+        let (effective_duration, persist_remembered) = effective_grant_policy(
+            provenance.as_ref(),
+            decision_duration,
+            should_remember,
+            fixture_grant.is_none(),
+        );
+        let lease = Lease::new(
+            request.clone(),
+            bytes,
+            approved_at,
+            tick,
+            effective_duration.active_lease_duration(),
+        )?;
+        self.ensure_lease_publishable(&lease, &cancel, epoch)?;
+        let grant = self
+            .publish_lease(
+                lease,
+                request_work,
+                Arc::clone(&cancel),
+                epoch,
+                provenance,
+                gate,
+            )
+            .await?;
+        if persist_remembered {
+            self.persist_remembered_grant(request, effective_duration, approved_at, &cancel, epoch)
+                .await?;
+        }
+        Ok(grant)
+    }
+
+    fn ensure_not_cancelled(
+        &self,
+        approved: &ApprovalDecision,
+        cancel: &Arc<AtomicBool>,
+        epoch: u64,
+    ) -> eyre::Result<()> {
         if cancel.load(Ordering::SeqCst)
             || self.stopping.load(Ordering::SeqCst)
             || epoch != self.storage.epoch.load(Ordering::SeqCst)
         {
-            if let super::approval_decision::ApprovalDecision::Shared(shared) = &approved {
+            if let ApprovalDecision::Shared(shared) = approved {
                 shared.resolve(ApprovalPreviewDisposition::Cancelled);
                 shared.clear_value();
             }
             return Err(FailureKind::RequestCancelled.into());
         }
-        let provenance = match &approved {
-            super::approval_decision::ApprovalDecision::Shared(shared) => Some(Arc::clone(shared)),
-            _ => None,
-        };
-        let (bytes, approved_at, tick) = self
-            .read_approved(approved, &request, &request_work)
-            .await?;
-        let lease = Lease::new(request, bytes, approved_at, tick)?;
+        Ok(())
+    }
+
+    fn ensure_lease_publishable(
+        &self,
+        lease: &Lease,
+        cancel: &Arc<AtomicBool>,
+        epoch: u64,
+    ) -> eyre::Result<()> {
         eyre::ensure!(
             lease.valid(wire::unix_ms()?)
                 && !cancel.load(Ordering::SeqCst)
@@ -207,8 +263,133 @@ impl Engine {
                 && epoch == self.storage.epoch.load(Ordering::SeqCst),
             "lease expired or cancelled"
         );
-        self.publish_lease(lease, request_work, cancel, epoch, provenance, gate)
+        Ok(())
+    }
+
+    async fn find_cached_lease(
+        &self,
+        request: &AcquireRequest,
+        now: u64,
+    ) -> Option<(String, u64, Instant, zeroize::Zeroizing<Vec<u8>>)> {
+        let leases = self.leases.lock().await;
+        leases
+            .values()
+            .find(|lease| lease.request == *request && lease.valid(now))
+            .map(|lease| {
+                (
+                    lease.id.clone(),
+                    lease.expires,
+                    lease.deadline,
+                    zeroize::Zeroizing::new(lease.secret.to_vec()),
+                )
+            })
+    }
+
+    async fn find_remembered_grant(
+        &self,
+        request: &AcquireRequest,
+        now: u64,
+    ) -> eyre::Result<Option<RememberedGrant>> {
+        let grants = Arc::clone(&self.grants);
+        let lookup_request = request.clone();
+        let matching = task::spawn_blocking(move || grants.find_matching(&lookup_request, now))
             .await
+            .map_err(|_join| eyre::eyre!("remembered grants lookup failed"))??;
+        Ok(matching.filter(|grant| grant.effective_lease_duration(now).is_some()))
+    }
+
+    async fn resolve_fixture_or_interactive(
+        &self,
+        request: &AcquireRequest,
+        pid: u32,
+        cancel: Arc<AtomicBool>,
+        request_work: &super::work_guard::WorkGuard,
+        fixture_grant: Option<&Arc<super::credential_grant::CredentialGrant>>,
+    ) -> eyre::Result<ApprovalDecision> {
+        let Some(grant) = fixture_grant else {
+            return self
+                .resolve_approval(request, pid, cancel, request_work)
+                .await;
+        };
+        let approved = time::timeout(
+            Duration::from_secs(65),
+            self.approval.fixture_decision(
+                request,
+                pid,
+                cancel,
+                request_work.phase(WorkKind::Approval),
+                Arc::clone(grant),
+            ),
+        )
+        .await
+        .map_err(|_redacted| FailureKind::ApprovalTimedOut)??;
+        eyre::ensure!(
+            matches!(&approved, ApprovalDecision::Shared(shared) if shared.synthetic_fixture() && shared.bound_to(grant)),
+            "bound fixture approval required"
+        );
+        Ok(approved)
+    }
+
+    async fn acquire_from_remembered_grant(
+        &self,
+        request: AcquireRequest,
+        remembered: RememberedGrant,
+        request_work: super::work_guard::WorkGuard,
+        cancel: Arc<AtomicBool>,
+        epoch: u64,
+        gate: OwnedMutexGuard<()>,
+    ) -> eyre::Result<Grant> {
+        eyre::ensure!(
+            !cancel.load(Ordering::SeqCst)
+                && !self.stopping.load(Ordering::SeqCst)
+                && epoch == self.storage.epoch.load(Ordering::SeqCst),
+            FailureKind::RequestCancelled
+        );
+        let bytes = self.read_upstream(&request, &request_work).await?;
+        let approved_at = wire::unix_ms()?;
+        let tick = Instant::now();
+        let lease_duration = remembered
+            .effective_lease_duration(approved_at)
+            .ok_or(FailureKind::ApprovalTimedOut)?;
+        let lease = Lease::new(request, bytes, approved_at, tick, lease_duration)?;
+        eyre::ensure!(
+            lease.valid(wire::unix_ms()?)
+                && !cancel.load(Ordering::SeqCst)
+                && !self.stopping.load(Ordering::SeqCst)
+                && epoch == self.storage.epoch.load(Ordering::SeqCst),
+            "lease expired or cancelled"
+        );
+        self.publish_lease(lease, request_work, cancel, epoch, None, gate)
+            .await
+    }
+
+    async fn persist_remembered_grant(
+        &self,
+        request: AcquireRequest,
+        duration: ApprovalDuration,
+        approved_at: u64,
+        cancel: &Arc<AtomicBool>,
+        epoch: u64,
+    ) -> eyre::Result<()> {
+        if cancel.load(Ordering::SeqCst)
+            || self.stopping.load(Ordering::SeqCst)
+            || epoch != self.storage.epoch.load(Ordering::SeqCst)
+        {
+            return Ok(());
+        }
+        if let Ok(remembered) = RememberedGrant::new(request, duration, approved_at) {
+            let grants = Arc::clone(&self.grants);
+            let persist_now = wire::unix_ms()?;
+            match task::spawn_blocking(move || grants.record(remembered, persist_now)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) | Err(_) => {
+                    tracing::warn!(
+                        "Failed to persist remembered consent grant; active lease remains valid"
+                    );
+                }
+            }
+        }
+        Ok(())
     }
     async fn publish_lease(
         &self,
@@ -290,10 +471,8 @@ impl Engine {
         let mut approved_at = wire::unix_ms()?;
         let mut tick = Instant::now();
         let bytes = match approved {
-            super::approval_decision::ApprovalDecision::DesktopRead => {
-                self.read_upstream(request, request_work).await?
-            }
-            super::approval_decision::ApprovalDecision::Shared(shared) => {
+            ApprovalDecision::DesktopRead(_) => self.read_upstream(request, request_work).await?,
+            ApprovalDecision::Shared(shared) => {
                 let bytes = super::credential_approvals::resolve(Arc::clone(&shared), async {
                     if shared.synthetic_fixture() {
                         super::synthetic_credential_fixture::read(request)
@@ -305,14 +484,14 @@ impl Engine {
                 (approved_at, tick) = shared.resolution_time()?;
                 bytes
             }
-            super::approval_decision::ApprovalDecision::Supplied(bytes) => {
+            ApprovalDecision::Supplied { bytes, .. } => {
                 eyre::ensure!(
                     !bytes.is_empty() && bytes.len() <= MAX_SECRET,
                     "supplied value rejected"
                 );
                 bytes
             }
-            super::approval_decision::ApprovalDecision::Denied => {
+            ApprovalDecision::Denied => {
                 return Err(FailureKind::UserDenied.into());
             }
         };
@@ -429,7 +608,62 @@ impl Engine {
         };
         let _ = retired.await;
         self.retry_cleanup().await;
+        if self.grants.has_expired(now) {
+            let grants = Arc::clone(&self.grants);
+            let _ = task::spawn_blocking(move || grants.prune_expired(now)).await;
+        }
         Ok(())
+    }
+
+    /// List active non-secret remembered consent grants.
+    ///
+    /// # Errors
+    /// Returns an error if the wall clock is unavailable or grant store pruning fails.
+    pub async fn list_remembered_grants(&self) -> eyre::Result<RememberedGrantList> {
+        let now = wire::unix_ms()?;
+        let grants = Arc::clone(&self.grants);
+        let items = task::spawn_blocking(move || grants.list(now))
+            .await
+            .map_err(|_join| eyre::eyre!("remembered grants lookup failed"))??;
+        Ok(RememberedGrantList { grants: items })
+    }
+
+    /// Revoke one remembered grant by UUID, or all remembered grants when `id` is `None`.
+    ///
+    /// Also retires any active cached leases matching the revoked grant scopes so revocation
+    /// takes effect immediately while leaving unrelated one-time leases intact.
+    ///
+    /// # Errors
+    /// Returns an error on invalid UUID, wall-clock failure, or grant store persistence failure.
+    pub async fn revoke_remembered_grants(
+        &self,
+        id: Option<String>,
+    ) -> eyre::Result<RememberedGrantRevokeResult> {
+        let _work = self.activity.phase(WorkKind::Storage);
+        let now = wire::unix_ms()?;
+        let grants = Arc::clone(&self.grants);
+        let revoked_requests = task::spawn_blocking(move || grants.revoke(id.as_deref(), now))
+            .await
+            .map_err(|_join| eyre::eyre!("remembered grants revocation failed"))??;
+        let revoked_count = u64::try_from(revoked_requests.len())?;
+        if !revoked_requests.is_empty() {
+            let retired = {
+                let mut leases = self.leases.lock().await;
+                let ids: Vec<_> = leases
+                    .iter()
+                    .filter(|(_, lease)| revoked_requests.contains(&lease.request))
+                    .map(|(lease_id, _)| lease_id.clone())
+                    .collect();
+                let removed: Vec<_> = ids
+                    .into_iter()
+                    .filter_map(|lease_id| leases.remove(&lease_id))
+                    .collect();
+                self.storage.start_retirement(removed)
+            };
+            let _ = retired.await;
+            self.retry_cleanup().await;
+        }
+        Ok(RememberedGrantRevokeResult { revoked_count })
     }
     async fn retry_cleanup(&self) {
         let retired = {
@@ -448,6 +682,7 @@ impl Engine {
         let now = wire::unix_ms()?;
         let active_leases =
             u64::try_from(leases.values().filter(|lease| lease.valid(now)).count())?;
+        let active_remembered_grants = self.grants.active_count(now)?;
         let pending_cleanup = u64::try_from(pending.len())?;
         let busy = work.counts.iter().any(|count| *count != 0);
         let mut reasons = Vec::new();
@@ -467,6 +702,7 @@ impl Engine {
             running: true,
             shutdown_state_available: true,
             active_leases,
+            active_remembered_grants,
             cleanup_failures: self.storage.failures.load(Ordering::SeqCst),
             active_requests: work.counts[WorkKind::Request as usize],
             queued_requests: work.counts[WorkKind::Queued as usize],
@@ -534,6 +770,44 @@ impl Engine {
         self.activity.close();
         self.stopping.store(true, Ordering::SeqCst);
         self.purge(None).await
+    }
+}
+
+fn approval_policy(
+    approved: &ApprovalDecision,
+    allow_remember: bool,
+) -> eyre::Result<(
+    ApprovalDuration,
+    bool,
+    Option<Arc<super::shared_preview::SharedPreview>>,
+)> {
+    match approved {
+        ApprovalDecision::DesktopRead(duration) => {
+            Ok((*duration, duration.is_remembered() && allow_remember, None))
+        }
+        ApprovalDecision::Supplied { duration, .. } => Ok((*duration, false, None)),
+        ApprovalDecision::Shared(shared) => {
+            Ok((ApprovalDuration::Once15m, false, Some(Arc::clone(shared))))
+        }
+        ApprovalDecision::Denied => Err(FailureKind::UserDenied.into()),
+    }
+}
+
+fn effective_grant_policy(
+    provenance: Option<&Arc<super::shared_preview::SharedPreview>>,
+    decision_duration: ApprovalDuration,
+    should_remember: bool,
+    allow_remember: bool,
+) -> (ApprovalDuration, bool) {
+    if let Some(shared) = provenance {
+        let shared_duration = shared.selected_duration();
+        let remember = shared_duration.is_remembered()
+            && allow_remember
+            && !shared.synthetic_fixture()
+            && !shared.was_manually_supplied();
+        (shared_duration, remember)
+    } else {
+        (decision_duration, should_remember)
     }
 }
 

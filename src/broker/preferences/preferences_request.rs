@@ -1,3 +1,4 @@
+use super::MaxGrantDurationSeconds;
 use super::PreferencesResetScope;
 use super::approval_cooldown_seconds::ApprovalCooldownSeconds;
 use super::preferences_action::PreferencesAction;
@@ -28,10 +29,13 @@ impl PreferencesRequest {
         if let PreferencesAction::Set {
             approve_cooldown_seconds,
             deny_cooldown_seconds,
+            max_grant_duration_seconds,
         } = action
         {
             eyre::ensure!(
-                approve_cooldown_seconds.is_some() || deny_cooldown_seconds.is_some(),
+                approve_cooldown_seconds.is_some()
+                    || deny_cooldown_seconds.is_some()
+                    || max_grant_duration_seconds.is_some(),
                 PreferencesError::NoSettingsSpecified
             );
         }
@@ -59,7 +63,13 @@ impl PreferencesRequest {
             PreferencesAction::Set {
                 approve_cooldown_seconds,
                 deny_cooldown_seconds,
-            } => Self::set(&home, approve_cooldown_seconds, deny_cooldown_seconds),
+                max_grant_duration_seconds,
+            } => Self::set(
+                &home,
+                approve_cooldown_seconds,
+                deny_cooldown_seconds,
+                max_grant_duration_seconds,
+            ),
             PreferencesAction::Reset(scope) => Self::reset(&home, scope),
         }
     }
@@ -87,6 +97,7 @@ impl PreferencesRequest {
         home: &AppHome,
         approve_cooldown_seconds: Option<ApprovalCooldownSeconds>,
         deny_cooldown_seconds: Option<ApprovalCooldownSeconds>,
+        max_grant_duration_seconds: Option<MaxGrantDurationSeconds>,
     ) -> eyre::Result<PreferencesReport> {
         let mut next = Self::load(home)?.unwrap_or_default();
         if let Some(approve) = approve_cooldown_seconds {
@@ -94,6 +105,9 @@ impl PreferencesRequest {
         }
         if let Some(deny) = deny_cooldown_seconds {
             next.approval_cooldowns.deny = deny;
+        }
+        if let Some(max_grant_duration) = max_grant_duration_seconds {
+            next.max_grant_duration = max_grant_duration;
         }
         let changed = next
             .save(home)
@@ -120,10 +134,14 @@ impl PreferencesRequest {
             ));
         };
         let mut next = existing;
-        if scope == PreferencesResetScope::Approve {
+        if scope.resets_approve() {
             next.approval_cooldowns.approve = ApprovalCooldownSeconds::default_approve();
-        } else {
+        }
+        if scope.resets_deny() {
             next.approval_cooldowns.deny = ApprovalCooldownSeconds::default_deny();
+        }
+        if scope.resets_max_grant_duration() {
+            next.max_grant_duration = MaxGrantDurationSeconds::default();
         }
         if next == UserPreferences::default() {
             let changed =

@@ -1,10 +1,12 @@
 use std::env;
 use std::fs;
 use std::sync::Arc;
+use std::time::Duration;
 use std::time::Instant;
 use teamy_broker::broker::engine::Engine;
 use teamy_broker::broker::native_storage::NativeStorage;
 use teamy_broker::broker::server::serve_at;
+use teamy_broker::protocol::LEASE_MILLIS;
 use teamy_broker::protocol::wire;
 use teamy_broker::sdk::Client;
 use tokio::task;
@@ -34,6 +36,7 @@ fn lease(backend: Backend) -> Lease {
         Zeroizing::new(b"SYNTHETIC_SECRET_NEVER_LOG".to_vec()),
         wire::unix_ms().unwrap(),
         Instant::now(),
+        Duration::from_millis(LEASE_MILLIS),
     )
     .unwrap()
 }

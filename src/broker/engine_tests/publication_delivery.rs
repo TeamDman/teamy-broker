@@ -1,5 +1,6 @@
 use super::super::lease_delivery::LeaseDelivery;
 use super::*;
+use crate::protocol::LEASE_MILLIS;
 
 async fn buffered_delivery(engine: &Arc<Engine>, cancel: Arc<AtomicBool>) -> LeaseDelivery {
     let work = engine.activity.request().unwrap();
@@ -8,6 +9,7 @@ async fn buffered_delivery(engine: &Arc<Engine>, cancel: Arc<AtomicBool>) -> Lea
         zeroize::Zeroizing::new(b"synthetic-publication".to_vec()),
         wire::unix_ms().unwrap(),
         Instant::now(),
+        Duration::from_millis(LEASE_MILLIS),
     )
     .unwrap();
     let (finished, completion) = oneshot::channel();
@@ -40,6 +42,7 @@ async fn unacknowledged_delivery_rolls_back_only_its_own_lease() {
         zeroize::Zeroizing::new(b"unrelated-generation".to_vec()),
         wire::unix_ms().unwrap(),
         Instant::now(),
+        Duration::from_millis(LEASE_MILLIS),
     )
     .unwrap();
     let unrelated_id = unrelated.id.clone();

@@ -5,6 +5,8 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use teamy_broker::broker::approval::Approval;
+use teamy_broker::broker::approval_decision::ApprovalDecision;
+use teamy_broker::broker::grants::ApprovalDuration;
 use teamy_broker::broker::work_guard::WorkGuard;
 use teamy_broker::broker::work_kind::WorkKind;
 use teamy_broker::protocol::AcquireRequest;
@@ -19,8 +21,25 @@ pub struct FakeApproval {
     pub denied: bool,
     pub timed_out: bool,
     pub delay: Duration,
+    pub duration: ApprovalDuration,
 }
 impl Approval for FakeApproval {
+    fn decision<'a>(
+        &'a self,
+        request: &'a AcquireRequest,
+        pid: u32,
+        cancel: Arc<AtomicBool>,
+        work: WorkGuard,
+    ) -> Pin<Box<dyn Future<Output = eyre::Result<ApprovalDecision>> + Send + 'a>> {
+        Box::pin(async move {
+            Ok(if self.approve(request, pid, cancel, work).await? {
+                ApprovalDecision::DesktopRead(self.duration)
+            } else {
+                ApprovalDecision::Denied
+            })
+        })
+    }
+
     fn approve<'a>(
         &'a self,
         _request: &'a AcquireRequest,

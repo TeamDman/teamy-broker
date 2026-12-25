@@ -1,4 +1,4 @@
-use crate::protocol::LEASE_MILLIS;
+use crate::protocol::MAX_LEASE_MILLIS;
 use crate::protocol::MAX_SECRET;
 use crate::protocol::wire;
 use std::fmt;
@@ -29,10 +29,10 @@ impl Secret {
         let now = wire::unix_ms()?;
         let wall_remaining = expires
             .checked_sub(now)
-            .filter(|r| *r > 0 && *r <= LEASE_MILLIS)
+            .filter(|r| *r > 0 && *r <= MAX_LEASE_MILLIS)
             .ok_or_else(|| eyre::eyre!("invalid or expired lease"))?;
         eyre::ensure!(
-            broker_remaining > 0 && broker_remaining <= LEASE_MILLIS,
+            broker_remaining > 0 && broker_remaining <= MAX_LEASE_MILLIS,
             "invalid broker lease duration"
         );
         // Subtract the entire local request duration: a conservative bound on transfer delay.
@@ -47,7 +47,7 @@ impl Secret {
             bytes,
             expires,
             deadline: (Instant::now() + Duration::from_millis(remaining))
-                .min(started + Duration::from_millis(LEASE_MILLIS)),
+                .min(started + Duration::from_millis(MAX_LEASE_MILLIS)),
             lease_id,
         })
     }
@@ -84,12 +84,30 @@ mod tests {
         .unwrap_err();
         let _ = Secret::new(
             Zeroizing::new(vec![1]),
-            now + LEASE_MILLIS + 5000,
+            now + MAX_LEASE_MILLIS + 5000,
             "synthetic".into(),
             Instant::now(),
             1000,
         )
         .unwrap_err();
+        let _ = Secret::new(
+            Zeroizing::new(vec![1]),
+            now + 60_000,
+            "synthetic".into(),
+            Instant::now(),
+            MAX_LEASE_MILLIS + 1,
+        )
+        .unwrap_err();
+        let four_hours_ms = 4 * 60 * 60 * 1_000;
+        let extended = Secret::new(
+            Zeroizing::new(vec![1]),
+            now + four_hours_ms,
+            "synthetic".into(),
+            Instant::now(),
+            four_hours_ms,
+        )
+        .unwrap();
+        assert_eq!(extended.expose(<[u8]>::len).unwrap(), 1);
         let mut secret = Secret::new(
             Zeroizing::new(vec![1]),
             now + 1000,

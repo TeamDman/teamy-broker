@@ -51,12 +51,13 @@ fn isolated_homes_configure_independently_and_preserve_partial_updates() {
     assert!(!default_report.changed);
     assert!(default_report.applies_on_next_dialog);
 
-    // Update approve only in first home; deny stays at default 1s.
+    // Update approve only in first home; deny and max_grant_duration stay at defaults.
     let updated = PreferencesRequest::new(
         Some(first.path()),
         PreferencesAction::Set {
             approve_cooldown_seconds: Some(ApprovalCooldownSeconds::try_from(4).unwrap()),
             deny_cooldown_seconds: None,
+            max_grant_duration_seconds: None,
         },
     )
     .unwrap()
@@ -66,6 +67,10 @@ fn isolated_homes_configure_independently_and_preserve_partial_updates() {
     assert!(updated.changed);
     assert_eq!(updated.approve_cooldown_seconds, 4);
     assert_eq!(updated.deny_cooldown_seconds, 1);
+    assert_eq!(
+        updated.max_grant_duration_seconds,
+        MaxGrantDurationSeconds::DEFAULT_SECONDS
+    );
 
     // Re-applying identical value is idempotent.
     let repeat = PreferencesRequest::new(
@@ -73,6 +78,7 @@ fn isolated_homes_configure_independently_and_preserve_partial_updates() {
         PreferencesAction::Set {
             approve_cooldown_seconds: Some(ApprovalCooldownSeconds::try_from(4).unwrap()),
             deny_cooldown_seconds: None,
+            max_grant_duration_seconds: None,
         },
     )
     .unwrap()
@@ -88,6 +94,7 @@ fn isolated_homes_configure_independently_and_preserve_partial_updates() {
         PreferencesAction::Set {
             approve_cooldown_seconds: Some(ApprovalCooldownSeconds::try_from(0).unwrap()),
             deny_cooldown_seconds: Some(ApprovalCooldownSeconds::try_from(2).unwrap()),
+            max_grant_duration_seconds: Some(MaxGrantDurationSeconds::try_from(14_400).unwrap()),
         },
     )
     .unwrap()
@@ -96,6 +103,7 @@ fn isolated_homes_configure_independently_and_preserve_partial_updates() {
     assert!(second_set.changed);
     assert_eq!(second_set.approve_cooldown_seconds, 0);
     assert_eq!(second_set.deny_cooldown_seconds, 2);
+    assert_eq!(second_set.max_grant_duration_seconds, 14_400);
 
     let first_check = PreferencesRequest::new(Some(first.path()), PreferencesAction::Show)
         .unwrap()
@@ -104,10 +112,14 @@ fn isolated_homes_configure_independently_and_preserve_partial_updates() {
     assert_eq!(first_check.approve_cooldown_seconds, 4);
     assert_eq!(first_check.deny_cooldown_seconds, 1);
 
-    // Partial reset on second home resets only approve, keeping deny = 2s.
+    // Partial reset on second home resets approve and deny while keeping max_grant_duration.
     let partial_reset = PreferencesRequest::new(
         Some(second.path()),
-        PreferencesAction::Reset(PreferencesResetScope::Approve),
+        PreferencesAction::Reset(PreferencesResetScope::Selected {
+            approve: true,
+            deny: true,
+            max_grant_duration: false,
+        }),
     )
     .unwrap()
     .invoke()
@@ -115,12 +127,13 @@ fn isolated_homes_configure_independently_and_preserve_partial_updates() {
     assert!(partial_reset.changed);
     assert_eq!(partial_reset.source, PreferencesSource::File);
     assert_eq!(partial_reset.approve_cooldown_seconds, 3);
-    assert_eq!(partial_reset.deny_cooldown_seconds, 2);
+    assert_eq!(partial_reset.deny_cooldown_seconds, 1);
+    assert_eq!(partial_reset.max_grant_duration_seconds, 14_400);
 
     // Resetting the remaining customized field removes preferences.json cleanly.
     let final_reset = PreferencesRequest::new(
         Some(second.path()),
-        PreferencesAction::Reset(PreferencesResetScope::Deny),
+        PreferencesAction::Reset(PreferencesResetScope::MaxGrantDuration),
     )
     .unwrap()
     .invoke()
@@ -142,6 +155,7 @@ fn invalid_preferences_fail_show_validate_set_and_recover_via_full_reset() {
         PreferencesAction::Set {
             approve_cooldown_seconds: Some(ApprovalCooldownSeconds::try_from(2).unwrap()),
             deny_cooldown_seconds: None,
+            max_grant_duration_seconds: None,
         },
         PreferencesAction::Reset(PreferencesResetScope::Approve),
     ] {
@@ -176,6 +190,7 @@ fn failed_atomic_replacement_preserves_original_and_cleans_staging() {
         PreferencesAction::Set {
             approve_cooldown_seconds: Some(ApprovalCooldownSeconds::try_from(5).unwrap()),
             deny_cooldown_seconds: Some(ApprovalCooldownSeconds::try_from(2).unwrap()),
+            max_grant_duration_seconds: None,
         },
     )
     .unwrap()
@@ -193,6 +208,7 @@ fn failed_atomic_replacement_preserves_original_and_cleans_staging() {
         PreferencesAction::Set {
             approve_cooldown_seconds: Some(ApprovalCooldownSeconds::try_from(1).unwrap()),
             deny_cooldown_seconds: None,
+            max_grant_duration_seconds: None,
         },
     )
     .unwrap()
@@ -222,6 +238,7 @@ fn request_construction_rejects_relative_home_and_empty_set_without_io() {
         PreferencesAction::Set {
             approve_cooldown_seconds: None,
             deny_cooldown_seconds: None,
+            max_grant_duration_seconds: None,
         },
     )
     .unwrap_err();

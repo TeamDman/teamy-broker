@@ -4,7 +4,9 @@ use super::approval_dialog_model::DialogUiState;
 use super::approval_window_theme::OwnedMemDc;
 use super::approval_window_theme::WindowFonts;
 use super::approval_window_theme::scale;
+use super::duration_pill_layout::DurationPillLayout;
 use super::identity;
+use crate::broker::grants::ApprovalDuration;
 use std::ptr;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::CreateCompatibleDC;
@@ -53,6 +55,12 @@ struct SupplyMetrics {
     edit: RECT,
 }
 
+struct DurationMetrics {
+    top_divider_y: i32,
+    label: RECT,
+    pills: Vec<DurationPillLayout>,
+}
+
 #[derive(Clone)]
 pub(crate) struct WindowLayout {
     pub dpi: u32,
@@ -65,6 +73,9 @@ pub(crate) struct WindowLayout {
     pub subtitle_rect: RECT,
     pub header_divider_y: i32,
     pub rows: Vec<RowLayout>,
+    pub duration_divider_y: Option<i32>,
+    pub duration_label_rect: Option<RECT>,
+    pub duration_pills: Vec<DurationPillLayout>,
     pub banner_rect: Option<RECT>,
     pub banner_text_rect: Option<RECT>,
     pub supply_divider_y: Option<i32>,
@@ -113,6 +124,7 @@ impl WindowLayout {
             header.bottom_divider_y,
         );
 
+        let duration = layout_duration_selector(hdc, spec, fonts, dpi, width, margin, &mut y);
         let (banner_rect, banner_text_rect) =
             layout_banner(hdc, state, fonts, dpi, width, margin, &mut y);
         let supply = layout_supply(hdc, spec, fonts, dpi, width, margin, content_w, &mut y);
@@ -128,6 +140,15 @@ impl WindowLayout {
         let client_height = button_bottom + scale(16, dpi);
         let footer_bar_rect = rect(0, footer_top, width, client_height);
 
+        let (duration_divider_y, duration_label_rect, duration_pills) = match duration {
+            Some(metrics) => (
+                Some(metrics.top_divider_y),
+                Some(metrics.label),
+                metrics.pills,
+            ),
+            None => (None, None, Vec::new()),
+        };
+
         Self {
             dpi,
             client_width: width,
@@ -139,6 +160,9 @@ impl WindowLayout {
             subtitle_rect: header.subtitle,
             header_divider_y: header.bottom_divider_y,
             rows,
+            duration_divider_y,
+            duration_label_rect,
+            duration_pills,
             banner_rect,
             banner_text_rect,
             supply_divider_y: supply.as_ref().map(|item| item.top_divider_y),
@@ -157,6 +181,14 @@ impl WindowLayout {
             .iter()
             .find(|button| point_in_rect(x, y, button.rect))
             .map(|button| button.kind)
+    }
+
+    #[must_use]
+    pub fn hit_test_duration_pill(&self, x: i32, y: i32) -> Option<ApprovalDuration> {
+        self.duration_pills
+            .iter()
+            .find(|pill| point_in_rect(x, y, pill.rect))
+            .map(|pill| pill.duration)
     }
 }
 
@@ -205,7 +237,16 @@ fn layout_header(
     );
 
     y = headline.bottom + scale(6, dpi);
-    let subtitle_h = measure_wrapped_height(hdc, fonts.subtitle.0, &spec.subtitle, content_w);
+    // Reserve the tallest dynamic subtitle across all offered durations so switching pills never shifts buttons.
+    let mut subtitle_h = measure_wrapped_height(hdc, fonts.subtitle.0, &spec.subtitle, content_w);
+    for option in &spec.duration_options {
+        subtitle_h = subtitle_h.max(measure_wrapped_height(
+            hdc,
+            fonts.subtitle.0,
+            option.subtitle(),
+            content_w,
+        ));
+    }
     let subtitle = rect(margin, y, width - margin, y + subtitle_h);
     let bottom_divider_y = subtitle.bottom + scale(16, dpi);
 
@@ -269,6 +310,72 @@ fn layout_rows(
         });
     }
     (rows, y)
+}
+
+fn layout_duration_selector(
+    hdc: HDC,
+    spec: &ApprovalDialogSpec,
+    fonts: &WindowFonts,
+    dpi: u32,
+    width: i32,
+    margin: i32,
+    y: &mut i32,
+) -> Option<DurationMetrics> {
+    if !spec.show_duration_selector() {
+        return None;
+    }
+    let top_divider_y = *y + scale(12, dpi);
+    let row_top = top_divider_y + scale(12, dpi);
+    let label_col_w = scale(LOGICAL_LABEL_COL, dpi);
+    let pills_left = margin + label_col_w + scale(16, dpi);
+    let pills_right = width - margin;
+    let available_w = (pills_right - pills_left).max(scale(180, dpi));
+
+    let pill_h = scale(28, dpi);
+    let pill_pad_x = scale(11, dpi);
+    let pill_min_w = scale(38, dpi);
+    let pill_gap = scale(6, dpi);
+
+    let mut widths: Vec<i32> = spec
+        .duration_options
+        .iter()
+        .map(|duration| {
+            (measure_single_line(hdc, fonts.button.0, duration.pill_label()).0 + pill_pad_x * 2)
+                .max(pill_min_w)
+        })
+        .collect();
+    let total_gaps =
+        pill_gap * i32::try_from(spec.duration_options.len().saturating_sub(1)).unwrap_or(0);
+    let total_w: i32 = widths.iter().sum::<i32>() + total_gaps;
+    if total_w > available_w && !widths.is_empty() {
+        let count = i32::try_from(widths.len()).unwrap_or(1);
+        let max_each = ((available_w - total_gaps) / count).max(scale(32, dpi));
+        for slot in &mut widths {
+            *slot = (*slot).min(max_each);
+        }
+    }
+
+    let mut cursor_x = pills_left;
+    let mut pills = Vec::with_capacity(spec.duration_options.len());
+    for (&duration, pill_w) in spec.duration_options.iter().zip(widths) {
+        let right = (cursor_x + pill_w).min(pills_right);
+        pills.push(DurationPillLayout {
+            duration,
+            rect: rect(cursor_x, row_top, right, row_top + pill_h),
+            label: duration.pill_label().to_owned(),
+        });
+        cursor_x = right + pill_gap;
+    }
+
+    let label_h = measure_single_line(hdc, fonts.label.0, "Remember").1;
+    let label_top = row_top + (pill_h - label_h).max(0) / 2;
+    let label = rect(margin, label_top, margin + label_col_w, label_top + label_h);
+    *y = row_top + pill_h;
+    Some(DurationMetrics {
+        top_divider_y,
+        label,
+        pills,
+    })
 }
 
 fn layout_banner(
@@ -533,6 +640,46 @@ mod tests {
             footer_note: "Esc closes desktop only. Deny cancels both devices.".into(),
             show_supply_section,
             cooldowns: ApprovalCooldowns::default(),
+            duration_options: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn duration_selector_pills_layout_cleanly_across_dpi_without_shifting_height() {
+        let mut spec = full_spec(false);
+        spec.mode = ApprovalDialogMode::Credential;
+        spec.mode_notice = None;
+        spec.initial_banner = None;
+        spec.duration_options = ApprovalDuration::ALL.to_vec();
+        spec.subtitle = ApprovalDuration::Once15m.subtitle().into();
+
+        for dpi in [96_u32, 120, 144, 192] {
+            let fonts = WindowFonts::for_dpi(dpi);
+            let mut state = DialogUiState::new(&spec, false);
+            let initial = WindowLayout::compute(&spec, &state, dpi, &fonts);
+            assert_eq!(initial.duration_pills.len(), ApprovalDuration::ALL.len());
+            let last_row = initial.rows.last().expect("rows expected");
+            let divider_y = initial.duration_divider_y.expect("divider expected");
+            assert!(last_row.value_rect.bottom < divider_y);
+            for pair in initial.duration_pills.windows(2) {
+                assert!(pair[0].rect.right < pair[1].rect.left);
+                assert_eq!(pair[0].rect.top, pair[1].rect.top);
+            }
+            for pill in &initial.duration_pills {
+                assert!(pill.rect.top > divider_y);
+                assert!(pill.rect.bottom < initial.footer_bar_rect.top);
+                assert!(pill.rect.left >= 0 && pill.rect.right <= initial.client_width);
+                let cx = i32::midpoint(pill.rect.left, pill.rect.right);
+                let cy = i32::midpoint(pill.rect.top, pill.rect.bottom);
+                assert_eq!(initial.hit_test_duration_pill(cx, cy), Some(pill.duration));
+            }
+            assert!(state.select_duration(ApprovalDuration::SevenDays));
+            let after_switch = WindowLayout::compute(&spec, &state, dpi, &fonts);
+            assert_eq!(initial.client_height, after_switch.client_height);
+            assert_eq!(
+                initial.buttons.last().unwrap().rect.top,
+                after_switch.buttons.last().unwrap().rect.top
+            );
         }
     }
 

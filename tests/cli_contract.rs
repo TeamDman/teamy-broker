@@ -1,6 +1,8 @@
 use std::env;
+use std::process::Command;
 use teamy_broker::broker::app_request::AppRequest;
 use teamy_broker::broker::app_request::AutostartAction;
+use teamy_broker::broker::grants::GrantRevokeScope;
 use teamy_broker::broker::purge_scope::PurgeScope;
 use teamy_broker::cli::Cli;
 use teamy_broker::protocol::Request;
@@ -288,6 +290,7 @@ fn config_subcommands_convert_to_preferences_requests_and_reject_invalid_inputs(
             "--app-home",
             "relative-home",
         ],
+        vec!["config", "set", "--max-grant-duration-seconds", "604801"],
     ] {
         let _ = parse(&invalid)
             .unwrap()
@@ -295,4 +298,65 @@ fn config_subcommands_convert_to_preferences_requests_and_reject_invalid_inputs(
             .into_request()
             .expect_err("invalid config request must fail before dispatch");
     }
+}
+
+#[test]
+fn grants_subcommands_convert_to_typed_requests_and_reject_conflicting_or_invalid_ids() {
+    assert!(matches!(
+        parse(&["grants", "list"])
+            .unwrap()
+            .command
+            .into_request()
+            .unwrap(),
+        AppRequest::GrantsList
+    ));
+    assert!(matches!(
+        parse(&["grants", "revoke", "--all"])
+            .unwrap()
+            .command
+            .into_request()
+            .unwrap(),
+        AppRequest::GrantsRevoke(GrantRevokeScope::All)
+    ));
+    let id = uuid::Uuid::new_v4().to_string();
+    let AppRequest::GrantsRevoke(GrantRevokeScope::Grant(grant_id)) =
+        parse(&["grants", "revoke", "--id", &id])
+            .unwrap()
+            .command
+            .into_request()
+            .unwrap()
+    else {
+        panic!("single-grant revoke expected");
+    };
+    assert_eq!(grant_id.as_str(), id);
+
+    for invalid in [
+        vec!["grants", "revoke"],
+        vec!["grants", "revoke", "--all", "--id", &id],
+        vec!["grants", "revoke", "--id", "not-a-uuid"],
+    ] {
+        let _ = parse(&invalid)
+            .unwrap()
+            .command
+            .into_request()
+            .expect_err("invalid grants revoke scope must fail before dispatch");
+    }
+
+    let grants_help = Command::new(env!("CARGO_BIN_EXE_teamy-broker"))
+        .args(["grants", "--help"])
+        .output()
+        .expect("grants --help should run");
+    assert!(grants_help.status.success());
+    let help_text = String::from_utf8(grants_help.stdout).unwrap();
+    assert!(help_text.contains("list"), "{help_text}");
+    assert!(help_text.contains("revoke"), "{help_text}");
+
+    let revoke_help = Command::new(env!("CARGO_BIN_EXE_teamy-broker"))
+        .args(["grants", "revoke", "--help"])
+        .output()
+        .expect("grants revoke --help should run");
+    assert!(revoke_help.status.success());
+    let revoke_text = String::from_utf8(revoke_help.stdout).unwrap();
+    assert!(revoke_text.contains("--all"), "{revoke_text}");
+    assert!(revoke_text.contains("--id"), "{revoke_text}");
 }

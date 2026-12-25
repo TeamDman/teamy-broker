@@ -6,6 +6,7 @@ use std::fmt;
 pub enum PreferencesError {
     RelativeHome,
     CooldownOutOfRange,
+    MaxGrantDurationOutOfRange,
     NoSettingsSpecified,
     AccessDenied,
     ReadFailed,
@@ -23,8 +24,11 @@ impl PreferencesError {
             Self::CooldownOutOfRange => {
                 "Approval and deny cooldowns must be between 0 and 59 seconds"
             }
+            Self::MaxGrantDurationOutOfRange => {
+                "Maximum remembered grant duration must be between 0 and 604800 seconds (7 days)"
+            }
             Self::NoSettingsSpecified => {
-                "Specify at least one preference to update (for example --approve-cooldown-seconds or --deny-cooldown-seconds)"
+                "Specify at least one preference to update (for example --approve-cooldown-seconds, --deny-cooldown-seconds, or --max-grant-duration-seconds)"
             }
             Self::AccessDenied => {
                 "Access denied reading preferences.json. Check file and directory permissions."
@@ -33,9 +37,9 @@ impl PreferencesError {
                 "Could not read preferences.json. Check the file path and any file locks."
             }
             Self::NoResetTargetSpecified => {
-                "Specify --all or select --approve-cooldown, --deny-cooldown, or both."
+                "Specify --all or select at least one of --approve-cooldown, --deny-cooldown, or --max-grant-duration."
             }
-            Self::ConflictingResetTargets => "Use --all alone or select individual cooldowns.",
+            Self::ConflictingResetTargets => "Use --all alone or select individual preferences.",
             Self::InvalidPreferences => {
                 "Preferences file is invalid or uses an unsupported schema; fix it or run `teamy-broker config reset --all`"
             }

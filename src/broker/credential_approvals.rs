@@ -1,4 +1,5 @@
 use super::approval_decision::ApprovalDecision as A;
+use super::grants::ApprovalDuration;
 use super::shared_preview::SharedPreview;
 use super::shared_preview::SharedPreviewHub;
 use crate::platform::native_approval;
@@ -56,7 +57,7 @@ pub async fn resolve(
     loop {
         if shared.outcome().is_some() {
             return match decision(&shared)? {
-                super::approval_decision::ApprovalDecision::Supplied(bytes) => Ok(bytes),
+                super::approval_decision::ApprovalDecision::Supplied { bytes, .. } => Ok(bytes),
                 super::approval_decision::ApprovalDecision::Denied => Err(F::UserDenied.into()),
                 _ => Err(F::ApprovalUnavailable.into()),
             };
@@ -77,7 +78,13 @@ pub fn decision(
     shared: &SharedPreview,
 ) -> eyre::Result<super::approval_decision::ApprovalDecision> {
     match shared.outcome() {
-        Some(D::ApprovedTest) => Ok(shared.take_supply().map_or(A::DesktopRead, A::Supplied)),
+        Some(D::ApprovedTest) => Ok(shared.take_supply().map_or_else(
+            || A::DesktopRead(shared.selected_duration()),
+            |bytes| A::Supplied {
+                bytes,
+                duration: ApprovalDuration::Once15m,
+            },
+        )),
         Some(D::DeniedTest | D::Closed) => Ok(A::Denied),
         Some(D::Cancelled) => Err(F::RequestCancelled.into()),
         Some(D::TimedOut) => Err(F::ApprovalTimedOut.into()),

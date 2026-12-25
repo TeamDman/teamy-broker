@@ -7,6 +7,7 @@ pub mod command;
 pub mod completion_policy;
 pub mod config;
 pub mod global_args;
+pub mod grants;
 pub mod log_format;
 pub mod output;
 pub(crate) mod output_policy;
