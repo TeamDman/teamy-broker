@@ -148,6 +148,19 @@ impl SharedPreviewHub {
             .as_ref()
             .is_some_and(|r| r.snapshot.request_id == id && r.request_provider())
     }
+    /// Atomically claim the upstream provider read with the chosen duration for an exact request ID.
+    ///
+    /// # Panics
+    /// Panics if approval state mutexes are poisoned.
+    pub fn request_provider_with_duration(&self, id: &str, duration: ApprovalDuration) -> bool {
+        self.current
+            .lock()
+            .expect("approval hub lock")
+            .as_ref()
+            .is_some_and(|r| {
+                r.snapshot.request_id == id && r.request_provider_with_duration(duration)
+            })
+    }
     /// # Panics
     /// Panics if approval state mutexes are poisoned.
     pub fn cancel_current(&self) {
@@ -232,7 +245,7 @@ impl SharedPreview {
             return;
         }
         let outcome = self.outcome.lock().expect("approval outcome lock");
-        if outcome.is_none() {
+        if outcome.is_none() && !self.provider_requested.load(Ordering::Acquire) {
             *self.selected_duration.lock().expect("duration lock") = duration;
         }
     }
@@ -266,6 +279,34 @@ impl SharedPreview {
             && self.snapshot.credential.is_some()
             && !self.provider_failed.load(Ordering::Acquire)
             && !self.provider_requested.swap(true, Ordering::AcqRel)
+    }
+    /// Atomically claim the upstream provider read together with the winning consent duration.
+    ///
+    /// Only the caller that transitions `provider_requested` from `false` to `true` records
+    /// `duration`. Synthetic fixtures always clamp to [`ApprovalDuration::Once15m`].
+    ///
+    /// # Panics
+    /// Panics if approval state mutexes are poisoned.
+    pub fn request_provider_with_duration(&self, duration: ApprovalDuration) -> bool {
+        let mut outcome = self.outcome.lock().expect("approval outcome lock");
+        if outcome.is_none() {
+            *outcome = self.terminal();
+        }
+        if outcome.is_none()
+            && self.snapshot.credential.is_some()
+            && !self.provider_failed.load(Ordering::Acquire)
+            && !self.provider_requested.swap(true, Ordering::AcqRel)
+        {
+            let effective = if self.synthetic_fixture() {
+                ApprovalDuration::Once15m
+            } else {
+                duration
+            };
+            *self.selected_duration.lock().expect("duration lock") = effective;
+            true
+        } else {
+            false
+        }
     }
     /// # Panics
     /// Panics if approval state mutexes are poisoned.

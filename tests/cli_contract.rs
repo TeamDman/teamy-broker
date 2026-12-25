@@ -319,6 +319,15 @@ fn grants_subcommands_convert_to_typed_requests_and_reject_conflicting_or_invali
         AppRequest::GrantsRevoke(GrantRevokeScope::All)
     ));
     let id = uuid::Uuid::new_v4().to_string();
+    let AppRequest::GrantsShow(show_id) = parse(&["grants", "show", &id])
+        .unwrap()
+        .command
+        .into_request()
+        .unwrap()
+    else {
+        panic!("single-grant show expected");
+    };
+    assert_eq!(show_id.as_str(), id);
     let AppRequest::GrantsRevoke(GrantRevokeScope::Grant(grant_id)) =
         parse(&["grants", "revoke", "--id", &id])
             .unwrap()
@@ -331,6 +340,7 @@ fn grants_subcommands_convert_to_typed_requests_and_reject_conflicting_or_invali
     assert_eq!(grant_id.as_str(), id);
 
     for invalid in [
+        vec!["grants", "show", "not-a-uuid"],
         vec!["grants", "revoke"],
         vec!["grants", "revoke", "--all", "--id", &id],
         vec!["grants", "revoke", "--id", "not-a-uuid"],
@@ -339,7 +349,7 @@ fn grants_subcommands_convert_to_typed_requests_and_reject_conflicting_or_invali
             .unwrap()
             .command
             .into_request()
-            .expect_err("invalid grants revoke scope must fail before dispatch");
+            .expect_err("invalid grants argument must fail before dispatch");
     }
 
     let grants_help = Command::new(env!("CARGO_BIN_EXE_teamy-broker"))
@@ -349,7 +359,16 @@ fn grants_subcommands_convert_to_typed_requests_and_reject_conflicting_or_invali
     assert!(grants_help.status.success());
     let help_text = String::from_utf8(grants_help.stdout).unwrap();
     assert!(help_text.contains("list"), "{help_text}");
+    assert!(help_text.contains("show"), "{help_text}");
     assert!(help_text.contains("revoke"), "{help_text}");
+
+    let show_help = Command::new(env!("CARGO_BIN_EXE_teamy-broker"))
+        .args(["grants", "show", "--help"])
+        .output()
+        .expect("grants show --help should run");
+    assert!(show_help.status.success());
+    let show_text = String::from_utf8(show_help.stdout).unwrap();
+    assert!(show_text.to_lowercase().contains("id"), "{show_text}");
 
     let revoke_help = Command::new(env!("CARGO_BIN_EXE_teamy-broker"))
         .args(["grants", "revoke", "--help"])

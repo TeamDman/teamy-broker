@@ -27,10 +27,12 @@ final class PhoneConnection implements AutoCloseable {
     private void validate(JSONObject reply,long expected)throws Exception {
         if(reply.length()!=6||reply.getInt("version")!=1||!reply.getString("scope").equals(PhoneIdentity.SCOPE)||!reply.getString("session_id").equals(session)||reply.getLong("sequence")!=expected)throw new Exception("approval protocol rejected");
     }
-    JSONObject exchange(String id,String decision)throws Exception {return exchange(id,decision,null);}
-    JSONObject exchange(String id,String decision,byte[] value)throws Exception {
+    JSONObject exchange(String id,String decision)throws Exception {return exchange(id,decision,null,null);}
+    JSONObject exchange(String id,String decision,byte[] value)throws Exception {return exchange(id,decision,value,null);}
+    JSONObject exchange(String id,String decision,byte[] value,Long durationSeconds)throws Exception {
         long next=Math.addExact(sequence,1);String operation=value!=null?"supply":id==null?"poll":"decide";
         JSONObject request=new JSONObject().put("version",1).put("scope",PhoneIdentity.SCOPE).put("session_id",session).put("sequence",next).put("operation",operation).put("request_id",id==null?JSONObject.NULL:id).put("decision",decision==null?JSONObject.NULL:decision);
+        if(durationSeconds!=null&&"decide".equals(operation)&&"approve".equals(decision)){request.put("duration_seconds",durationSeconds.longValue());}
         byte[] bytes=null;OperationDeadline limit=null,outbound=null;
         ConnectionFailure.Phase phase=ConnectionFailure.Phase.EXCHANGE_WRITE;
         try{

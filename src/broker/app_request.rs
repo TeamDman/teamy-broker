@@ -1,3 +1,4 @@
+use super::grants::GrantId;
 use super::grants::GrantRevokeScope;
 use super::lease_id::LeaseId;
 use super::pairing_attempt_id::PairingAttemptId;
@@ -36,6 +37,7 @@ pub enum AppRequest {
     StopForce,
     Purge(PurgeScope),
     GrantsList,
+    GrantsShow(GrantId),
     GrantsRevoke(GrantRevokeScope),
     Cleanup(LeaseId),
     PreviewProposal,

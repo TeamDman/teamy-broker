@@ -202,7 +202,7 @@ async fn session(
         "approval-preview" => {
             return super::approval_preview_session::execute(&mut pipe, &engine, &peer).await;
         }
-        "grants-list" | "grants-revoke" => {
+        "grants-list" | "grants-show" | "grants-revoke" => {
             return super::grants_session::execute(&mut pipe, &engine, &peer, &request).await;
         }
         "acquire" | "acquire-fixture" => {

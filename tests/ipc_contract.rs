@@ -318,6 +318,32 @@ async fn real_windows_pipe_variable_lease_remembered_grants_list_revoke_and_rest
             .contains("SYNTHETIC_SECRET")
     );
 
+    let detail = client
+        .show_remembered_grant(summary.id.to_uppercase())
+        .await
+        .unwrap();
+    assert_eq!(detail.id, summary.id);
+    assert_eq!(detail.account, req.account);
+    assert_eq!(detail.secret_ref, req.secret_ref);
+    assert_eq!(detail.requesting_app, req.requesting_app);
+    assert_eq!(detail.destination, req.destination);
+    assert_eq!(detail.purpose, req.purpose);
+    assert_eq!(detail.backend, Backend::Memory);
+    assert_eq!(detail.lease_duration_millis, 4 * 60 * 60 * 1_000);
+    assert_eq!(detail.created_unix_ms, summary.created_unix_ms);
+    assert_eq!(detail.expires_unix_ms, summary.expires_unix_ms);
+    assert!(detail.remaining_secs > 3 * 60 * 60);
+    assert!(
+        !facet_json::to_string(&detail)
+            .unwrap()
+            .contains("SYNTHETIC_SECRET")
+    );
+    let missing_err = client
+        .show_remembered_grant(uuid::Uuid::new_v4().to_string())
+        .await
+        .unwrap_err();
+    assert!(missing_err.to_string().contains("not found"));
+
     client.stop_force().await.unwrap();
     server.await.unwrap().unwrap();
 

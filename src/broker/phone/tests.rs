@@ -7,7 +7,11 @@ use crate::broker::approval::Approval;
 use crate::broker::approval_decision::ApprovalDecision;
 use crate::broker::credential_grant::CredentialGrant;
 use crate::broker::engine::Engine;
+use crate::broker::grants::ApprovalDuration;
+use crate::broker::grants::GrantStore;
 use crate::broker::lease::Lease;
+use crate::broker::preferences::MaxGrantDurationSeconds;
+use crate::broker::preferences::UserPreferences;
 use crate::broker::publication_gate::PublicationGate;
 use crate::broker::server;
 use crate::broker::shared_preview::SharedPreviewHub;
@@ -15,6 +19,7 @@ use crate::broker::synthetic_credential_fixture;
 use crate::broker::synthetic_credential_fixture::INPUT;
 use crate::broker::synthetic_credential_fixture::PROVIDER;
 use crate::broker::work_guard::WorkGuard;
+use crate::paths::AppHome;
 use crate::platform::pipe_security;
 use crate::protocol::AcquireRequest;
 use crate::protocol::ApprovalPreviewDisposition;
@@ -81,8 +86,10 @@ impl Fixture {
     pub(super) fn controller(&self) -> Arc<Controller> {
         let store = Store(self.0.clone());
         let record = store.load().unwrap();
+        let preferences_home = self.0.parent().map(|dir| AppHome(dir.to_path_buf()));
         Arc::new(Controller {
             store,
+            preferences_home,
             hub: PreviewHub::Isolated(Arc::clone(&self.1)),
             credential_hub: PreviewHub::Isolated(Arc::new(SharedPreviewHub::default())),
             record: Mutex::new(record),
@@ -174,6 +181,7 @@ fn strict_scope_version_sequence_session_and_preview_allowlist() {
         operation: "poll".into(),
         request_id: None,
         decision: None,
+        duration_seconds: None,
     };
     message.validate("session", 1).unwrap();
     drop(message.validate("another-session", 1).unwrap_err());
@@ -240,6 +248,7 @@ async fn send(
         operation: if id.is_some() { "decide" } else { "poll" }.into(),
         request_id: id,
         decision: decision.map(str::to_string),
+        duration_seconds: None,
     };
     wire::write(tls, &message).await?;
     tls.flush().await?;
@@ -628,6 +637,7 @@ async fn request_bound_supply_binary_tls_frame_and_one_use_permission() -> eyre:
         operation: "supply".into(),
         request_id: Some(pending.request_id.clone()),
         decision: None,
+        duration_seconds: None,
     };
     wire::write(&mut tls, &message).await?;
     wire::write_secret(&mut tls, b"synthetic-tls-value").await?;
@@ -913,6 +923,7 @@ async fn idle_scheduling_slack_does_not_allow_slow_partial_frames() -> eyre::Res
             operation: "poll".into(),
             request_id: None,
             decision: None,
+            duration_seconds: None,
         },
     )
     .await?;
@@ -992,6 +1003,7 @@ async fn slow_authorized_tls_supply_and_graceful_reconnect_keep_deadlines_and_se
         operation: "supply".into(),
         request_id: Some(id.clone()),
         decision: None,
+        duration_seconds: None,
     };
     let reply: message::Reply = time::timeout(super::timing::CLIENT_EXCHANGE, async {
         wire::write(&mut tls, &supply).await?;
@@ -1068,6 +1080,7 @@ async fn slow_exchange_never_renews_request_deadline_or_accepts_cancelled_supply
             operation: "supply".into(),
             request_id: Some(hello.pending.unwrap().request_id),
             decision: None,
+            duration_seconds: None,
         };
         let (exchange, ()) = tokio::join!(
             async {
@@ -1337,4 +1350,389 @@ fn pairing_transport_diagnostic_keeps_only_numeric_kind_and_elapsed() {
     let secret = "secret-session-code";
     c.transport_failure(&IoError::new(ErrorKind::ConnectionAborted, secret));
     assert!(!format!("{:?}", c.status().unwrap()).contains(secret));
+}
+
+#[test]
+fn legacy_decide_payload_omitting_duration_defaults_to_once_15m_and_rejects_bad_values() {
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let legacy = format!(
+        r#"{{"version":1,"scope":"{SCOPE}","session_id":"session","sequence":1,"operation":"decide","request_id":"{request_id}","decision":"approve"}}"#
+    );
+    let parsed = Message::from_json(&legacy).unwrap();
+    parsed.validate("session", 1).unwrap();
+    assert_eq!(parsed.duration_seconds, None);
+    assert_eq!(parsed.explicit_approval_duration().unwrap(), None);
+
+    let explicit_null = format!(
+        r#"{{"version":1,"scope":"{SCOPE}","session_id":"session","sequence":1,"operation":"decide","request_id":"{request_id}","decision":"approve","duration_seconds":null}}"#
+    );
+    let parsed_null = Message::from_json(&explicit_null).unwrap();
+    parsed_null.validate("session", 1).unwrap();
+    assert_eq!(parsed_null.duration_seconds, None);
+
+    for duration in ApprovalDuration::ALL {
+        let message = Message {
+            version: 1,
+            scope: SCOPE.into(),
+            session_id: "session".into(),
+            sequence: 1,
+            operation: "decide".into(),
+            request_id: Some(request_id.clone()),
+            decision: Some("approve".into()),
+            duration_seconds: Some(duration.consent_secs()),
+        };
+        message.validate("session", 1).unwrap();
+        assert_eq!(
+            message.explicit_approval_duration().unwrap(),
+            Some(duration)
+        );
+    }
+
+    for invalid_secs in [0_u64, 60, 899, 1_234, 604_801] {
+        let invalid = Message {
+            version: 1,
+            scope: SCOPE.into(),
+            session_id: "session".into(),
+            sequence: 1,
+            operation: "decide".into(),
+            request_id: Some(request_id.clone()),
+            decision: Some("approve".into()),
+            duration_seconds: Some(invalid_secs),
+        };
+        drop(invalid.validate("session", 1).unwrap_err());
+    }
+
+    for (operation, id, decision) in [
+        ("poll", None, None),
+        ("supply", Some(request_id.clone()), None),
+        ("decide", Some(request_id.clone()), Some("deny".into())),
+        ("decide", Some(request_id.clone()), Some("cancel".into())),
+    ] {
+        let invalid = Message {
+            version: 1,
+            scope: SCOPE.into(),
+            session_id: "session".into(),
+            sequence: 1,
+            operation: operation.into(),
+            request_id: id,
+            decision,
+            duration_seconds: Some(3_600),
+        };
+        drop(invalid.validate("session", 1).unwrap_err());
+    }
+
+    for bad_json in [
+        format!(
+            r#"{{"version":1,"scope":"{SCOPE}","session_id":"session","sequence":1,"operation":"decide","request_id":"{request_id}","decision":"approve","duration_seconds":"3600"}}"#
+        ),
+        format!(
+            r#"{{"version":1,"scope":"{SCOPE}","session_id":"session","sequence":1,"operation":"decide","request_id":"{request_id}","decision":"approve","duration_seconds":-1}}"#
+        ),
+        format!(
+            r#"{{"version":1,"scope":"{SCOPE}","session_id":"session","sequence":1,"operation":"decide","request_id":"{request_id}","decision":"approve","duration_seconds":3600.5}}"#
+        ),
+        format!(
+            r#"{{"version":1,"scope":"{SCOPE}","session_id":"session","sequence":1,"operation":"decide","request_id":"{request_id}","decision":"approve","duration_seconds":true}}"#
+        ),
+    ] {
+        drop(Message::from_json(&bad_json).unwrap_err());
+    }
+}
+
+async fn send_decide_with_duration(
+    tls: &mut TlsStream<TcpStream>,
+    session: &str,
+    sequence: u64,
+    id: &str,
+    decision: &str,
+    duration_seconds: Option<u64>,
+) -> eyre::Result<message::Reply> {
+    let message = message::Message {
+        version: 1,
+        scope: SCOPE.into(),
+        session_id: session.into(),
+        sequence,
+        operation: "decide".into(),
+        request_id: Some(id.to_owned()),
+        decision: Some(decision.to_owned()),
+        duration_seconds,
+    };
+    wire::write(tls, &message).await?;
+    tls.flush().await?;
+    wire::read(tls).await
+}
+
+#[tokio::test]
+async fn phone_approval_duration_persists_remembered_grant_and_enforces_cap_over_tls()
+-> eyre::Result<()> {
+    let fixture = Fixture::new();
+    let dir = fixture.0.parent().unwrap();
+    let prefs = UserPreferences {
+        max_grant_duration: MaxGrantDurationSeconds::try_from(14_400).unwrap(),
+        ..UserPreferences::default()
+    };
+    let home = AppHome(dir.to_path_buf());
+    prefs.save(&home)?;
+
+    let controller = fixture.controller();
+    controller.arm()?;
+    let initial = controller.record()?.unwrap();
+    let (cert, key) = phone();
+    controller.enroll(&initial.generation, &cert)?;
+    *controller.pair_until.lock().unwrap() = None;
+
+    let request = AcquireRequest {
+        account: "Synthetic".into(),
+        secret_ref: "op://Synthetic/Phone/token".into(),
+        requesting_app: "synthetic-phone-app".into(),
+        purpose: "synthetic remembered phone approval".into(),
+        destination: "https://phone.example.invalid/dummy".into(),
+        backend: Backend::Memory,
+    };
+    controller.authorize_once(request.clone(), false)?;
+    let granted = controller.claim_permission(&request)?.unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let shared = granted.begin(request.clone(), 42, Arc::clone(&cancel))?;
+
+    let store_path = dir.join("grants-v1.dpapi");
+    let storage = Arc::new(credential_support::fake_storage::FakeStorage::default());
+    let adapter = Arc::new(credential_support::fake_adapter::FakeAdapter::default());
+    let engine = Arc::new(
+        Engine::new(
+            Arc::<credential_support::fake_adapter::FakeAdapter>::clone(&adapter),
+            Arc::new(granted_approval::SharedApproval(Arc::clone(&shared))),
+            storage,
+        )
+        .with_grant_store(Arc::new(GrantStore::at_path(store_path.clone())?)),
+    );
+
+    let (mut tls, task) = connect(
+        Arc::clone(&controller),
+        controller.record()?.unwrap(),
+        cert,
+        key,
+    )
+    .await?;
+    let hello: message::Reply = wire::read(&mut tls).await?;
+    let pending = hello.pending.unwrap();
+    assert_eq!(
+        pending.credential.unwrap().max_grant_duration_seconds,
+        Some(14_400)
+    );
+
+    // Exceeding configured 4h cap must fail closed without resolving or requesting upstream read.
+    let rejected = send_decide_with_duration(
+        &mut tls,
+        &hello.session_id,
+        1,
+        &pending.request_id,
+        "approve",
+        Some(86_400),
+    )
+    .await?;
+    assert_eq!(rejected.accepted, Some(false));
+    assert!(!shared.provider_requested.load(Ordering::Acquire));
+
+    // Selecting 4h (within cap) starts desktop read and persists remembered consent.
+    let acquire_engine = Arc::clone(&engine);
+    let acquire_request = request.clone();
+    let acquire_task =
+        tokio::spawn(async move { acquire_engine.acquire(acquire_request, 42, cancel).await });
+    let accepted = send_decide_with_duration(
+        &mut tls,
+        &hello.session_id,
+        2,
+        &pending.request_id,
+        "approve",
+        Some(14_400),
+    )
+    .await?;
+    assert_eq!(accepted.accepted, Some(true));
+
+    let grant = acquire_task.await??;
+    let now = wire::unix_ms()?;
+    assert!(grant.expires > now + LEASE_MILLIS);
+    assert!(grant.expires <= now + 14_400 * 1_000 + 1_000);
+    assert_eq!(adapter.calls.load(Ordering::SeqCst), 1);
+
+    let status = engine.status().await?;
+    assert_eq!(status.active_leases, 1);
+    assert_eq!(status.active_remembered_grants, 1);
+
+    let listed = engine.list_remembered_grants().await?;
+    assert_eq!(listed.grants.len(), 1);
+    let detail = engine
+        .show_remembered_grant(listed.grants[0].id.clone())
+        .await?
+        .unwrap();
+    assert_eq!(detail.backend, Backend::Memory);
+    assert_eq!(detail.lease_duration_millis, 14_400 * 1_000);
+    assert_eq!(detail.account, request.account);
+
+    // Reloading GrantStore confirms DPAPI persistence matches desktop approvals identically.
+    let reloaded = GrantStore::at_path(store_path)?;
+    assert_eq!(reloaded.active_count(wire::unix_ms()?)?, 1);
+
+    drop(tls);
+    drop(task.await?.unwrap_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn phone_rejects_duration_on_preview_and_synthetic_fixture() -> eyre::Result<()> {
+    let fixture = Fixture::new();
+    let controller = fixture.controller();
+    controller.arm()?;
+    let initial = controller.record()?.unwrap();
+    let (cert, key) = phone();
+    controller.enroll(&initial.generation, &cert)?;
+    *controller.pair_until.lock().unwrap() = None;
+
+    // 1. No-vault preview rejects any explicit duration_seconds.
+    let preview = fixture.1.begin(Arc::new(AtomicBool::new(false)))?;
+    let (mut tls, task) = connect(
+        Arc::clone(&controller),
+        controller.record()?.unwrap(),
+        cert.clone(),
+        key.clone(),
+    )
+    .await?;
+    let hello: message::Reply = wire::read(&mut tls).await?;
+    let preview_id = hello.pending.unwrap().request_id;
+    let rejected_preview = send_decide_with_duration(
+        &mut tls,
+        &hello.session_id,
+        1,
+        &preview_id,
+        "approve",
+        Some(900),
+    )
+    .await?;
+    assert_eq!(rejected_preview.accepted, Some(false));
+    assert!(preview.outcome().is_none());
+    fixture
+        .1
+        .decide(&preview_id, ApprovalPreviewDisposition::DeniedTest)?;
+    drop(tls);
+    drop(task.await?.unwrap_err());
+
+    // 2. Synthetic fixture omits max_grant_duration_seconds and rejects explicit durations.
+    let fixture_req = synthetic_credential_fixture::request();
+    controller.authorize_fixture(fixture_req.clone())?;
+    let fixture_grant = controller.claim_fixture_permission(&fixture_req)?;
+    let fixture_shared = fixture_grant.begin(fixture_req, 1, Arc::new(AtomicBool::new(false)))?;
+    let (mut tls, task) = connect(
+        Arc::clone(&controller),
+        controller.record()?.unwrap(),
+        cert,
+        key,
+    )
+    .await?;
+    let hello: message::Reply = wire::read(&mut tls).await?;
+    let pending_fixture = hello.pending.unwrap();
+    assert_eq!(
+        pending_fixture
+            .credential
+            .as_ref()
+            .unwrap()
+            .max_grant_duration_seconds,
+        None
+    );
+    assert!(!facet_json::to_string(&pending_fixture)?.contains("max_grant_duration_seconds"));
+    let rejected_fixture = send_decide_with_duration(
+        &mut tls,
+        &hello.session_id,
+        1,
+        &pending_fixture.request_id,
+        "approve",
+        Some(3_600),
+    )
+    .await?;
+    assert_eq!(rejected_fixture.accepted, Some(false));
+    assert!(!fixture_shared.provider_requested.load(Ordering::Acquire));
+    fixture_shared.resolve(ApprovalPreviewDisposition::DeniedTest);
+    drop(tls);
+    drop(task.await?.unwrap_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn manual_supply_overrides_phone_selected_duration_and_never_remembers() -> eyre::Result<()> {
+    let fixture = Fixture::new();
+    let dir = fixture.0.parent().unwrap();
+    let controller = fixture.controller();
+    controller.arm()?;
+    let initial = controller.record()?.unwrap();
+    let (cert, key) = phone();
+    controller.enroll(&initial.generation, &cert)?;
+    *controller.pair_until.lock().unwrap() = None;
+
+    // Phone approves 4h, then manually supplies bytes before provider finishes -> 15m lease, 0 remembered grants.
+    let request = AcquireRequest {
+        account: "Synthetic".into(),
+        secret_ref: "op://Synthetic/SupplyOverride/token".into(),
+        requesting_app: "synthetic-supply-app".into(),
+        purpose: "synthetic manual supply override".into(),
+        destination: "https://supply.example.invalid/dummy".into(),
+        backend: Backend::Memory,
+    };
+    controller.authorize_once(request.clone(), true)?;
+    let supply_grant = controller.claim_permission(&request)?.unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let shared = supply_grant.begin(request.clone(), 7, Arc::clone(&cancel))?;
+    let slow_adapter = Arc::new(credential_support::fake_adapter::FakeAdapter::default());
+    let engine = Arc::new(
+        Engine::new(
+            slow_adapter,
+            Arc::new(granted_approval::SharedApproval(Arc::clone(&shared))),
+            Arc::new(credential_support::fake_storage::FakeStorage::default()),
+        )
+        .with_grant_store(Arc::new(GrantStore::at_path(
+            dir.join("supply-grants.dpapi"),
+        )?)),
+    );
+    let (mut tls, task) = connect(
+        Arc::clone(&controller),
+        controller.record()?.unwrap(),
+        cert,
+        key,
+    )
+    .await?;
+    let hello: message::Reply = wire::read(&mut tls).await?;
+    let supply_id = hello.pending.unwrap().request_id;
+    let accepted = send_decide_with_duration(
+        &mut tls,
+        &hello.session_id,
+        1,
+        &supply_id,
+        "approve",
+        Some(14_400),
+    )
+    .await?;
+    assert_eq!(accepted.accepted, Some(true));
+    assert_eq!(shared.selected_duration(), ApprovalDuration::FourHours);
+    let supply_msg = message::Message {
+        version: 1,
+        scope: SCOPE.into(),
+        session_id: hello.session_id.clone(),
+        sequence: 2,
+        operation: "supply".into(),
+        request_id: Some(supply_id),
+        decision: None,
+        duration_seconds: None,
+    };
+    wire::write(&mut tls, &supply_msg).await?;
+    wire::write_secret(&mut tls, b"synthetic-manual-value").await?;
+    let supply_reply: message::Reply = wire::read(&mut tls).await?;
+    assert_eq!(supply_reply.accepted, Some(true));
+    assert_eq!(shared.selected_duration(), ApprovalDuration::Once15m);
+
+    let lease = engine.acquire(request, 7, cancel).await?;
+    let now = wire::unix_ms()?;
+    assert!(lease.expires <= now + LEASE_MILLIS + 1_000);
+    assert_eq!(engine.status().await?.active_remembered_grants, 0);
+
+    drop(tls);
+    drop(task.await?.unwrap_err());
+    Ok(())
 }

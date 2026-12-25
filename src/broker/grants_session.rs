@@ -30,6 +30,19 @@ pub(super) async fn execute(
             }
             Ok(())
         }
+        "grants-show" => {
+            let id = request
+                .lease_id
+                .clone()
+                .ok_or_else(|| eyre::eyre!("missing grant ID"))?;
+            match engine.show_remembered_grant(id).await? {
+                Some(detail) => {
+                    wire::write(pipe, &Response::code("grants-show")).await?;
+                    wire::write(pipe, &detail).await
+                }
+                None => wire::write(pipe, &Response::code("not_found")).await,
+            }
+        }
         "grants-revoke" => {
             let result = engine
                 .revoke_remembered_grants(request.lease_id.clone())

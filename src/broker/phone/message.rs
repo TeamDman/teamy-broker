@@ -1,3 +1,4 @@
+use crate::broker::grants::ApprovalDuration;
 use crate::protocol::SharedPreviewSnapshot;
 use facet::Facet;
 use std::fmt::Debug;
@@ -12,6 +13,8 @@ pub(super) struct Message {
     pub operation: String,
     pub request_id: Option<String>,
     pub decision: Option<String>,
+    #[facet(default)]
+    pub duration_seconds: Option<u64>,
 }
 impl Debug for Message {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
@@ -29,7 +32,9 @@ impl Message {
         );
         match self.operation.as_str() {
             "poll" => eyre::ensure!(
-                self.request_id.is_none() && self.decision.is_none(),
+                self.request_id.is_none()
+                    && self.decision.is_none()
+                    && self.duration_seconds.is_none(),
                 "phone protocol rejected"
             ),
             "supply" => {
@@ -38,7 +43,10 @@ impl Message {
                         .as_deref()
                         .ok_or_else(|| eyre::eyre!("missing request ID"))?,
                 )?;
-                eyre::ensure!(self.decision.is_none(), "phone operation rejected");
+                eyre::ensure!(
+                    self.decision.is_none() && self.duration_seconds.is_none(),
+                    "phone operation rejected"
+                );
             }
             "decide" => {
                 uuid::Uuid::parse_str(
@@ -46,17 +54,36 @@ impl Message {
                         .as_deref()
                         .ok_or_else(|| eyre::eyre!("missing preview ID"))?,
                 )?;
-                eyre::ensure!(
-                    matches!(
-                        self.decision.as_deref(),
-                        Some("approve" | "deny" | "cancel")
-                    ),
-                    "phone operation rejected"
-                );
+                match self.decision.as_deref() {
+                    Some("approve") => {
+                        if let Some(secs) = self.duration_seconds {
+                            let _ = ApprovalDuration::from_consent_secs(secs)?;
+                        }
+                    }
+                    Some("deny" | "cancel") => {
+                        eyre::ensure!(self.duration_seconds.is_none(), "phone operation rejected");
+                    }
+                    _ => return Err(eyre::eyre!("phone operation rejected")),
+                }
             }
             _ => return Err(eyre::eyre!("phone operation rejected")),
         }
         Ok(())
+    }
+
+    /// Return the explicitly requested duration preset, or `None` when omitted (defaulting to `Once15m`).
+    pub fn explicit_approval_duration(&self) -> eyre::Result<Option<ApprovalDuration>> {
+        self.duration_seconds
+            .map(ApprovalDuration::from_consent_secs)
+            .transpose()
+    }
+
+    /// Decode an incoming JSON message strictly so `duration_seconds` cannot coerce from strings,
+    /// negatives, or floats.
+    pub fn from_json(value: &str) -> eyre::Result<Self> {
+        let decoded: super::message_read_model::MessageReadModel =
+            facet_json::from_str(value).map_err(|_redacted| eyre::eyre!("invalid metadata"))?;
+        decoded.into_message()
     }
 }
 #[derive(Facet, Debug)]

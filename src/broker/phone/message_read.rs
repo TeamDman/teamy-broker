@@ -53,5 +53,5 @@ async fn frame<R: AsyncRead + Unpin>(stream: &mut R, first: u8) -> eyre::Result<
     let mut bytes = zeroize::Zeroizing::new(vec![0; length]);
     stream.read_exact(&mut bytes).await?;
     let value = str::from_utf8(&bytes).map_err(|_redacted| eyre::eyre!("invalid metadata"))?;
-    facet_json::from_str(value).map_err(|_redacted| eyre::eyre!("invalid metadata"))
+    Message::from_json(value)
 }

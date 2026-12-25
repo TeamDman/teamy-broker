@@ -34,6 +34,7 @@ fn context(supply: bool) -> CredentialContext {
         connected_process_id: 1,
         provider_state: "idle".into(),
         synthetic_fixture: false,
+        max_grant_duration_seconds: None,
     }
 }
 #[test]

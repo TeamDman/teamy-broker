@@ -3,6 +3,7 @@ use crate::protocol::AcquireRequest;
 use crate::protocol::Backend;
 use crate::protocol::MAX_LEASE_MILLIS;
 use crate::protocol::MAX_REMEMBER_DURATION_SECS;
+use crate::protocol::RememberedGrantDetail;
 use crate::protocol::RememberedGrantSummary;
 use facet::Facet;
 use std::fmt::Debug;
@@ -136,6 +137,27 @@ impl RememberedGrant {
                 .expires_unix_ms
                 .saturating_sub(now_unix_ms)
                 .div_ceil(1_000),
+        }
+    }
+
+    /// Build the full non-secret metadata record for `grants show`.
+    #[must_use]
+    pub fn to_detail(&self, now_unix_ms: u64) -> RememberedGrantDetail {
+        RememberedGrantDetail {
+            id: self.id.clone(),
+            requesting_app: self.request.requesting_app.clone(),
+            account: self.request.account.clone(),
+            secret_ref: self.request.secret_ref.clone(),
+            destination: self.request.destination.clone(),
+            purpose: self.request.purpose.clone(),
+            backend: self.request.backend.clone(),
+            created_unix_ms: self.created_unix_ms,
+            expires_unix_ms: self.expires_unix_ms,
+            remaining_secs: self
+                .expires_unix_ms
+                .saturating_sub(now_unix_ms)
+                .div_ceil(1_000),
+            lease_duration_millis: self.lease_duration_millis,
         }
     }
 }

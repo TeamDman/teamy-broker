@@ -342,8 +342,7 @@ fn activate_button(hwnd: HWND, runtime: &WindowRuntime<'_>, kind: ApprovalButton
         match kind {
             ApprovalButtonKind::Approve if shared.is_credential() => {
                 let selected_duration = runtime.inner.borrow().ui.selected_duration;
-                shared.set_selected_duration(selected_duration);
-                shared.request_provider();
+                shared.request_provider_with_duration(selected_duration);
                 update_after_provider_request(runtime, shared);
                 invalidate(hwnd);
                 should_close = false;

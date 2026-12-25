@@ -70,6 +70,11 @@ if ($LASTEXITCODE) { throw 'Lifecycle diagnostics compile failed' }
 & java -cp $out dev.teamy.broker.dummy.PairingDiagnosticsTest
 if ($LASTEXITCODE) { throw 'Lifecycle diagnostic redaction failed' }
 
+& javac -d $out (Join-Path $root 'src/dev/teamy/broker/dummy/ApprovalDuration.java') (Join-Path $root 'tests/ApprovalDurationTest.java')
+if ($LASTEXITCODE) { throw 'Approval duration compile failed' }
+& java -cp $out dev.teamy.broker.dummy.ApprovalDurationTest
+if ($LASTEXITCODE) { throw 'Approval duration contract failed' }
+
 & javac -d $out (Join-Path $root 'src/dev/teamy/broker/dummy/PairingDiagnostics.java') (Join-Path $root 'src/dev/teamy/broker/dummy/PairingBudget.java') (Join-Path $root 'src/dev/teamy/broker/dummy/PairingTiming.java') (Join-Path $root 'tests/PairingBudgetTest.java')
 if ($LASTEXITCODE) { throw 'Pairing timing compile failed' }
 & java -cp $out dev.teamy.broker.dummy.PairingBudgetTest

@@ -30,6 +30,7 @@ use windows_sys::Win32::UI::Shell::NIF_MESSAGE;
 use windows_sys::Win32::UI::Shell::NIF_TIP;
 use windows_sys::Win32::UI::Shell::NIM_ADD;
 use windows_sys::Win32::UI::Shell::NIM_DELETE;
+use windows_sys::Win32::UI::Shell::NIM_MODIFY;
 use windows_sys::Win32::UI::Shell::NOTIFYICONDATAW;
 use windows_sys::Win32::UI::Shell::Shell_NotifyIconW;
 use windows_sys::Win32::UI::WindowsAndMessaging::AppendMenuW;
@@ -46,6 +47,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetMessageW;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW;
 use windows_sys::Win32::UI::WindowsAndMessaging::HICON;
+use windows_sys::Win32::UI::WindowsAndMessaging::KillTimer;
 use windows_sys::Win32::UI::WindowsAndMessaging::MF_BYCOMMAND;
 use windows_sys::Win32::UI::WindowsAndMessaging::MF_CHECKED;
 use windows_sys::Win32::UI::WindowsAndMessaging::MF_GRAYED;
@@ -58,6 +60,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::PostQuitMessage;
 use windows_sys::Win32::UI::WindowsAndMessaging::RegisterClassExW;
 use windows_sys::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
+use windows_sys::Win32::UI::WindowsAndMessaging::SetTimer;
 use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW;
 use windows_sys::Win32::UI::WindowsAndMessaging::TPM_LEFTALIGN;
 use windows_sys::Win32::UI::WindowsAndMessaging::TPM_RETURNCMD;
@@ -72,6 +75,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::WM_LBUTTONDBLCLK;
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_NCCREATE;
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_NCDESTROY;
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_RBUTTONUP;
+use windows_sys::Win32::UI::WindowsAndMessaging::WM_TIMER;
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_USER;
 use windows_sys::Win32::UI::WindowsAndMessaging::WNDCLASSEXW;
 use windows_sys::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
@@ -79,6 +83,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
 const TRAY_WINDOW_CLASS: &str = "TeamyBrokerTrayWindow";
 const TRAY_ICON_ID: u32 = 1;
 const WM_TRAY_CALLBACK: u32 = WM_USER + 1;
+const TIMER_REFRESH_COUNTS: usize = 1;
+const TOOLTIP_REFRESH_MILLIS: u32 = 2_000;
 
 const CMD_SHOW_LOGS: usize = 0x4001;
 const CMD_HIDE_LOGS: usize = 0x4002;
@@ -162,6 +168,7 @@ struct TrayState {
     console_mode: ConsoleMode,
     log_buffer: LogBuffer,
     taskbar_created_msg: u32,
+    redacted_counts: (u64, u64),
 }
 
 impl TrayState {
@@ -171,6 +178,7 @@ impl TrayState {
         } else {
             ConsoleMode::Detached
         };
+        let redacted_counts = config.engine.try_redacted_counts().unwrap_or((0, 0));
         Self {
             engine: config.engine,
             runtime: config.runtime,
@@ -178,6 +186,17 @@ impl TrayState {
             console_mode,
             log_buffer: config.log_buffer,
             taskbar_created_msg,
+            redacted_counts,
+        }
+    }
+
+    fn refresh_counts(&mut self, hwnd: HWND, force_update: bool) {
+        let previous = self.redacted_counts;
+        if let Some(counts) = self.engine.try_redacted_counts() {
+            self.redacted_counts = counts;
+        }
+        if force_update || self.redacted_counts != previous {
+            update_tray_tooltip(hwnd, self.redacted_counts.0, self.redacted_counts.1);
         }
     }
 
@@ -304,6 +323,7 @@ fn run_tray_thread(
     let taskbar_created_msg = unsafe { RegisterWindowMessageW(taskbar_msg_name.as_ptr()) };
 
     let state = Box::new(TrayState::new(config, taskbar_created_msg));
+    let initial_counts = state.redacted_counts;
     let state_ptr = Box::into_raw(state);
 
     let class_name = identity::wide(TRAY_WINDOW_CLASS);
@@ -333,11 +353,13 @@ fn run_tray_thread(
         eyre::bail!("tray window creation failed");
     }
 
-    if let Err(error) = add_tray_icon(hwnd) {
+    if let Err(error) = add_tray_icon(hwnd, initial_counts.0, initial_counts.1) {
         // SAFETY: tears down our owned tray window when icon registration fails.
         unsafe { DestroyWindow(hwnd) };
         return Err(error);
     }
+    // SAFETY: schedules periodic non-blocking count refreshes on our owned tray window.
+    let _ = unsafe { SetTimer(hwnd, TIMER_REFRESH_COUNTS, TOOLTIP_REFRESH_MILLIS, None) };
 
     tracing::info!("System tray icon initialized");
     let _ = ready_tx.send(Ok(hwnd as isize));
@@ -361,7 +383,44 @@ fn load_tray_icon() -> HICON {
     app_icon::load_small()
 }
 
-fn build_notify_icon_data(hwnd: HWND, icon: HICON) -> NOTIFYICONDATAW {
+fn format_tray_tooltip(active_leases: u64, active_remembered_grants: u64) -> String {
+    format!(
+        "teamy-broker — {active_leases} active lease{}, {active_remembered_grants} remembered grant{}",
+        if active_leases == 1 { "" } else { "s" },
+        if active_remembered_grants == 1 {
+            ""
+        } else {
+            "s"
+        },
+    )
+}
+
+fn format_tray_status_label(active_leases: u64, active_remembered_grants: u64) -> String {
+    format!(
+        "Active: {active_leases} lease{} · {active_remembered_grants} remembered grant{}",
+        if active_leases == 1 { "" } else { "s" },
+        if active_remembered_grants == 1 {
+            ""
+        } else {
+            "s"
+        },
+    )
+}
+
+fn copy_tip(target: &mut [u16; 128], text: &str) {
+    let tip = identity::wide(text);
+    let max_chars = target.len() - 1;
+    let len = tip.len().saturating_sub(1).min(max_chars);
+    target.fill(0);
+    target[..len].copy_from_slice(&tip[..len]);
+}
+
+fn build_notify_icon_data(
+    hwnd: HWND,
+    icon: HICON,
+    active_leases: u64,
+    active_remembered_grants: u64,
+) -> NOTIFYICONDATAW {
     // SAFETY: `NOTIFYICONDATAW` is a plain Win32 C struct where all-zeros is a valid base value.
     let mut data: NOTIFYICONDATAW = unsafe { mem::zeroed() };
     data.cbSize = u32::try_from(mem::size_of::<NOTIFYICONDATAW>()).unwrap_or(0);
@@ -370,19 +429,39 @@ fn build_notify_icon_data(hwnd: HWND, icon: HICON) -> NOTIFYICONDATAW {
     data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     data.uCallbackMessage = WM_TRAY_CALLBACK;
     data.hIcon = icon;
-    let tip = identity::wide("teamy-broker");
-    let len = tip.len().min(data.szTip.len());
-    data.szTip[..len].copy_from_slice(&tip[..len]);
+    copy_tip(
+        &mut data.szTip,
+        &format_tray_tooltip(active_leases, active_remembered_grants),
+    );
     data
 }
 
-fn add_tray_icon(hwnd: HWND) -> eyre::Result<()> {
+fn add_tray_icon(
+    hwnd: HWND,
+    active_leases: u64,
+    active_remembered_grants: u64,
+) -> eyre::Result<()> {
     let icon = load_tray_icon();
-    let data = build_notify_icon_data(hwnd, icon);
+    let data = build_notify_icon_data(hwnd, icon, active_leases, active_remembered_grants);
     // SAFETY: initialized `NOTIFYICONDATAW` stays live for synchronous shell registration.
     let added = unsafe { Shell_NotifyIconW(NIM_ADD, &raw const data) };
     eyre::ensure!(added != 0, "failed to add tray icon");
     Ok(())
+}
+
+fn update_tray_tooltip(hwnd: HWND, active_leases: u64, active_remembered_grants: u64) {
+    // SAFETY: `NOTIFYICONDATAW` is a plain Win32 C struct where all-zeros is a valid base value.
+    let mut data: NOTIFYICONDATAW = unsafe { mem::zeroed() };
+    data.cbSize = u32::try_from(mem::size_of::<NOTIFYICONDATAW>()).unwrap_or(0);
+    data.hWnd = hwnd;
+    data.uID = TRAY_ICON_ID;
+    data.uFlags = NIF_TIP;
+    copy_tip(
+        &mut data.szTip,
+        &format_tray_tooltip(active_leases, active_remembered_grants),
+    );
+    // SAFETY: updates only the tooltip string for our owned notification icon.
+    let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &raw const data) };
 }
 
 fn delete_tray_icon(hwnd: HWND) {
@@ -410,6 +489,7 @@ fn show_context_menu(hwnd: HWND, state: &mut TrayState) {
         return;
     }
 
+    state.refresh_counts(hwnd, false);
     let autostart_checked = autostart::status_for_current_exe()
         .is_ok_and(|report| report.enabled && report.matches_current_executable);
     let autostart_flags = MF_STRING
@@ -419,6 +499,10 @@ fn show_context_menu(hwnd: HWND, state: &mut TrayState) {
             MF_UNCHECKED
         };
 
+    let status_label = format_tray_status_label(state.redacted_counts.0, state.redacted_counts.1);
+    append_menu_item(menu, MF_STRING | MF_GRAYED, 0, &status_label);
+    // SAFETY: appends separator to our owned popup menu.
+    let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null()) };
     append_menu_item(menu, MF_STRING, CMD_SHOW_LOGS, "Show logs");
     append_menu_item(menu, MF_STRING, CMD_HIDE_LOGS, "Hide logs");
     // SAFETY: appends separator to our owned popup menu.
@@ -535,12 +619,18 @@ unsafe extern "system" fn wnd_proc(
             }
             0
         }
+        WM_TIMER if wparam == TIMER_REFRESH_COUNTS => {
+            state.refresh_counts(hwnd, false);
+            0
+        }
         WM_CLOSE => {
             // SAFETY: destroys only our owned tray window.
             unsafe { DestroyWindow(hwnd) };
             0
         }
         WM_DESTROY => {
+            // SAFETY: cancels our owned count-refresh timer before tearing down the tray icon.
+            let _ = unsafe { KillTimer(hwnd, TIMER_REFRESH_COUNTS) };
             if state.console_mode == ConsoleMode::Owned {
                 state.hide_logs();
             }
@@ -550,7 +640,10 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         other if state.taskbar_created_msg != 0 && other == state.taskbar_created_msg => {
-            if let Err(error) = add_tray_icon(hwnd) {
+            state.refresh_counts(hwnd, false);
+            if let Err(error) =
+                add_tray_icon(hwnd, state.redacted_counts.0, state.redacted_counts.1)
+            {
                 tracing::warn!(%error, "Failed to restore tray icon after Explorer restart");
             }
             0
@@ -559,5 +652,37 @@ unsafe extern "system" fn wnd_proc(
             // SAFETY: forwards unhandled messages to Win32 default window procedure.
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tooltip_and_status_label_format_numeric_counts_within_shell_limit() {
+        assert_eq!(
+            format_tray_tooltip(0, 0),
+            "teamy-broker — 0 active leases, 0 remembered grants"
+        );
+        assert_eq!(
+            format_tray_tooltip(1, 1),
+            "teamy-broker — 1 active lease, 1 remembered grant"
+        );
+        assert_eq!(
+            format_tray_status_label(2, 1),
+            "Active: 2 leases · 1 remembered grant"
+        );
+        assert_eq!(
+            format_tray_status_label(1, 3),
+            "Active: 1 lease · 3 remembered grants"
+        );
+
+        let max_tip = format_tray_tooltip(u64::MAX, u64::MAX);
+        let mut buf = [0_u16; 128];
+        copy_tip(&mut buf, &max_tip);
+        let nul = buf.iter().position(|c| *c == 0).unwrap();
+        assert!(nul <= 127);
+        assert_eq!(String::from_utf16(&buf[..nul]).unwrap(), max_tip);
     }
 }

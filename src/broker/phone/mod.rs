@@ -7,6 +7,7 @@ mod diagnostic;
 mod identity;
 mod message;
 mod message_read;
+mod message_read_model;
 pub mod pairing;
 pub(crate) mod pairing_confirmation;
 mod phone_listener;

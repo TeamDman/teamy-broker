@@ -47,6 +47,7 @@ async fn explicit_supply_terminates_the_owned_synthetic_op_child() -> eyre::Resu
             connected_process_id: 1,
             provider_state: "idle".into(),
             synthetic_fixture: false,
+            max_grant_duration_seconds: None,
         },
     )?;
     assert!(shared.request_provider());

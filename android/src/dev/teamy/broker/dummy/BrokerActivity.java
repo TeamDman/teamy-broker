@@ -9,10 +9,12 @@ import java.util.concurrent.*;
 public final class BrokerActivity extends Activity {
     private final ExecutorService actor=Executors.newSingleThreadExecutor();
     private final Handler ui=new Handler(Looper.getMainLooper());
-    private TextView comparison,status,request;
+    private TextView comparison,status,request,durationHint;
     private Button pair,replace,match,reject,start,approve,deny,cancel,send,autofill;
     private KeyboardViewport viewport;
-    private EditText input;private String inputRequest;private LinearLayout approvalCard,settings;
+    private EditText input;private String inputRequest;private LinearLayout approvalCard,settings,durationRow;
+    private ApprovalDuration selectedDuration=ApprovalDuration.ONCE_15M;
+    private long renderedDurationCap=-1L;
     private volatile PairingClient pairing;
     private boolean foreground,busy;
     private int generation;
@@ -53,8 +55,10 @@ public final class BrokerActivity extends Activity {
         input=new EditText(this);input.setHint("Credential value · stays on this request");input.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);input.setAutofillHints(android.view.View.AUTOFILL_HINT_PASSWORD);input.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_YES);input.setSaveEnabled(false);input.setSingleLine(true);input.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance());input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(4096)});approvalCard.addView(input);viewport.watch(input);
         autofill=button(approvalCard,"Choose with password manager",()->getSystemService(android.view.autofill.AutofillManager.class).requestAutofill(input));
         send=button(approvalCard,"Send to paired desktop",()->send());
-        approve=button(approvalCard,"Approve desktop read",()->submit("approve"));deny=button(approvalCard,"Deny",()->submit("deny"));cancel=button(approvalCard,"Cancel request",()->submit("cancel"));
-        text(approvalCard,"Phone supply is your explicit action. Autofill may support login fields; search your item manually if unavailable. No automatic op:// lookup. A 15-minute broker lease does not expire the underlying token.",13);
+        durationHint=text(approvalCard,"",13);durationHint.setVisibility(android.view.View.GONE);
+        durationRow=new LinearLayout(this);durationRow.setOrientation(LinearLayout.HORIZONTAL);durationRow.setVisibility(android.view.View.GONE);approvalCard.addView(durationRow);
+        approve=button(approvalCard,"Approve desktop read",()->submit("approve",selectedDuration));deny=button(approvalCard,"Deny",()->submit("deny",null));cancel=button(approvalCard,"Cancel request",()->submit("cancel",null));
+        text(approvalCard,"Phone supply is your explicit action. Autofill may support login fields; search your item manually if unavailable. No automatic op:// lookup. Remembered durations apply only to desktop 1Password reads (never manual supply or fixtures). Broker leases do not expire the underlying token.",13);
         Button settingsToggle=button(layout,"Connection & identity settings",()->settings.setVisibility(settings.getVisibility()==android.view.View.VISIBLE?android.view.View.GONE:android.view.View.VISIBLE));
         settings=card(layout);settings.setVisibility(android.view.View.GONE);layout=settings;
         text(layout,"Pair once with this desktop over Tailscale. Compare all four groups and Match on BOTH screens. Saved pairing defaults to harmless previews. Credential actions require one exact, separately enabled request permission. Background connection uses an ongoing service notification. Android sleep/OEM restrictions may delay delivery.",16);
@@ -109,8 +113,10 @@ public final class BrokerActivity extends Activity {
     private void render(){
         if(pairing!=null&&!pairing.live()){closeReason(pairing.closeReason()==PairingDiagnostics.Close.NONE?PairingDiagnostics.Close.DEADLINE:pairing.closeReason());endPair();return;}
         PhoneService.State serviceState=PhoneService.snapshot();PhoneService.Pending pending=serviceState.pending;boolean available=pending!=null&&pending.live()&&PhoneService.snapshot().service!=null;
-        selected=available?pending.id:null;if(!java.util.Objects.equals(inputRequest,selected)){clearInput();inputRequest=selected;}
+        selected=available?pending.id:null;if(!java.util.Objects.equals(inputRequest,selected)){clearInput();inputRequest=selected;selectedDuration=ApprovalDuration.ONCE_15M;renderedDurationCap=-1L;}
         boolean credential=available&&pending.credential,supply=credential&&pending.supply,waiting=available&&pending.submitted.get();
+        boolean showDurations=credential&&!pending.syntheticFixture&&!waiting&&pending.providerState.equals("idle");
+        renderDurationPills(showDurations,showDurations?pending.maxGrantDurationSeconds:0L);
         long seconds=available?Math.max(0,(pending.deadline-SystemClock.elapsedRealtime()+999)/1000):0;
         request.setText(!available?"You're up to date. New desktop requests appear here.":(waiting?"Sending decision…\n":seconds+" seconds remaining\n")+(credential?"App (claimed): "+pending.app+"\nReference: "+pending.reference+"\nPurpose: "+pending.purpose+"\nDestination: "+pending.destination+"\nAccount: "+pending.account+"\n"+(pending.syntheticFixture?"ISOLATED TEST: no vault read. Enter only teamy-fixture-input-v1 or choose Use fixture provider. Provider: "+pending.providerState:supply?"Supply this exact value from your phone, or use desktop 1Password. Provider: "+pending.providerState:"Use desktop 1Password. This does not unlock mobile 1Password. Provider: "+pending.providerState):"Harmless preview · no vault or lease"));
         input.setImportantForAutofill(credential&&pending.syntheticFixture?android.view.View.IMPORTANT_FOR_AUTOFILL_NO:android.view.View.IMPORTANT_FOR_AUTOFILL_YES);
@@ -120,7 +126,40 @@ public final class BrokerActivity extends Activity {
         pair.setEnabled(!busy&&pairing==null&&!PhoneIdentity.paired(this)&&PhoneService.snapshot().service==null);replace.setEnabled(!busy&&pairing==null&&PhoneIdentity.paired(this)&&PhoneService.snapshot().service==null);match.setEnabled(!busy&&pairing!=null);reject.setEnabled(pairing!=null);start.setEnabled(!busy&&pairing==null&&PhoneIdentity.paired(this)&&PhoneService.snapshot().service==null);
         if(!busy&&pairing==null)status.setText((PhoneIdentity.paired(this)?"Paired · ":"Unpaired · ")+PhoneService.snapshot().status);
     }
-    private void submit(String decision){String id=selected;if(id==null||!PhoneService.submit(id,decision))status.setText("Request unavailable; wait for authoritative state.");}
+    private void renderDurationPills(boolean visible,long maxGrantSeconds){
+        if(!visible){durationRow.setVisibility(android.view.View.GONE);durationHint.setVisibility(android.view.View.GONE);return;}
+        java.util.List<ApprovalDuration> options=ApprovalDuration.availableForCap(maxGrantSeconds);
+        if(!options.contains(selectedDuration)){selectedDuration=ApprovalDuration.ONCE_15M;}
+        if(renderedDurationCap!=maxGrantSeconds){
+            durationRow.removeAllViews();
+            float density=getResources().getDisplayMetrics().density;
+            int gap=(int)(4*density);
+            for(final ApprovalDuration option:options){
+                Button pill=new Button(this);pill.setText(option.label);pill.setAllCaps(false);pill.setMinHeight((int)(40*density));pill.setMinimumWidth(0);pill.setPadding((int)(8*density),0,(int)(8*density),0);pill.setSaveEnabled(false);pill.setTag(option);
+                pill.setOnClickListener(v->{selectedDuration=option;styleDurationPills();durationHint.setText(selectedDuration.subtitle);});
+                LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(0,-2,1f);params.setMargins(gap,gap,gap,gap);
+                durationRow.addView(pill,params);
+            }
+            renderedDurationCap=maxGrantSeconds;
+        }
+        styleDurationPills();
+        durationHint.setText(selectedDuration.subtitle);
+        durationHint.setVisibility(android.view.View.VISIBLE);
+        durationRow.setVisibility(android.view.View.VISIBLE);
+    }
+    private void styleDurationPills(){
+        float density=getResources().getDisplayMetrics().density;
+        for(int i=0;i<durationRow.getChildCount();i++){
+            Button pill=(Button)durationRow.getChildAt(i);
+            boolean active=selectedDuration.equals(pill.getTag());
+            android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();
+            bg.setCornerRadius(12*density);
+            bg.setColor(active?android.graphics.Color.rgb(42,91,175):android.graphics.Color.rgb(232,238,247));
+            pill.setBackground(bg);
+            pill.setTextColor(active?android.graphics.Color.WHITE:android.graphics.Color.rgb(24,36,55));
+        }
+    }
+    private void submit(String decision,ApprovalDuration duration){String id=selected;if(id==null||!PhoneService.submit(id,decision,duration))status.setText("Request unavailable; wait for authoritative state.");}
     private void pair(){if(busy||pairing!=null||PhoneService.snapshot().service!=null)return;final PrivatePhoneConfig profile;try{profile=PhoneConfigStore.load(this);}catch(Exception ignored){comparison.setText("Configure private connection settings first.");return;}final String alias=PhoneIdentity.TLS_ALIAS;PairingClient channel=new PairingClient(alias,profile);channel.foreground(foreground);pairing=channel;busy=true;stage(PairingDiagnostics.Stage.CONNECTING);int epoch=generation;comparison.setText("Connecting for persistent no-vault enrollment.");render();
         PairingForeground.start(this,channel,()->actor.execute(()->{try{ConnectionFailure.at(ConnectionFailure.Phase.PHONE_KEY,()->PhoneIdentity.certificate(alias));channel.connect();runOnUiThread(()->{if(foreground&&epoch==generation){busy=false;stage(PairingDiagnostics.Stage.COMPARISON);comparison.setText("PERSISTENT NO-VAULT PAIRING\n"+channel.comparison+"\nCompare both screens before Match.");render();}});}catch(Exception e){final String failure=e instanceof ConnectionFailure?"Hardware TLS key self-test unavailable · "+((ConnectionFailure)e).phase.name()+"/"+((ConnectionFailure)e).category.name()+". Saved identity retained.":"Pairing unavailable. Check desktop phone-status and arm a fresh window.";runOnUiThread(()->{if(epoch==generation){closeReason(channel.closeReason());endPair();comparison.setText(failure);}});}}),()->{if(pairing==channel&&epoch==generation){closeReason(channel.closeReason());endPair();comparison.setText("Enable notifications, then pair again. Temporary pairing uses the approval connection notification.");}});
     }

@@ -55,10 +55,11 @@ impl Request {
                 .map_err(|_redacted_error| eyre::eyre!("invalid preview ID"))?;
                 Ok(())
             }
-            "purge" | "validate" | "grants-revoke" => {
+            "purge" | "validate" | "grants-show" | "grants-revoke" => {
                 eyre::ensure!(self.acquire.is_none(), "invalid request shape");
                 eyre::ensure!(
-                    self.operation != "validate" || self.lease_id.is_some(),
+                    !matches!(self.operation.as_str(), "validate" | "grants-show")
+                        || self.lease_id.is_some(),
                     "missing lease ID"
                 );
                 if let Some(id) = &self.lease_id {

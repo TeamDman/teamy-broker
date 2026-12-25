@@ -9,6 +9,7 @@ pub use crate::platform::user_setup::SetupError;
 pub use crate::protocol::AcquireRequest;
 pub use crate::protocol::Backend;
 pub use crate::protocol::FailureKind;
+pub use crate::protocol::RememberedGrantDetail;
 pub use crate::protocol::RememberedGrantList;
 pub use crate::protocol::RememberedGrantRevokeResult;
 pub use crate::protocol::RememberedGrantSummary;

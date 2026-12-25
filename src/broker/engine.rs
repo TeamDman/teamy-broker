@@ -14,6 +14,7 @@ use crate::protocol::ApprovalPreviewDisposition;
 use crate::protocol::ApprovalPreviewResult;
 use crate::protocol::FailureKind;
 use crate::protocol::MAX_SECRET;
+use crate::protocol::RememberedGrantDetail;
 use crate::protocol::RememberedGrantList;
 use crate::protocol::RememberedGrantRevokeResult;
 use crate::protocol::Response;
@@ -626,6 +627,34 @@ impl Engine {
             .await
             .map_err(|_join| eyre::eyre!("remembered grants lookup failed"))??;
         Ok(RememberedGrantList { grants: items })
+    }
+
+    /// Look up full non-secret metadata for one active remembered grant by UUID.
+    ///
+    /// # Errors
+    /// Returns an error on invalid UUID, wall-clock failure, or grant store pruning failure.
+    pub async fn show_remembered_grant(
+        &self,
+        id: String,
+    ) -> eyre::Result<Option<RememberedGrantDetail>> {
+        let now = wire::unix_ms()?;
+        let grants = Arc::clone(&self.grants);
+        task::spawn_blocking(move || grants.find_by_id(&id, now))
+            .await
+            .map_err(|_join| eyre::eyre!("remembered grant lookup failed"))?
+    }
+
+    /// Non-blocking snapshot of redacted `(active_leases, active_remembered_grants)` counts.
+    ///
+    /// Returns `None` when the lease mutex is contended or the wall clock is unavailable.
+    #[must_use]
+    pub fn try_redacted_counts(&self) -> Option<(u64, u64)> {
+        let now = wire::unix_ms().ok()?;
+        let leases = self.leases.try_lock().ok()?;
+        let active_leases =
+            u64::try_from(leases.values().filter(|lease| lease.valid(now)).count()).ok()?;
+        let active_remembered_grants = self.grants.active_count(now).ok()?;
+        Some((active_leases, active_remembered_grants))
     }
 
     /// Revoke one remembered grant by UUID, or all remembered grants when `id` is `None`.

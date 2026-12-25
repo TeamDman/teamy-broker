@@ -8,6 +8,8 @@ pub struct CredentialContext {
     pub synthetic_fixture: bool,
     pub connected_process_id: u32,
     pub provider_state: String,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub max_grant_duration_seconds: Option<u64>,
 }
 impl fmt::Debug for CredentialContext {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

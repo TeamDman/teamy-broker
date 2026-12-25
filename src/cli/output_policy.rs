@@ -127,9 +127,11 @@ mod tests {
 
     #[test]
     fn nested_results_require_text_or_json() {
+        let show_id = uuid::Uuid::new_v4().to_string();
         for args in [
             ["status"].as_slice(),
             ["grants", "list"].as_slice(),
+            ["grants", "show", &show_id].as_slice(),
             ["phone-pair"].as_slice(),
             ["phone-revoke"].as_slice(),
             ["phone-list"].as_slice(),

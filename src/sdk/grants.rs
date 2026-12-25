@@ -1,6 +1,7 @@
 use super::Client;
 use crate::protocol::MAX_REMEMBERED_GRANTS;
 use crate::protocol::REMEMBERED_GRANTS_CAPABILITY;
+use crate::protocol::RememberedGrantDetail;
 use crate::protocol::RememberedGrantList;
 use crate::protocol::RememberedGrantListHeader;
 use crate::protocol::RememberedGrantRevokeResult;
@@ -40,6 +41,34 @@ impl Client {
                 grants.push(summary);
             }
             Ok(RememberedGrantList { grants })
+        })
+        .await
+        .map_err(|_redacted_error| eyre::eyre!("broker control timeout"))?
+    }
+
+    /// Look up full non-secret metadata for one active remembered consent grant by UUID.
+    ///
+    /// Does not autostart the broker.
+    ///
+    /// # Errors
+    /// Returns an error if the ID is invalid, not found, or the broker rejects or times out the request.
+    pub async fn show_remembered_grant(&self, id: String) -> eyre::Result<RememberedGrantDetail> {
+        let request = Request::control("grants-show", Some(id));
+        request.validate()?;
+        timeout(self.request_timeout, async {
+            let mut pipe = self
+                .connect(false, Some(REMEMBERED_GRANTS_CAPABILITY))
+                .await?;
+            wire::write(&mut pipe, &request).await?;
+            let reply: Response = wire::read(&mut pipe).await?;
+            if reply.code == "not_found" {
+                eyre::bail!("remembered grant not found");
+            }
+            eyre::ensure!(
+                reply.code == "grants-show",
+                "remembered grant lookup rejected"
+            );
+            wire::read(&mut pipe).await
         })
         .await
         .map_err(|_redacted_error| eyre::eyre!("broker control timeout"))?

@@ -121,12 +121,8 @@ pub(crate) async fn invoke_with_client(
             control_client(supplied_client)?.purge(wire_id).await?;
             Ok(AppResult::Completed)
         }
-        AppRequest::GrantsList => {
-            let client = control_client(supplied_client)?;
-            await_cancellable(client.list_remembered_grants(), &cancellation)
-                .await
-                .map(AppResult::RememberedGrants)
-        }
+        AppRequest::GrantsList => grants_list(&cancellation, supplied_client).await,
+        AppRequest::GrantsShow(id) => grants_show(id, &cancellation, supplied_client).await,
         AppRequest::GrantsRevoke(scope) => grants_revoke(scope, supplied_client).await,
         AppRequest::StopWhenIdle | AppRequest::StopForce => {
             let client = control_client(supplied_client)?;
@@ -138,6 +134,27 @@ pub(crate) async fn invoke_with_client(
             Ok(AppResult::Completed)
         }
     }
+}
+
+async fn grants_list(
+    cancellation: &CancellationToken,
+    supplied_client: Option<Client>,
+) -> eyre::Result<AppResult> {
+    let client = control_client(supplied_client)?;
+    await_cancellable(client.list_remembered_grants(), cancellation)
+        .await
+        .map(AppResult::RememberedGrants)
+}
+
+async fn grants_show(
+    id: super::grants::GrantId,
+    cancellation: &CancellationToken,
+    supplied_client: Option<Client>,
+) -> eyre::Result<AppResult> {
+    let client = control_client(supplied_client)?;
+    await_cancellable(client.show_remembered_grant(id.into_string()), cancellation)
+        .await
+        .map(AppResult::RememberedGrant)
 }
 
 async fn grants_revoke(

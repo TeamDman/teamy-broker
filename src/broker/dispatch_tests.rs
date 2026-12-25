@@ -89,6 +89,10 @@ async fn read_only_control_cancellation_closes_the_owned_exchange_promptly() {
     for (request, operation) in [
         (AppRequest::Status, "status"),
         (AppRequest::GrantsList, "grants-list"),
+        (
+            AppRequest::GrantsShow(id.clone().try_into().unwrap()),
+            "grants-show",
+        ),
         (AppRequest::PhoneStatus, "phone-status"),
         (AppRequest::PhoneList, "phone-list"),
         (

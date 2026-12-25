@@ -12,6 +12,7 @@ pub use sdk::AcquireRequest;
 pub use sdk::Backend;
 pub use sdk::Client;
 pub use sdk::FailureKind;
+pub use sdk::RememberedGrantDetail;
 pub use sdk::RememberedGrantList;
 pub use sdk::RememberedGrantRevokeResult;
 pub use sdk::RememberedGrantSummary;

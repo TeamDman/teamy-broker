@@ -9,6 +9,9 @@ use super::store::Store;
 use crate::broker::credential_approvals;
 use crate::broker::credential_grant::CredentialGrant;
 use crate::broker::credential_permission::CredentialPermission;
+use crate::broker::grants::ApprovalDuration;
+use crate::broker::preferences::MaxGrantDurationSeconds;
+use crate::broker::preferences::UserPreferences;
 use crate::broker::shared_preview::SharedPreviewHub;
 use crate::broker::synthetic_credential_fixture;
 use crate::paths::AppHome;
@@ -33,6 +36,7 @@ use std::time::Instant;
 #[derive(Debug)]
 pub struct Controller {
     pub(super) store: Store,
+    pub(super) preferences_home: Option<AppHome>,
     pub(super) hub: PreviewHub,
     pub(super) credential_hub: PreviewHub,
     pub(super) record: Mutex<Option<Record>>,
@@ -57,6 +61,7 @@ impl Controller {
         let record = store.load()?;
         let value = Arc::new(Self {
             store,
+            preferences_home: None,
             hub: PreviewHub::Resident,
             credential_hub: PreviewHub::Resident,
             record: Mutex::new(record),
@@ -412,12 +417,19 @@ impl Controller {
             PreviewHub::Isolated(hub) => hub,
         }
     }
+    pub(crate) fn max_grant_duration(&self) -> MaxGrantDurationSeconds {
+        match &self.preferences_home {
+            Some(home) => UserPreferences::load_for_dialog_in(home).max_grant_duration,
+            None => UserPreferences::load_for_dialog().max_grant_duration,
+        }
+    }
     pub(super) fn resolve(
         &self,
         generation: &str,
         certificate: &[u8],
         id: &str,
         decision: ApprovalPreviewDisposition,
+        duration: Option<ApprovalDuration>,
     ) -> eyre::Result<bool> {
         let record = self
             .record
@@ -428,13 +440,34 @@ impl Controller {
                 && r.phone_certificate.as_deref() == Some(certificate)),
             "phone revoked or replaced"
         );
-        if decision == ApprovalPreviewDisposition::ApprovedTest
-            && self
+        if decision == ApprovalPreviewDisposition::ApprovedTest {
+            if let Some(snapshot) = self
                 .credential_hub()
                 .snapshot()
-                .is_some_and(|s| s.request_id == id)
-        {
-            return Ok(self.credential_hub().request_provider(id));
+                .filter(|s| s.request_id == id)
+            {
+                let Some(context) = snapshot.credential.as_deref() else {
+                    return Ok(false);
+                };
+                if let Some(explicit_duration) = duration {
+                    if context.synthetic_fixture {
+                        return Ok(false);
+                    }
+                    if explicit_duration
+                        .validate_against_cap(self.max_grant_duration().as_u64())
+                        .is_err()
+                    {
+                        return Ok(false);
+                    }
+                }
+                let chosen = duration.unwrap_or(ApprovalDuration::Once15m);
+                return Ok(self
+                    .credential_hub()
+                    .request_provider_with_duration(id, chosen));
+            }
+            if duration.is_some() {
+                return Ok(false);
+            }
         }
         Ok(self.credential_hub().decide(id, decision).is_ok()
             || self.hub().decide(id, decision).is_ok())

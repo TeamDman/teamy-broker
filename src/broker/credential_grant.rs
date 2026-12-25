@@ -29,21 +29,24 @@ impl CredentialGrant {
     ) -> eyre::Result<Arc<super::shared_preview::SharedPreview>> {
         eyre::ensure!(request == self.request, "exact permission changed");
         self.with_valid(|| {
-            self.controller
+            let controller = self
+                .controller
                 .upgrade()
-                .ok_or_else(|| eyre::eyre!("relationship unavailable"))?
-                .credential_hub()
-                .begin_bound(
-                    cancel,
-                    CredentialContext {
-                        request,
-                        supply: self.supply,
-                        synthetic_fixture: self.synthetic_fixture,
-                        connected_process_id: pid,
-                        provider_state: "idle".into(),
-                    },
-                    Arc::clone(self),
-                )
+                .ok_or_else(|| eyre::eyre!("relationship unavailable"))?;
+            let max_grant_duration_seconds =
+                (!self.synthetic_fixture).then(|| controller.max_grant_duration().as_u64());
+            controller.credential_hub().begin_bound(
+                cancel,
+                CredentialContext {
+                    request,
+                    supply: self.supply,
+                    synthetic_fixture: self.synthetic_fixture,
+                    connected_process_id: pid,
+                    provider_state: "idle".into(),
+                    max_grant_duration_seconds,
+                },
+                Arc::clone(self),
+            )
         })
     }
 }

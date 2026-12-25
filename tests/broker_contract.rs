@@ -370,6 +370,21 @@ async fn revoking_or_expiring_remembered_grant_retires_active_lease_and_reprompt
 
     let listed = engine.list_remembered_grants().await.unwrap();
     assert_eq!(listed.grants.len(), 1);
+    let detail = engine
+        .show_remembered_grant(listed.grants[0].id.to_uppercase())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.id, listed.grants[0].id);
+    assert_eq!(detail.backend, Backend::Memory);
+    assert_eq!(detail.lease_duration_millis, 4 * 60 * 60 * 1_000);
+    assert!(
+        engine
+            .show_remembered_grant(uuid::Uuid::new_v4().to_string())
+            .await
+            .unwrap()
+            .is_none()
+    );
     let revoked = engine
         .revoke_remembered_grants(Some(listed.grants[0].id.clone()))
         .await

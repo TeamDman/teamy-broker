@@ -61,6 +61,7 @@ impl CliOutput {
             AppResult::Autostart(value) => Self::facet(value, threshold),
             AppResult::Status(value) => Self::facet(value, threshold),
             AppResult::RememberedGrants(value) => Self::facet(value, threshold),
+            AppResult::RememberedGrant(value) => Self::facet(value, threshold),
             AppResult::RememberedGrantsRevoked(value) => Self::facet(value, threshold),
             AppResult::PhoneStatus(value) => Self::facet(value, threshold),
             AppResult::PhoneConfig(value) => Self::facet(value, threshold),

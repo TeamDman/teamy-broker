@@ -125,6 +125,17 @@ impl ApprovalDuration {
             .collect()
     }
 
+    /// Parse an exact consent duration preset in whole seconds.
+    ///
+    /// # Errors
+    /// Rejects values that do not match one of the closed duration presets.
+    pub fn from_consent_secs(secs: u64) -> eyre::Result<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|duration| duration.consent_secs() == secs)
+            .ok_or_else(|| eyre::eyre!("unsupported approval duration"))
+    }
+
     /// Validate that this duration respects `max_remember_secs` and the protocol hard cap.
     ///
     /// # Errors

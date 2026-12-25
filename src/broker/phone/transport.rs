@@ -156,6 +156,7 @@ async fn apply_message<S: AsyncRead + AsyncWrite + Unpin>(
             Some("cancel") => ApprovalPreviewDisposition::Cancelled,
             _ => return Err(eyre::eyre!("phone operation rejected")),
         };
+        let duration = message.explicit_approval_duration()?;
         Some(
             controller.resolve(
                 &record.generation,
@@ -165,6 +166,7 @@ async fn apply_message<S: AsyncRead + AsyncWrite + Unpin>(
                     .as_deref()
                     .ok_or_else(|| eyre::eyre!("missing preview ID"))?,
                 decision,
+                duration,
             )?,
         )
     } else {

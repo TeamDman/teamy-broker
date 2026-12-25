@@ -5,6 +5,7 @@ use crate::platform::atomic_file::replace_file;
 use crate::platform::dpapi;
 use crate::protocol::AcquireRequest;
 use crate::protocol::MAX_REMEMBERED_GRANTS;
+use crate::protocol::RememberedGrantDetail;
 use crate::protocol::RememberedGrantSummary;
 use crate::protocol::wire;
 use eyre::WrapErr;
@@ -208,6 +209,33 @@ impl GrantStore {
                 .then_with(|| left.id.cmp(&right.id))
         });
         Ok(summaries)
+    }
+
+    /// Find full non-secret metadata for one active remembered grant by UUID, pruning expired grants first.
+    ///
+    /// Matches UUID value case-insensitively to align with `revoke`.
+    ///
+    /// # Errors
+    /// Rejects invalid UUID syntax, poisoned state, or failed pruning persistence.
+    pub fn find_by_id(
+        &self,
+        id: &str,
+        now_unix_ms: u64,
+    ) -> eyre::Result<Option<RememberedGrantDetail>> {
+        let wanted = Uuid::parse_str(id)
+            .map_err(|_redacted_error| eyre::eyre!("invalid remembered grant ID"))?;
+        let mut grants = self
+            .grants
+            .lock()
+            .map_err(|_poisoned| eyre::eyre!("remembered grants store unavailable"))?;
+        prune_locked(&mut grants, self.path.as_deref(), now_unix_ms)?;
+        Ok(grants
+            .iter()
+            .find(|grant| {
+                grant.is_valid_at(now_unix_ms)
+                    && Uuid::parse_str(&grant.id).is_ok_and(|parsed| parsed == wanted)
+            })
+            .map(|grant| grant.to_detail(now_unix_ms)))
     }
 
     /// Revoke one remembered grant by UUID, or all active remembered grants when `id` is `None`.
