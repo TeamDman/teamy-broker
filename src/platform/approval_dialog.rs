@@ -95,6 +95,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetMessageW;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW;
 use windows_sys::Win32::UI::WindowsAndMessaging::HTCLIENT;
+#[cfg(test)]
+use windows_sys::Win32::UI::WindowsAndMessaging::HWND_BOTTOM;
 use windows_sys::Win32::UI::WindowsAndMessaging::IDC_ARROW;
 use windows_sys::Win32::UI::WindowsAndMessaging::IDC_HAND;
 use windows_sys::Win32::UI::WindowsAndMessaging::KillTimer;
@@ -102,14 +104,20 @@ use windows_sys::Win32::UI::WindowsAndMessaging::LoadCursorW;
 use windows_sys::Win32::UI::WindowsAndMessaging::MSG;
 use windows_sys::Win32::UI::WindowsAndMessaging::PostQuitMessage;
 use windows_sys::Win32::UI::WindowsAndMessaging::RegisterClassExW;
+#[cfg(not(test))]
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE;
 use windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOMOVE;
+#[cfg(test)]
+use windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOSIZE;
 use windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOZORDER;
+#[cfg(test)]
+use windows_sys::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SetCursor;
 use windows_sys::Win32::UI::WindowsAndMessaging::SetTimer;
 use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos;
+#[cfg(not(test))]
 use windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::TranslateMessage;
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_CLOSE;
@@ -130,8 +138,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::WM_SETCURSOR;
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_TIMER;
 use windows_sys::Win32::UI::WindowsAndMessaging::WNDCLASSEXW;
 use windows_sys::Win32::UI::WindowsAndMessaging::WS_CAPTION;
+#[cfg(not(test))]
 use windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_APPWINDOW;
 use windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_DLGMODALFRAME;
+#[cfg(test)]
+use windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE;
+#[cfg(test)]
+use windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_TOOLWINDOW;
+#[cfg(not(test))]
+use windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST;
 use windows_sys::Win32::UI::WindowsAndMessaging::WS_OVERLAPPED;
 use windows_sys::Win32::UI::WindowsAndMessaging::WS_SYSMENU;
 
@@ -149,7 +164,10 @@ const EN_SETFOCUS: u16 = 0x0100;
 const EN_KILLFOCUS: u16 = 0x0200;
 
 const WINDOW_STYLE: u32 = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
-const WINDOW_EX_STYLE: u32 = WS_EX_APPWINDOW | WS_EX_DLGMODALFRAME;
+#[cfg(not(test))]
+const WINDOW_EX_STYLE: u32 = WS_EX_APPWINDOW | WS_EX_DLGMODALFRAME | WS_EX_TOPMOST;
+#[cfg(test)]
+const WINDOW_EX_STYLE: u32 = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_DLGMODALFRAME;
 
 #[link(name = "user32")]
 unsafe extern "system" {
@@ -969,14 +987,33 @@ fn prepare_and_run_modal(hwnd: HWND, runtime: &WindowRuntime<'_>) {
     apply_dwm_chrome(hwnd, runtime.spec);
     sync_window_geometry_to_layout(hwnd, runtime, true);
 
+    #[cfg(not(test))]
     // SAFETY: displays our owned custom approval window on the current thread.
-    unsafe { ShowWindow(hwnd, SW_SHOW) };
+    unsafe {
+        ShowWindow(hwnd, SW_SHOW)
+    };
+    #[cfg(test)]
+    // SAFETY: displays our owned test window at the bottom of Z-order without stealing focus or popping topmost.
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            HWND_BOTTOM,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        )
+    };
     // SAFETY: forces immediate initial double-buffered paint before entering loop.
     unsafe { UpdateWindow(hwnd) };
     // Start the configured approve/deny button cooldown timers only once visible on screen.
     runtime.inner.borrow_mut().shown_at = Some(Instant::now());
+    #[cfg(not(test))]
     // SAFETY: places initial keyboard focus on the window (where Deny is the default target).
-    unsafe { SetFocus(hwnd) };
+    unsafe {
+        SetFocus(hwnd)
+    };
 
     let mut msg = MSG::default();
     loop {

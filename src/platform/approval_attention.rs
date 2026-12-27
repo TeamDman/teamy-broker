@@ -1,16 +1,28 @@
 use crate::protocol::ApprovalAttentionOutcome;
+#[cfg(not(test))]
 use std::mem;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+#[cfg(not(test))]
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Foundation::HWND;
+#[cfg(not(test))]
 use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
-use windows_sys::Win32::UI::WindowsAndMessaging::FLASHW_TRAY;
+#[cfg(not(test))]
+use windows_sys::Win32::UI::WindowsAndMessaging::FLASHW_ALL;
+#[cfg(not(test))]
+use windows_sys::Win32::UI::WindowsAndMessaging::FLASHW_TIMERNOFG;
+#[cfg(not(test))]
 use windows_sys::Win32::UI::WindowsAndMessaging::FLASHWINFO;
+#[cfg(not(test))]
 use windows_sys::Win32::UI::WindowsAndMessaging::FlashWindowEx;
+#[cfg(not(test))]
 use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+#[cfg(not(test))]
 use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+#[cfg(not(test))]
 use windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION;
+#[cfg(not(test))]
 use windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
 
 /// One attention request after presentation. Never retries focus or changes consent.
@@ -20,6 +32,16 @@ pub struct DialogAttention {
 }
 
 impl DialogAttention {
+    #[cfg(test)]
+    pub(crate) fn request_if_visible(&self, hwnd: HWND) -> Option<ApprovalAttentionOutcome> {
+        let _ = (
+            self.requested.load(Ordering::Acquire),
+            super::approval_input_desktop::matches(hwnd),
+        );
+        None
+    }
+
+    #[cfg(not(test))]
     pub(crate) fn request_if_visible(&self, hwnd: HWND) -> Option<ApprovalAttentionOutcome> {
         if self.requested.load(Ordering::Acquire) {
             return None;
@@ -42,8 +64,8 @@ impl DialogAttention {
                 let flash = FLASHWINFO {
                     cbSize: cb_size,
                     hwnd,
-                    dwFlags: FLASHW_TRAY,
-                    uCount: 1,
+                    dwFlags: FLASHW_ALL | FLASHW_TIMERNOFG,
+                    uCount: 0,
                     dwTimeout: 0,
                 };
                 // SAFETY: initialized FLASHWINFO stays live for this synchronous call.

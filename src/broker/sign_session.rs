@@ -44,16 +44,12 @@ pub(super) async fn execute(
             wire::write(pipe, &result).await
         }
         Err(error) => {
-            wire::write(
-                pipe,
-                &Response::failure(
-                    error
-                        .downcast_ref::<FailureKind>()
-                        .copied()
-                        .unwrap_or(FailureKind::RequestFailed),
-                ),
-            )
-            .await
+            let kind = error
+                .downcast_ref::<FailureKind>()
+                .copied()
+                .unwrap_or(FailureKind::RequestFailed);
+            tracing::warn!(failure = ?kind, "Artifact signing request did not complete");
+            wire::write(pipe, &Response::failure(kind)).await
         }
     }
 }
