@@ -258,7 +258,14 @@ teamy-mft service status
 
 ### Phase 4 — Phone Hardware Co-Signing (Android Keystore MFA Upgrade)
 
-#### [ ] 4.1 Add non-exportable Android Keystore manifest signing to `teamy-broker`
+#### [~] 4.1 Add non-exportable Android Keystore manifest signing to `teamy-broker`
+**Completion notes (2026-12-27 — code & offline verification complete; live release APK + device pin pending):**
+- Implemented in `teamy-broker` commit `c8cd87a` (zero new crates, zero `Cargo.lock` changes) and `teamy-mft` commit `6ea1011` (zero new crates, zero `Cargo.lock` changes):
+  - **Android Keystore (`teamy-broker`):** Added isolated `CosignerKeyPolicy.java` (`teamy-update-cosigner-p256-v1`, `SHA-256` only, rejects `"NONE"`), `UpdateManifestPayload.java` (byte-for-byte canonical payload parity with Rust verified by shared golden SHA-256 `d297da2ca2bb534ac08f3826ad3e9377a5d7d14dc7cf142fff36a18bd0f6efc6`), `PhoneCosigner.java` (`AndroidKeyStore` ECDSA P-256 with `setUnlockedDeviceRequired(true)` on API >= 28, `isInsideSecureHardware()` check, `SHA256withECDSA` self-test, cleared on `PhoneIdentity.forget`), `PhoneConnection` `register-cosigner` / `cosign` operations (keeping exact 6-field `Reply`), `PhoneService` auto-registration + `"update-cosign-v1"` validation (gated by `CredentialReleaseIdentity` release policy), and `BrokerActivity` **SERVICE UPDATE CO-SIGN (HARDWARE KEY)** UI + co-signer SPKI fingerprint/copy controls.
+  - **Desktop `teamy-broker`:** Added Windows CNG ECDSA P-256 verifier (`p256_cosignature.rs` + `owned_bcrypt_key.rs`), DPAPI-stored `phone_cosigner_spki_b64` in `phone::store::Record` (idempotent registration, rejects silent replacement, cleared on `phone-revoke`), `CosignHub` / `PendingCosign` / `CosignOutcome`, capability `phone-cosign-v1`, IPC ops `phone-cosigner-export` & `phone-cosign-manifest`, SDK methods, `teamy-broker phone-cosigner-export` & `phone-cosign-manifest` CLIs, and `teamy-broker sign --phone-cosign [--cosignature-out <PATH>]`.
+  - **`teamy-mft`:** Added `p256_spki_sha256_hex`, elevated `service upgrade --pin-phone-cosigner-spki <SPKI_B64>` and break-glass `--clear-phone-cosigner`, unprivileged `--signed --phone-cosignature` / `--phone-cosignature-file`, `service status` co-signer pin + SHA-256 fingerprint reporting, and opt-in `-PhoneCosign` / `-PhoneCosignaturePath` in `install.ps1`.
+- **Offline verification:** `teamy-broker` `.\check-all.ps1` passed (exit 0; 371 Rust tests, 58 Java pairing tests, all Android host checks + `android-35` `javac` dry-run, `.\check-publication.ps1` passed across 561 files); `teamy-mft` `fmt`, `clippy --all-targets -- -D warnings`, and 458 tests passed.
+- **Remaining live operator steps to mark `[x]`:** Build and install the signed private release Android APK (`android/build-release.ps1`), connect phone to register its hardware co-signer SPKI, verify `teamy-broker phone-cosigner-export` fingerprint against the phone screen, run elevated `teamy-mft service upgrade --pin-phone-cosigner-spki <SPKI_B64>`, and run a live `./install.ps1 -SignedUpgradeService -PhoneCosign`.
 **Work:**
 - Generate a dedicated non-exportable ECDSA P-256 key in Android Keystore inside the `teamy-broker` Android app (bound to device unlock/biometric auth where available, separate from the mutual-TLS transport key).
 - Extend the mutual-TLS 1.3 phone protocol (`docs/phone-approvals.md`) with a capability-gated `sign-update-manifest` request displaying `target_service`, `app_version`, `git_revision`, `exe_sha256`, and `update_sequence` (plus optional bounded session mode when explicitly authorized).
@@ -279,7 +286,19 @@ teamy-mft service status
 
 ### Phase 5 — Fleet-Wide App & Script Signing Rollout
 
-#### [ ] 5.1 Wire optional Tier 2 signing into Teamy desktop apps and shared scripts
+#### [~] 5.1 Wire optional Tier 2 signing into Teamy desktop apps and shared scripts
+**Completion notes (2026-12-27 — 8 of 9 repos wired & verified; `Cloud-Terrastodon` deferred and live desktop rollout ready):**
+- Added strictly opt-in Tier 2 (`app-code-signing`) signing hooks while preserving 100% unsigned standalone / work-computer builds (default off; fail-fast when `-Sign` or `-SignScripts` is requested without `teamy-broker` on `PATH`):
+  - `teamy-broker` (`c8cd87a`): `package-broker.ps1` (`-Sign`, signs packaged binary before recording `package-manifest.json` hashes)
+  - `teamy-mft` (`b1fa3b7`, `6fa3ce3`, `6ea1011`): `install.ps1` (`-Sign` Tier 2 CLI, `-SignedUpgradeService` + `-PhoneCosign` Tier 1 daemon)
+  - `teamy-mover` (`ae528ca`): `install.ps1`, `update.ps1` (`-Sign`, `-SignScripts`)
+  - `teamy-git` (`5aca4fd`): `install.ps1`, `update.ps1` (`-Sign`, `-SignScripts`)
+  - `teamy-transcriber` (`4dcfc92`): `update.ps1`, `tools/install-cuda-native.ps1` (`-Sign`, `-SignScripts`; signs after PE resource mutation and before runtime probe/relaunch)
+  - `teamy-zerogrep` (`c6fd841`): `install.ps1`, `update.ps1` (`-Sign`, `-SignScripts`)
+  - `teamy-instagram` (`e5b8e47`): `update.ps1` (`-Sign`, `-SignScripts`)
+  - `teamy-downloader` (`f7918ee`): `update.ps1` (`-Sign`, `-SignScripts`)
+- Verified every modified `.ps1` with PowerShell's AST parser (0 parse errors) and missing-broker fail-fast checks.
+- **Remaining to mark `[x]`:** Wire `Cloud-Terrastodon` once the concurrent agent session there completes, and run `-Sign` / `-SignScripts` installs on the primary desktop to verify `Get-AuthenticodeSignature` == `Valid` across the installed fleet.
 **Work:**
 - Add opt-in Tier 2 signing hooks to install/update scripts across the fleet (no-op when no signing config is present, keeping standalone/work builds clean):
   - `teamy-broker` (`package-broker.ps1` / install workflow)
@@ -295,18 +314,18 @@ teamy-mft service status
 
 **Target acceptance matrix:**
 
-| Target | Signing Tier | Standalone/Work Unsigned Build | Verification |
+| Target | Signing Tier | Standalone/Work Unsigned Build | Status & Verification |
 |---|---|---|---|
-| `teamy-mft-daemon` | Tier 1 (+ Phase 4 phone co-sig) | Daemon optional; CLI works unsigned | `WinVerifyTrust` pinned thumbprint + `teamy-mft service status` |
-| `teamy-broker` | Tier 2 | Supported | `Get-AuthenticodeSignature` == `Valid` |
-| `teamy-mover` | Tier 2 (+ persistent Android APK keystore) | Supported | `Get-AuthenticodeSignature` == `Valid` |
-| `teamy-git` | Tier 2 | Supported | `Get-AuthenticodeSignature` == `Valid` |
-| `teamy-transcriber` | Tier 2 | Supported | `Get-AuthenticodeSignature` == `Valid` |
-| `teamy-zerogrep` | Tier 2 | Supported | `Get-AuthenticodeSignature` == `Valid` |
-| `teamy-instagram` | Tier 2 | Supported | `Get-AuthenticodeSignature` == `Valid` |
-| `teamy-downloader` | Tier 2 | Supported | `Get-AuthenticodeSignature` == `Valid` |
-| `Cloud-Terrastodon` | Tier 2 | Supported | `Get-AuthenticodeSignature` == `Valid` |
-| Shared `.ps1` scripts | Tier 2 | Supported under `RemoteSigned` | `Get-AuthenticodeSignature` == `Valid` |
+| `teamy-mft-daemon` | Tier 1 (+ Phase 4 phone co-sig) | Daemon optional; CLI works unsigned | **Live verified** (`76d3e8d`, zero UAC, `WinVerifyTrust` Valid); Phase 4 co-sig wired (`6ea1011`) |
+| `teamy-broker` | Tier 2 | Supported | Wired (`c8cd87a`, `package-broker.ps1 -Sign`); ready for live `-Sign` check |
+| `teamy-mover` | Tier 2 (+ persistent Android APK keystore) | Supported | Wired (`ae528ca`, `-Sign` / `-SignScripts`, AST OK) |
+| `teamy-git` | Tier 2 | Supported | Wired (`5aca4fd`, `-Sign` / `-SignScripts`, AST OK) |
+| `teamy-transcriber` | Tier 2 | Supported | Wired (`4dcfc92`, `-Sign` / `-SignScripts`, AST OK) |
+| `teamy-zerogrep` | Tier 2 | Supported | Wired (`c6fd841`, `-Sign` / `-SignScripts`, AST OK) |
+| `teamy-instagram` | Tier 2 | Supported | Wired (`e5b8e47`, `-Sign` / `-SignScripts`, AST OK) |
+| `teamy-downloader` | Tier 2 | Supported | Wired (`f7918ee`, `-Sign` / `-SignScripts`, AST OK) |
+| `Cloud-Terrastodon` | Tier 2 | Supported | Deferred (concurrent agent active in repo) |
+| Shared `.ps1` scripts | Tier 2 | Supported under `RemoteSigned` | Wired (`-SignScripts` across 6 repos via `teamy-broker sign`) |
 
 **Completion criteria:** Every installed binary on the primary desktop verifies `Status = Valid` under `Get-AuthenticodeSignature` against `Teamy Personal Root CA`, while unconfigured work machines build and run cleanly from source with zero signing dependency.
 
