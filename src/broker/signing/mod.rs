@@ -1,10 +1,12 @@
 pub mod artifact_integrity;
 mod artifact_signer;
 pub mod base64_decode;
+mod owned_bcrypt_key;
 mod owned_cert_context;
 mod owned_cert_store;
 mod owned_crypt_msg;
 mod owned_security_descriptor;
+pub mod p256_cosignature;
 mod private_temp_pfx;
 mod signed_artifact_output;
 mod signed_update_manifest;

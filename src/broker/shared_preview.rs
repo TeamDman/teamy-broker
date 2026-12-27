@@ -85,6 +85,7 @@ impl SharedPreviewHub {
                 }
                 .into(),
                 credential: credential.map(Box::new),
+                update_manifest: None,
                 request_id: uuid::Uuid::new_v4().to_string(),
                 expires_unix_ms: wire::unix_ms()?
                     .checked_add(60_000)
@@ -517,6 +518,7 @@ mod tests {
             snapshot: SharedPreviewSnapshot {
                 kind: "no-vault-preview-v1".into(),
                 credential: None,
+                update_manifest: None,
                 request_id: id,
                 expires_unix_ms: 0,
             },

@@ -10,6 +10,7 @@ const MISSING_OPTIONAL_SENTINEL: &str = "__missing__";
 /// Strict read model for incoming phone messages so quoted strings, negative values, or floats
 /// cannot coerce into `duration_seconds`.
 #[derive(Facet)]
+#[facet(deny_unknown_fields)]
 pub(super) struct MessageReadModel {
     pub version: u32,
     pub scope: String,
@@ -20,6 +21,10 @@ pub(super) struct MessageReadModel {
     pub decision: Option<String>,
     #[facet(default = RawJson::new(MISSING_OPTIONAL_SENTINEL))]
     pub duration_seconds: RawJson<'static>,
+    #[facet(default)]
+    pub cosigner_spki_b64: Option<String>,
+    #[facet(default)]
+    pub cosignature_b64: Option<String>,
 }
 
 impl Debug for MessageReadModel {
@@ -48,6 +53,8 @@ impl MessageReadModel {
             request_id: self.request_id,
             decision: self.decision,
             duration_seconds,
+            cosigner_spki_b64: self.cosigner_spki_b64,
+            cosignature_b64: self.cosignature_b64,
         })
     }
 }

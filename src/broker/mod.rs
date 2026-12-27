@@ -6,6 +6,7 @@ pub mod approval;
 pub mod approval_decision;
 mod approval_preview_session;
 pub mod cancel_guard;
+mod cosign_session;
 #[cfg(test)]
 mod credential_approval_tests;
 pub mod credential_approvals;
@@ -32,6 +33,8 @@ pub mod phone;
 pub mod phone_authorization_mode;
 pub mod phone_authorization_request;
 mod phone_control_session;
+pub mod phone_cosign_manifest_command_request;
+pub mod phone_cosign_manifest_report;
 pub mod preferences;
 #[cfg(test)]
 mod publication_gate;

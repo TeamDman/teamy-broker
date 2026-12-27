@@ -64,6 +64,8 @@ impl CliOutput {
             AppResult::RememberedGrant(value) => Self::facet(value, threshold),
             AppResult::RememberedGrantsRevoked(value) => Self::facet(value, threshold),
             AppResult::PhoneStatus(value) => Self::facet(value, threshold),
+            AppResult::PhoneCosignerInfo(value) => Self::facet(value, threshold),
+            AppResult::PhoneCosignManifest(value) => Self::facet(value, threshold),
             AppResult::PhoneConfig(value) => Self::facet(value, threshold),
             AppResult::Preferences(value) => Self::facet(value, threshold),
             AppResult::SigningProfile(value) => Self::facet(value, threshold),

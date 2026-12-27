@@ -62,6 +62,12 @@ pub struct SignArgs {
     /// Strictly monotonic update sequence number recorded in the Tier 1 manifest (required with `--manifest-out`).
     #[facet(args::named)]
     pub update_sequence: Option<u64>,
+    /// Request a Phase 4 phone hardware ECDSA P-256 co-signature over the generated Tier 1 manifest.
+    #[facet(args::named, default)]
+    pub phone_cosign: bool,
+    /// Optional output path to atomically write the raw Base64 phone co-signature (requires `--phone-cosign`).
+    #[facet(args::named)]
+    pub cosignature_out: Option<String>,
 }
 
 impl SignArgs {
@@ -114,6 +120,22 @@ impl SignArgs {
             self.build_unix_ms,
             self.update_sequence,
         )?;
+        if self.cosignature_out.is_some() {
+            eyre::ensure!(
+                self.phone_cosign,
+                "--cosignature-out requires --phone-cosign"
+            );
+        }
+        if self.phone_cosign {
+            eyre::ensure!(
+                self.tier == SignTierArg::PrivilegedServiceUpdate && manifest.is_some(),
+                "--phone-cosign requires --tier privileged-service-update and --manifest-out"
+            );
+        }
+        let cosignature_out = self
+            .cosignature_out
+            .map(|raw| resolve_cli_path(&raw, "cosignature output path"))
+            .transpose()?;
 
         Ok(AppRequest::SignArtifact(Box::new(SignCommandRequest {
             artifact_path,
@@ -127,6 +149,8 @@ impl SignArgs {
             timestamp_url: self.timestamp_url,
             app_home,
             manifest,
+            phone_cosign: self.phone_cosign,
+            cosignature_out,
         })))
     }
 }

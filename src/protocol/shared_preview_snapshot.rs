@@ -7,6 +7,8 @@ pub struct SharedPreviewSnapshot {
     pub expires_unix_ms: u64,
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub credential: Option<Box<super::credential_context::CredentialContext>>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub update_manifest: Option<Box<super::SignedUpdateManifest>>,
 }
 #[derive(Clone, Debug, Facet)]
 pub struct SharedPreviewState {

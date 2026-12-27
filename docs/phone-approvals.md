@@ -45,7 +45,7 @@ The former environment-loading and dummy-tailnet launch scripts were removed: th
 
 The listener checks the actual socket peer and local node through Tailscale metadata against that exact configured scope; there is no arbitrary-host or all-interface fallback. Listener admission and worker startup share one profile snapshot. Missing, invalid or changed configuration invalidates ongoing work. Use the CLI workflow instead of editing an enrolled profile by hand.
 
-For phone support, distribute the compiled Java worker and pinned dependencies beside the broker executable. After building the Rust binary and running `pairing/java/build.ps1`, `package-broker.ps1 -BinaryPath <built-executable> -OutputDirectory <new-directory>` creates a standalone package. The destination must not exist. The helper verifies the Java build receipt, source/dependency locks and runtime hashes, copies required licenses, and records relative package hashes. Keep the executable and its sibling `pairing` directory together when moving the package. Production lookup uses that directory and the configured Java executable, without the source checkout. Packaging does not install, start or pair anything.
+For phone support, distribute the compiled Java worker and pinned dependencies beside the broker executable. After building the Rust binary and running `pairing/java/build.ps1`, `package-broker.ps1 -BinaryPath <built-executable> -OutputDirectory <new-directory>` creates a standalone package. Pass optional `-Sign` to Authenticode-sign the packaged `teamy-broker.exe` via `teamy-broker sign --tier app-code-signing` before recording package hashes (omitting `-Sign` preserves standalone unsigned packaging). The destination must not exist. The helper verifies the Java build receipt, source/dependency locks and runtime hashes, copies required licenses, and records relative package hashes. Keep the executable and its sibling `pairing` directory together when moving the package. Production lookup uses that directory and the configured Java executable, without the source checkout. Packaging does not install, start or pair anything.
 
 ## Phone profile schema
 
@@ -108,6 +108,25 @@ Android's `PhoneTiming` sets a three-second TCP connect timeout, a 25-second con
 Provider retrieval and explicit supply compete for one winning value. Values are bounded to 4,096 bytes and carried separately from JSON metadata. Revocation, cancellation, original approval expiry, and relationship generation are checked again before cache publication. A real desktop-read approval defaults strictly to a 15-minute non-remembered memory lease; the phone may optionally submit `duration_seconds` (`900`, `3600`, `14400`, `86400`, or `604800`) filtered by `max_grant_duration_seconds` and re-validated server-side against `UserPreferences::max_grant_duration` to create a remembered consent grant (active lease capped at 24 hours, wiped on restart; consent metadata persisted in `grants-v1.dpapi`). Synthetic fixtures, no-vault previews, and manual credential supply always stay at a single non-remembered 15-minute lease (or no lease for previews). Exact matching request metadata can reuse a live lease across same-user callers; connected PID is an approval diagnostic, not persistent consumer isolation. Purge cannot revoke caller copies or upstream tokens.
 
 The debug Android package accepts only the explicitly authorized built-in synthetic fixture. `phone-authorize --synthetic-fixture` requires every field to equal `src/broker/synthetic_credential_fixture.rs`; the consumer must use the typed `Client::acquire_fixture` operation. Fixture acquisition skips existing cached leases and cannot fall back to desktop approval or a real provider. Its provider result and accepted entered value are fixed constants. A vault or reference named "Synthetic" does not make an ordinary request a fixture. Real credential requests require a reviewed non-debuggable release package, private signer, separately enrolled identity, and explicit exact-action authorization; a build or update grants none of these.
+
+## Hardware update co-signing (`phone-cosign-v1`)
+
+In addition to its mutual-TLS 1.3 transport key, the Android app generates a dedicated, non-exportable ECDSA P-256 key in Android Keystore under alias `teamy-update-cosigner-p256-v1` (restricted to `SHA-256` digest only, never `NONE`, and requiring an unlocked device on Android 9+). When the paired phone connects, it registers its X.509 DER `SubjectPublicKeyInfo` (`register-cosigner`). The desktop broker validates the key through Windows CNG (`ECDSA_P256`, 256-bit), pins it in the DPAPI phone identity record, accepts idempotent re-registration, rejects silent replacement with a different key, and clears it on `phone-revoke` (while Android's explicit **Forget phone identity** deletes the Keystore key).
+
+Inspect and verify the enrolled co-signer public key on desktop (and compare its SHA-256 fingerprint against **Connection & identity settings** on the phone):
+
+```powershell
+teamy-broker phone-cosigner-export --json
+```
+
+Request a verified hardware co-signature over an existing `SignedUpdateManifest` JSON file, or chain co-signing directly onto a Tier 1 Authenticode signing command:
+
+```powershell
+teamy-broker phone-cosign-manifest --manifest <manifest.json> --cosignature-out <manifest.cosig> --json
+teamy-broker sign <candidate.exe> --tier privileged-service-update --target-app teamy-mft-daemon --purpose "Sign daemon update" --manifest-out <manifest.json> --app-version <ver> --git-revision <rev> --update-sequence <n> --phone-cosign --cosignature-out <manifest.cosig>
+```
+
+On Android, `update-cosign-v1` enforces the same verified release-package boundary as real credentials (`CredentialReleaseIdentity.allowed(..., false)`), displays every manifest field (`target_service`, `app_version`, `git_revision`, `update_sequence`, `build_unix_ms`, `exe_sha256`), and signs the exact canonical UTF-8 manifest payload (`teamy-mft-signed-update-manifest-v1\n...`) with `SHA256withECDSA` only when the operator taps **Co-Sign with Hardware Key**. The desktop broker verifies the returned `cosign` signature via Windows CNG `BCryptVerifySignature` against the stored phone SPKI before returning `PhoneCosignManifestResult`. Forged, wrong-key, or tampered signatures are rejected without resolving the request; client EOF, 60-second expiry, denial, or `phone-revoke` fail closed immediately.
 
 ## Revocation and interrupted enrollment
 

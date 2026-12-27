@@ -6,6 +6,9 @@ use super::grants::GrantRevokeScope;
 use super::grants::GrantStore;
 use super::phone_authorization_mode::PhoneAuthorizationMode;
 use super::phone_authorization_request::PhoneAuthorizationRequest;
+use super::phone_cosign_manifest_command_request::PhoneCosignManifestCommandRequest;
+use super::phone_cosign_manifest_report::PhoneCosignManifestReport;
+use super::phone_cosign_manifest_report::write_cosignature_b64;
 use super::purge_scope::PurgeScope;
 use super::sign_command_report::SignCommandReport;
 use super::sign_command_request::SignCommandRequest;
@@ -84,15 +87,21 @@ pub(crate) async fn invoke_with_client(
                 .map(AppResult::Status)
         }
         AppRequest::PhoneStatus | AppRequest::PhoneList => {
-            let operation = if matches!(request, AppRequest::PhoneStatus) {
-                "phone-status"
-            } else {
-                "phone-list"
-            };
+            phone_read_control(
+                matches!(request, AppRequest::PhoneStatus),
+                &cancellation,
+                supplied_client,
+            )
+            .await
+        }
+        AppRequest::PhoneCosignerExport => {
             let client = control_client(supplied_client)?;
-            await_cancellable(client.phone_control(operation), &cancellation)
+            await_cancellable(client.phone_cosigner_export(), &cancellation)
                 .await
-                .map(AppResult::PhoneStatus)
+                .map(AppResult::PhoneCosignerInfo)
+        }
+        AppRequest::PhoneCosignManifest(request) => {
+            phone_cosign_manifest(request, &cancellation, supplied_client).await
         }
         AppRequest::PairingInspect(attempt_id) => {
             let client = control_client(supplied_client)?;
@@ -103,15 +112,7 @@ pub(crate) async fn invoke_with_client(
         // Mutations retain their bounded exchange until its response is known. Dropping
         // the future cannot undo a request already written; never retry these controls.
         AppRequest::PhonePair | AppRequest::PhoneRevoke => {
-            let operation = if matches!(request, AppRequest::PhonePair) {
-                "phone-pair"
-            } else {
-                "phone-revoke"
-            };
-            control_client(supplied_client)?
-                .phone_control(operation)
-                .await
-                .map(AppResult::PhoneStatus)
+            phone_mutate_control(matches!(request, AppRequest::PhonePair), supplied_client).await
         }
         AppRequest::PhoneAuthorize(request) => phone_authorize(request, supplied_client).await,
         AppRequest::PairingCancel(attempt_id) => control_client(supplied_client)?
@@ -146,10 +147,38 @@ pub(crate) async fn invoke_with_client(
     }
 }
 
-async fn sign_artifact(
-    request: SignCommandRequest,
+async fn phone_read_control(
+    is_status: bool,
+    cancellation: &CancellationToken,
     supplied_client: Option<Client>,
 ) -> eyre::Result<AppResult> {
+    let operation = if is_status {
+        "phone-status"
+    } else {
+        "phone-list"
+    };
+    let client = control_client(supplied_client)?;
+    await_cancellable(client.phone_control(operation), cancellation)
+        .await
+        .map(AppResult::PhoneStatus)
+}
+
+async fn phone_mutate_control(
+    is_pair: bool,
+    supplied_client: Option<Client>,
+) -> eyre::Result<AppResult> {
+    let operation = if is_pair {
+        "phone-pair"
+    } else {
+        "phone-revoke"
+    };
+    control_client(supplied_client)?
+        .phone_control(operation)
+        .await
+        .map(AppResult::PhoneStatus)
+}
+
+fn build_sign_wire_request(request: &SignCommandRequest) -> eyre::Result<SignArtifactRequest> {
     let profile = match &request.app_home {
         Some(home) => SigningProfile::load_optional(home)?,
         None => AppHome::resolve()
@@ -162,6 +191,7 @@ async fn sign_artifact(
 
     let account = request
         .account
+        .clone()
         .or_else(|| profile.as_ref().and_then(|p| p.account.clone()))
         .ok_or_else(|| {
             eyre::eyre!(
@@ -170,6 +200,7 @@ async fn sign_artifact(
         })?;
     let pfx_secret_ref = request
         .pfx_secret_ref
+        .clone()
         .or_else(|| profile_pfx.map(str::to_owned))
         .ok_or_else(|| {
             eyre::eyre!(
@@ -178,6 +209,7 @@ async fn sign_artifact(
         })?;
     let passphrase_secret_ref = request
         .passphrase_secret_ref
+        .clone()
         .or_else(|| profile_pass.map(str::to_owned))
         .ok_or_else(|| {
             eyre::eyre!(
@@ -186,6 +218,7 @@ async fn sign_artifact(
         })?;
     let timestamp_url = request
         .timestamp_url
+        .clone()
         .or_else(|| profile.as_ref().and_then(|p| p.timestamp_url.clone()));
 
     let expected_sha256 = verify_regular_file_and_hash(&request.artifact_path)?;
@@ -202,13 +235,20 @@ async fn sign_artifact(
         tier: request.tier,
         artifact_path: artifact_path_str,
         expected_sha256,
-        target_app: request.target_app,
-        purpose: request.purpose,
-        requesting_app: request.requesting_app,
+        target_app: request.target_app.clone(),
+        purpose: request.purpose.clone(),
+        requesting_app: request.requesting_app.clone(),
         timestamp_url,
     };
     wire_request.validate()?;
+    Ok(wire_request)
+}
 
+async fn sign_artifact(
+    request: SignCommandRequest,
+    supplied_client: Option<Client>,
+) -> eyre::Result<AppResult> {
+    let wire_request = build_sign_wire_request(&request)?;
     let client = match supplied_client {
         Some(client) => client,
         None => {
@@ -217,7 +257,7 @@ async fn sign_artifact(
     };
     let result = client.sign_artifact(wire_request).await?;
 
-    let manifest_path = if let Some(spec) = request.manifest {
+    let (manifest_path, built_manifest) = if let Some(spec) = request.manifest {
         let build_unix_ms = match spec.build_unix_ms {
             Some(ts) => ts,
             None => wire::unix_ms()?,
@@ -232,15 +272,57 @@ async fn sign_artifact(
             exe_sha256: result.signed_sha256.clone(),
         };
         manifest.save_to_path(&spec.manifest_out)?;
-        Some(spec.manifest_out.to_string_lossy().into_owned())
+        (
+            Some(spec.manifest_out.to_string_lossy().into_owned()),
+            Some(manifest),
+        )
     } else {
-        None
+        (None, None)
+    };
+
+    let (phone_cosignature_b64, phone_cosignature_path) = if request.phone_cosign {
+        let manifest =
+            built_manifest.ok_or_else(|| eyre::eyre!("--phone-cosign requires --manifest-out"))?;
+        let cosigned = client.phone_cosign_manifest(manifest).await?;
+        let cosig_path = if let Some(dest) = request.cosignature_out {
+            write_cosignature_b64(&dest, &cosigned.cosignature_b64)?;
+            Some(dest.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+        (Some(cosigned.cosignature_b64), cosig_path)
+    } else {
+        (None, None)
     };
 
     Ok(AppResult::SignArtifact(SignCommandReport::from_result(
         result,
         manifest_path,
+        phone_cosignature_b64,
+        phone_cosignature_path,
     )))
+}
+
+async fn phone_cosign_manifest(
+    request: PhoneCosignManifestCommandRequest,
+    cancellation: &CancellationToken,
+    supplied_client: Option<Client>,
+) -> eyre::Result<AppResult> {
+    let manifest = SignedUpdateManifest::load_from_path(&request.manifest_path)?;
+    let client = match supplied_client {
+        Some(client) => client,
+        None => Client::new(None)?.with_deadlines(Duration::from_secs(5), Duration::from_secs(75)),
+    };
+    let cosigned = await_cancellable(client.phone_cosign_manifest(manifest), cancellation).await?;
+    let cosignature_path = if let Some(dest) = request.cosignature_out {
+        write_cosignature_b64(&dest, &cosigned.cosignature_b64)?;
+        Some(dest.to_string_lossy().into_owned())
+    } else {
+        None
+    };
+    Ok(AppResult::PhoneCosignManifest(
+        PhoneCosignManifestReport::from_result(cosigned, cosignature_path),
+    ))
 }
 
 async fn grants_list(

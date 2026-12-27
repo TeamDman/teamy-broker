@@ -3,6 +3,7 @@ use super::grants::GrantRevokeScope;
 use super::lease_id::LeaseId;
 use super::pairing_attempt_id::PairingAttemptId;
 use super::phone_authorization_request::PhoneAuthorizationRequest;
+use super::phone_cosign_manifest_command_request::PhoneCosignManifestCommandRequest;
 use super::purge_scope::PurgeScope;
 use super::sign_command_request::SignCommandRequest;
 use super::signing_profile::SigningProfileRequest;
@@ -50,6 +51,8 @@ pub enum AppRequest {
     PhoneRevoke,
     PhoneList,
     PhoneStatus,
+    PhoneCosignerExport,
+    PhoneCosignManifest(PhoneCosignManifestCommandRequest),
     PhoneAuthorize(PhoneAuthorizationRequest),
     PairingInspect(PairingAttemptId),
     PairingCancel(PairingAttemptId),

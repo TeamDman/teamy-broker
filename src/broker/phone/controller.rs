@@ -1,8 +1,11 @@
 use super::ENROLLMENT_WINDOW;
 use super::SCOPE;
 use super::config::PhoneProfile;
+use super::cosign_hub::CosignHub;
+use super::cosign_outcome::CosignOutcome;
 use super::identity;
 use super::pairing_confirmation;
+use super::pending_cosign::PendingCosign;
 use super::preview_hub::PreviewHub;
 use super::store::Record;
 use super::store::Store;
@@ -12,17 +15,24 @@ use crate::broker::credential_permission::CredentialPermission;
 use crate::broker::grants::ApprovalDuration;
 use crate::broker::preferences::UserPreferences;
 use crate::broker::shared_preview::SharedPreviewHub;
+use crate::broker::signing::p256_cosignature::validate_and_fingerprint_p256_spki;
+use crate::broker::signing::p256_cosignature::verify_p256_cosignature;
 use crate::broker::synthetic_credential_fixture;
 use crate::paths::AppHome;
 use crate::protocol::AcquireRequest;
 use crate::protocol::ApprovalPreviewDisposition;
+use crate::protocol::PhoneCosignManifestResult;
+use crate::protocol::PhoneCosignerInfo;
 use crate::protocol::PhoneStatus;
 use crate::protocol::SensitivityTier;
 use crate::protocol::SharedPreviewSnapshot;
+use crate::protocol::SignedUpdateManifest;
 use crate::protocol::phone_status::PhoneConnectionState;
 use crate::protocol::phone_status::PhoneDiagnostic;
 use crate::protocol::phone_status::PhoneRuntimeState;
 use crate::protocol::wire;
+use sha2::Digest;
+use sha2::Sha256;
 #[cfg(test)]
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -39,6 +49,7 @@ pub struct Controller {
     pub(super) preferences_home: Option<AppHome>,
     pub(super) hub: PreviewHub,
     pub(super) credential_hub: PreviewHub,
+    pub(super) cosign_hub: CosignHub,
     pub(super) record: Mutex<Option<Record>>,
     pub(super) pair_until: Mutex<Option<Instant>>,
     pub(super) confirmation: Mutex<Option<Arc<pairing_confirmation::Attempt>>>,
@@ -64,6 +75,7 @@ impl Controller {
             preferences_home: None,
             hub: PreviewHub::Resident,
             credential_hub: PreviewHub::Resident,
+            cosign_hub: CosignHub::default(),
             record: Mutex::new(record),
             pair_until: Mutex::new(None),
             confirmation: Mutex::new(None),
@@ -162,6 +174,7 @@ impl Controller {
             .lock()
             .map_err(|_redacted_error| eyre::eyre!("phone state unavailable"))?;
         self.cancel_pairing_comparison();
+        self.cosign_hub.cancel_current();
         self.credential_hub().cancel_current();
         self.permission
             .lock()
@@ -174,6 +187,7 @@ impl Controller {
         if let Some(current) = record.as_ref() {
             let mut next = current.clone();
             next.phone_certificate = None;
+            next.phone_cosigner_spki_b64 = None;
             next.generation = uuid::Uuid::new_v4().to_string();
             self.store.save(&next)?;
             *record = Some(next);
@@ -383,9 +397,177 @@ impl Controller {
         action()
     }
     pub(super) fn snapshot(&self) -> Option<SharedPreviewSnapshot> {
-        self.credential_hub()
+        self.cosign_hub
             .snapshot()
+            .or_else(|| self.credential_hub().snapshot())
             .or_else(|| self.hub().snapshot())
+    }
+
+    /// Return public registration info for the paired phone's hardware ECDSA P-256 update co-signer.
+    ///
+    /// # Errors
+    /// Fails if protected phone state is unavailable or the persisted SPKI fails validation.
+    pub fn cosigner_info(&self) -> eyre::Result<PhoneCosignerInfo> {
+        let record = self
+            .record
+            .lock()
+            .map_err(|_redacted_error| eyre::eyre!("phone state unavailable"))?;
+        let Some(current) = record.as_ref().filter(|r| r.phone_certificate.is_some()) else {
+            return Ok(PhoneCosignerInfo {
+                paired: false,
+                registered: false,
+                spki_b64: None,
+                spki_sha256: None,
+            });
+        };
+        let Some(spki_b64) = current.phone_cosigner_spki_b64.as_ref() else {
+            return Ok(PhoneCosignerInfo {
+                paired: true,
+                registered: false,
+                spki_b64: None,
+                spki_sha256: None,
+            });
+        };
+        let spki_sha256 = validate_and_fingerprint_p256_spki(spki_b64)?;
+        Ok(PhoneCosignerInfo {
+            paired: true,
+            registered: true,
+            spki_b64: Some(spki_b64.clone()),
+            spki_sha256: Some(spki_sha256),
+        })
+    }
+
+    /// Register the paired phone's hardware ECDSA P-256 update co-signer SPKI.
+    ///
+    /// Idempotent when identical; refuses silent replacement if a different SPKI is already pinned.
+    pub(super) fn register_cosigner(
+        &self,
+        generation: &str,
+        certificate: &[u8],
+        spki_b64: &str,
+    ) -> eyre::Result<bool> {
+        let mut record = self
+            .record
+            .lock()
+            .map_err(|_redacted_error| eyre::eyre!("phone state unavailable"))?;
+        eyre::ensure!(
+            record.as_ref().is_some_and(|r| r.generation == generation
+                && r.phone_certificate.as_deref() == Some(certificate)),
+            "phone revoked or replaced"
+        );
+        if validate_and_fingerprint_p256_spki(spki_b64).is_err() {
+            return Ok(false);
+        }
+        let current = record
+            .as_ref()
+            .ok_or_else(|| eyre::eyre!("phone state unavailable"))?;
+        if let Some(existing) = &current.phone_cosigner_spki_b64 {
+            return Ok(existing == spki_b64);
+        }
+        let mut next = current.clone();
+        next.phone_cosigner_spki_b64 = Some(spki_b64.to_owned());
+        self.store.save(&next)?;
+        *record = Some(next);
+        Ok(true)
+    }
+
+    /// Start a bounded 60-second phone hardware update co-signing request for `manifest`.
+    ///
+    /// # Errors
+    /// Fails if the phone is not paired, has no registered co-signer key, a pairing window is open,
+    /// `manifest` is invalid, or another co-sign request is already active.
+    pub fn begin_cosign(
+        &self,
+        manifest: SignedUpdateManifest,
+        cancel: Arc<AtomicBool>,
+    ) -> eyre::Result<Arc<PendingCosign>> {
+        manifest.validate()?;
+        let generation = {
+            let record = self
+                .record
+                .lock()
+                .map_err(|_redacted_error| eyre::eyre!("phone state unavailable"))?;
+            eyre::ensure!(!self.pairing_live()?, "paired phone required");
+            let current = record
+                .as_ref()
+                .filter(|r| r.phone_certificate.is_some())
+                .ok_or_else(|| eyre::eyre!("paired phone required"))?;
+            eyre::ensure!(
+                current.phone_cosigner_spki_b64.is_some(),
+                "phone co-signer key not registered"
+            );
+            current.generation.clone()
+        };
+        self.cosign_hub.begin(generation, manifest, cancel)
+    }
+
+    /// Resolve an active `update-cosign-v1` request after verifying generation, client certificate,
+    /// and (on approval) the CNG ECDSA P-256 signature against the stored phone co-signer SPKI.
+    pub(super) fn resolve_cosign(
+        &self,
+        generation: &str,
+        certificate: &[u8],
+        id: &str,
+        decision: ApprovalPreviewDisposition,
+        cosignature_b64: Option<&str>,
+    ) -> eyre::Result<bool> {
+        let spki_b64 = {
+            let record = self
+                .record
+                .lock()
+                .map_err(|_redacted_error| eyre::eyre!("phone state unavailable"))?;
+            eyre::ensure!(
+                record.as_ref().is_some_and(|r| r.generation == generation
+                    && r.phone_certificate.as_deref() == Some(certificate)),
+                "phone revoked or replaced"
+            );
+            record
+                .as_ref()
+                .and_then(|r| r.phone_cosigner_spki_b64.clone())
+        };
+        let Some(pending) = self.cosign_hub.active(id) else {
+            return Ok(false);
+        };
+        if pending.generation() != generation {
+            return Ok(false);
+        }
+        match decision {
+            ApprovalPreviewDisposition::ApprovedTest => {
+                let Some(sig_b64) = cosignature_b64 else {
+                    return Ok(false);
+                };
+                let Some(spki_b64) = spki_b64 else {
+                    return Ok(false);
+                };
+                let Ok(payload) = pending.manifest().canonical_signing_payload() else {
+                    return Ok(false);
+                };
+                if verify_p256_cosignature(&spki_b64, &payload, sig_b64).is_err() {
+                    return Ok(false);
+                }
+                let Ok(cosigner_spki_sha256) = validate_and_fingerprint_p256_spki(&spki_b64) else {
+                    return Ok(false);
+                };
+                eyre::ensure!(
+                    self.authorized(generation, certificate)?,
+                    "phone revoked or replaced"
+                );
+                let manifest_sha256 = format!("{:x}", Sha256::digest(&payload));
+                Ok(pending.resolve_approved(PhoneCosignManifestResult {
+                    cosignature_b64: sig_b64.to_owned(),
+                    cosigner_spki_b64: spki_b64,
+                    cosigner_spki_sha256,
+                    manifest_sha256,
+                }))
+            }
+            ApprovalPreviewDisposition::DeniedTest => {
+                Ok(pending.resolve_terminal(CosignOutcome::Denied))
+            }
+            ApprovalPreviewDisposition::Cancelled => {
+                Ok(pending.resolve_terminal(CosignOutcome::Cancelled))
+            }
+            _ => Ok(false),
+        }
     }
     fn runtime_status(&self) -> PhoneRuntimeState {
         match self.runtime.load(Ordering::Acquire) {

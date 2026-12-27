@@ -3,6 +3,8 @@ use std::time::Duration;
 
 pub mod config;
 mod controller;
+mod cosign_hub;
+mod cosign_outcome;
 mod diagnostic;
 mod identity;
 mod message;
@@ -10,6 +12,7 @@ mod message_read;
 mod message_read_model;
 pub mod pairing;
 pub(crate) mod pairing_confirmation;
+mod pending_cosign;
 mod phone_listener;
 mod preview_hub;
 mod resident;
@@ -25,6 +28,8 @@ pub const SCOPE: &str = "persistent-no-vault-preview-v1";
 
 pub use crate::protocol::PhoneStatus;
 pub use controller::Controller;
+pub use cosign_outcome::CosignOutcome;
+pub use pending_cosign::PendingCosign;
 pub use runtime::run;
 
 #[cfg(test)]

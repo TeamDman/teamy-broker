@@ -44,6 +44,10 @@ pub enum Command {
     PhoneList(super::phone_list::PhoneListArgs),
     /// Show redacted phone relationship, pairing window, listener and connection status.
     PhoneStatus(super::phone_status::PhoneStatusArgs),
+    /// Export the paired phone's hardware ECDSA P-256 update co-signer public key (SPKI) and SHA-256 fingerprint.
+    PhoneCosignerExport(super::phone_cosigner_export::PhoneCosignerExportArgs),
+    /// Request a verified Phase 4 phone hardware ECDSA P-256 co-signature over a `SignedUpdateManifest` JSON file.
+    PhoneCosignManifest(super::phone_cosign_manifest::PhoneCosignManifestArgs),
     /// Authorize one exact phone credential action; supply requires explicit --supply.
     PhoneAuthorize(super::phone_authorize::PhoneAuthorizeArgs),
     /// Show redacted daemon and lease counts. Does not autostart.
@@ -79,6 +83,8 @@ impl Command {
             | Self::PhoneConfigValidate(_)
             | Self::PhoneList(_)
             | Self::PhoneStatus(_)
+            | Self::PhoneCosignerExport(_)
+            | Self::PhoneCosignManifest(_)
             | Self::PhonePairInspect(_)
             | Self::Status(_)
             | Self::Preview(_) => CompletionPolicy::CancellationWins,
@@ -113,6 +119,8 @@ impl Command {
             | Self::PhonePairConfirm(_)
             | Self::PhoneList(_)
             | Self::PhoneStatus(_)
+            | Self::PhoneCosignerExport(_)
+            | Self::PhoneCosignManifest(_)
             | Self::PhonePairInspect(_)
             | Self::Preview(_)
             | Self::Sign(_) => None,
@@ -123,6 +131,30 @@ impl Command {
     /// Rejects output formats that cannot represent this command's result before execution.
     pub fn validate_output_format(&self, requested: Option<OutputFormat>) -> eyre::Result<()> {
         super::output_policy::validate(self, requested)
+    }
+
+    /// Resolve effective output format combining global `--output-format` and subcommand `--json`.
+    ///
+    /// # Errors
+    /// Rejects conflicting `--json` + `--output-format` combinations or unsupported CSV output.
+    pub fn effective_output_format(
+        &self,
+        requested: Option<OutputFormat>,
+    ) -> eyre::Result<Option<OutputFormat>> {
+        let json_flag = matches!(self, Self::PhoneCosignerExport(args) if args.json)
+            || matches!(self, Self::PhoneCosignManifest(args) if args.json);
+        let effective = if json_flag {
+            match requested {
+                None | Some(OutputFormat::Json) => Some(OutputFormat::Json),
+                Some(OutputFormat::Text | OutputFormat::Csv) => {
+                    eyre::bail!("--json conflicts with --output-format");
+                }
+            }
+        } else {
+            requested
+        };
+        self.validate_output_format(effective)?;
+        Ok(effective)
     }
 
     #[must_use]
@@ -146,6 +178,8 @@ impl Command {
             Self::PhoneRevoke(_) => "phone-revoke",
             Self::PhoneList(_) => "phone-list",
             Self::PhoneStatus(_) => "phone-status",
+            Self::PhoneCosignerExport(_) => "phone-cosigner-export",
+            Self::PhoneCosignManifest(_) => "phone-cosign-manifest",
             Self::PhoneAuthorize(_) => "phone-authorize",
             Self::Status(_) => "status",
             Self::Preview(_) => "preview",
@@ -186,6 +220,8 @@ impl Command {
             Self::PhoneRevoke(_) => AppRequest::PhoneRevoke,
             Self::PhoneList(_) => AppRequest::PhoneList,
             Self::PhoneStatus(_) => AppRequest::PhoneStatus,
+            Self::PhoneCosignerExport(_) => AppRequest::PhoneCosignerExport,
+            Self::PhoneCosignManifest(args) => args.into_request()?,
             Self::PhoneAuthorize(args) => AppRequest::PhoneAuthorize(args.into_request()?),
             Self::Preview(args) => args.into_request(),
             Self::Stop(args) => args.into_request(),

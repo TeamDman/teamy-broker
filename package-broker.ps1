@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$BinaryPath,
-    [Parameter(Mandatory)][string]$OutputDirectory
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [switch]$Sign
 )
 $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
@@ -71,7 +72,19 @@ foreach($copy in $copies) {
     Copy-Item -LiteralPath $copy.Source -Destination $target
     Assert-Hash $target $copy.SHA256
 }
+if ($Sign) {
+    $packagedBinary = Get-ContainedPath $destination 'teamy-broker.exe'
+    $brokerCommand = Get-Command 'teamy-broker' -ErrorAction SilentlyContinue
+    $signerExecutable = if ($brokerCommand) { $brokerCommand.Source } else { $BinaryPath }
+    & $signerExecutable sign $packagedBinary --tier app-code-signing --target-app teamy-broker --purpose 'Sign packaged teamy-broker binary' --requesting-app teamy-broker-package
+    if ($LASTEXITCODE -ne 0) { throw "Authenticode signing of packaged teamy-broker.exe failed with exit code $LASTEXITCODE." }
+    $signedItem = Get-Item -LiteralPath $packagedBinary
+    $signedHash = (Get-FileHash -LiteralPath $signedItem.FullName -Algorithm SHA256).Hash
+    $binaryEntry = $copies | Where-Object { $_.File -ceq 'teamy-broker.exe' } | Select-Object -First 1
+    $binaryEntry.SHA256 = $signedHash
+    $binaryEntry.Bytes = $signedItem.Length
+}
 $files=@($copies | ForEach-Object {[ordered]@{File=$_.File;SHA256=$_.SHA256;Bytes=$_.Bytes}})
 [ordered]@{SchemaVersion=1;Files=$files} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $destination 'package-manifest.json') -Encoding utf8
 Get-FileHash -LiteralPath (Join-Path $destination 'package-manifest.json') -Algorithm SHA256
-Write-Output 'Prepared standalone broker package with verified pairing runtime.'
+Write-Output $(if ($Sign) { 'Prepared signed standalone broker package with verified pairing runtime.' } else { 'Prepared standalone broker package with verified pairing runtime.' })

@@ -1,7 +1,12 @@
 use super::Client;
+use crate::protocol::FailureKind;
+use crate::protocol::PHONE_COSIGN_CAPABILITY;
+use crate::protocol::PhoneCosignManifestResult;
+use crate::protocol::PhoneCosignerInfo;
 use crate::protocol::PhoneStatus;
 use crate::protocol::Request;
 use crate::protocol::Response;
+use crate::protocol::SignedUpdateManifest;
 use crate::protocol::pairing_comparison::PairingCode;
 use crate::protocol::pairing_comparison::PairingConfirmationResult;
 use crate::protocol::pairing_comparison::PairingInspection;
@@ -116,5 +121,57 @@ impl Client {
         })
         .await
         .map_err(|_redacted_error| eyre::eyre!("pairing exchange deadline"))?
+    }
+
+    /// Inspect public registration state and X.509 SPKI for the enrolled phone's hardware update co-signer.
+    ///
+    /// # Errors
+    /// Rejects unavailable or legacy brokers without `phone-cosign-v1` capability.
+    pub async fn phone_cosigner_export(&self) -> eyre::Result<PhoneCosignerInfo> {
+        timeout(self.request_timeout.min(Duration::from_secs(5)), async {
+            let mut pipe = self.connect(false, Some(PHONE_COSIGN_CAPABILITY)).await?;
+            wire::write(&mut pipe, &Request::control("phone-cosigner-export", None)).await?;
+            let reply: Response = wire::read(&mut pipe)
+                .await
+                .map_err(|_redacted_error| eyre::Report::new(FailureKind::RequestFailed))?;
+            if reply.code != "phone-cosigner" {
+                return Err(reply.failure.unwrap_or(FailureKind::RequestFailed).into());
+            }
+            eyre::ensure!(reply.failure.is_none(), "invalid phone-cosigner response");
+            wire::read(&mut pipe)
+                .await
+                .map_err(|_redacted_error| eyre::Report::new(FailureKind::RequestFailed))
+        })
+        .await
+        .map_err(|_redacted_error| eyre::eyre!("phone exchange deadline"))?
+    }
+
+    /// Request a verified Phase 4 phone hardware ECDSA P-256 co-signature over `manifest`.
+    ///
+    /// # Errors
+    /// Rejects invalid manifests, unpaired/unregistered phones, denials, timeouts, cancellations,
+    /// or signatures that fail desktop CNG verification.
+    pub async fn phone_cosign_manifest(
+        &self,
+        manifest: SignedUpdateManifest,
+    ) -> eyre::Result<PhoneCosignManifestResult> {
+        manifest.validate()?;
+        timeout(self.request_timeout, async {
+            let mut pipe = self.connect(false, Some(PHONE_COSIGN_CAPABILITY)).await?;
+            wire::write(&mut pipe, &Request::control("phone-cosign-manifest", None)).await?;
+            wire::write(&mut pipe, &manifest).await?;
+            let reply: Response = wire::read(&mut pipe)
+                .await
+                .map_err(|_redacted_error| eyre::Report::new(FailureKind::RequestFailed))?;
+            if reply.code != "phone-cosigned" {
+                return Err(reply.failure.unwrap_or(FailureKind::RequestFailed).into());
+            }
+            eyre::ensure!(reply.failure.is_none(), "invalid phone-cosigned response");
+            wire::read(&mut pipe)
+                .await
+                .map_err(|_redacted_error| eyre::Report::new(FailureKind::RequestFailed))
+        })
+        .await
+        .map_err(|_redacted_error| eyre::Report::new(FailureKind::RequestTimedOut))?
     }
 }

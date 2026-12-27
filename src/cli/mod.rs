@@ -15,6 +15,8 @@ pub mod phone_authorize;
 pub mod phone_config_show;
 pub mod phone_config_validate;
 pub mod phone_configure;
+pub mod phone_cosign_manifest;
+pub mod phone_cosigner_export;
 pub mod phone_list;
 pub mod phone_pair;
 pub mod phone_pair_cancel;
@@ -68,8 +70,9 @@ impl Cli {
         cancellation: CancellationToken,
         client: Option<Client>,
     ) -> eyre::Result<CliOutput> {
-        self.command
-            .validate_output_format(self.global_args.output_format)?;
+        let _ = self
+            .command
+            .effective_output_format(self.global_args.output_format)?;
         tracing::info!(phase = "request", "Command startup");
         crate::bail_if_cancelled(&cancellation)?;
         let comparison = match &self.command {

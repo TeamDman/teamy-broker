@@ -9,8 +9,9 @@ import java.util.concurrent.*;
 public final class BrokerActivity extends Activity {
     private final ExecutorService actor=Executors.newSingleThreadExecutor();
     private final Handler ui=new Handler(Looper.getMainLooper());
-    private TextView comparison,status,request,durationHint;
-    private Button pair,replace,match,reject,start,approve,deny,cancel,send,autofill;
+    private TextView comparison,status,request,durationHint,cosignerInfo;
+    private Button pair,replace,match,reject,start,approve,deny,cancel,send,autofill,copyCosignerSpki;
+    private volatile String cachedCosignerSpki;
     private KeyboardViewport viewport;
     private EditText input;private String inputRequest;private LinearLayout approvalCard,settings,durationRow;
     private ApprovalDuration selectedDuration=ApprovalDuration.ONCE_15M;
@@ -101,7 +102,17 @@ public final class BrokerActivity extends Activity {
             if(channel!=null&&channel.getImportance()==android.app.NotificationManager.IMPORTANCE_NONE){status.setText("Approval connection channel blocked; enable it in Android notification settings.");return;}
             try{startForegroundService(new Intent(this,PhoneService.class).setAction("start"));}catch(Exception e){status.setText("Open this screen and enable notifications before starting.");}});
         button(layout,"Stop approval connection",()->stopService(new Intent(this,PhoneService.class)));
-        button(layout,"Forget phone identity",()->{endPair();stopService(new Intent(this,PhoneService.class));actor.execute(()->{try{PhoneIdentity.forget(this);runOnUiThread(()->status.setText("Phone identity forgotten. Also run desktop phone-revoke."));}catch(Exception e){runOnUiThread(()->status.setText("Identity deletion failed."));}});});
+        cosignerInfo=text(layout,"Update co-signer key: loading…",14);
+        copyCosignerSpki=button(layout,"Copy co-signer SPKI",()->{
+            String spki=cachedCosignerSpki;
+            if(spki==null||spki.isEmpty()){android.widget.Toast.makeText(this,"Co-signer SPKI unavailable",android.widget.Toast.LENGTH_SHORT).show();return;}
+            android.content.ClipData clip=android.content.ClipData.newPlainText("Teamy Broker phone co-signer SPKI",spki);
+            getSystemService(android.content.ClipboardManager.class).setPrimaryClip(clip);
+            android.widget.Toast.makeText(this,"Co-signer SPKI copied",android.widget.Toast.LENGTH_SHORT).show();
+        });
+        copyCosignerSpki.setEnabled(false);
+        loadCosignerIdentity();
+        button(layout,"Forget phone identity",()->{endPair();stopService(new Intent(this,PhoneService.class));actor.execute(()->{try{PhoneIdentity.forget(this);cachedCosignerSpki=null;runOnUiThread(()->{status.setText("Phone identity forgotten. Also run desktop phone-revoke.");cosignerInfo.setText("Update co-signer key deleted.");copyCosignerSpki.setEnabled(false);});}catch(Exception e){runOnUiThread(()->status.setText("Identity deletion failed."));}});});
         render();
     }
     private LinearLayout card(LinearLayout parent){LinearLayout view=new LinearLayout(this);view.setOrientation(LinearLayout.VERTICAL);int p=(int)(18*getResources().getDisplayMetrics().density);view.setPadding(p,p,p,p);android.graphics.drawable.GradientDrawable background=new android.graphics.drawable.GradientDrawable();background.setColor(android.graphics.Color.WHITE);background.setCornerRadius(p);view.setBackground(background);LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);params.setMargins(0,p,0,p);parent.addView(view,params);return view;}
@@ -110,18 +121,67 @@ public final class BrokerActivity extends Activity {
     private TextView text(LinearLayout layout,String value,int size){TextView view=new TextView(this);view.setText(value);view.setTextSize(size);view.setTextColor(android.graphics.Color.rgb(24,36,55));view.setPadding(0,12,0,12);view.setSaveEnabled(false);layout.addView(view);return view;}
     private EditText profileInput(LinearLayout layout,String hint){EditText view=new EditText(this);view.setHint(hint);view.setSingleLine(true);view.setSaveEnabled(false);view.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);view.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);layout.addView(view);return view;}
     private Button button(LinearLayout layout,String value,Runnable action){Button button=new Button(this);button.setText(value);button.setMinHeight((int)(48*getResources().getDisplayMetrics().density));button.setAllCaps(false);button.setOnClickListener(v->action.run());button.setSaveEnabled(false);layout.addView(button);return button;}
+    private void loadCosignerIdentity(){
+        actor.execute(()->{
+            try{
+                String spki=PhoneCosigner.spkiBase64();
+                String fingerprint=CosignerKeyPolicy.formatFingerprint(PhoneCosigner.spkiFingerprintHex());
+                cachedCosignerSpki=spki;
+                runOnUiThread(()->{
+                    cosignerInfo.setText("Update co-signer key (SHA-256):\n"+fingerprint);
+                    copyCosignerSpki.setEnabled(true);
+                });
+            }catch(Exception unavailable){
+                cachedCosignerSpki=null;
+                runOnUiThread(()->{
+                    cosignerInfo.setText("Update co-signer key: unavailable on this device");
+                    copyCosignerSpki.setEnabled(false);
+                });
+            }
+        });
+    }
+    private void styleApprovalCard(boolean cosign){
+        float density=getResources().getDisplayMetrics().density;
+        android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();
+        bg.setCornerRadius(18*density);
+        if(cosign){
+            bg.setColor(android.graphics.Color.rgb(255,248,232));
+            bg.setStroke((int)(2*density),android.graphics.Color.rgb(196,108,0));
+        }else{
+            bg.setColor(android.graphics.Color.WHITE);
+        }
+        approvalCard.setBackground(bg);
+    }
     private void render(){
         if(pairing!=null&&!pairing.live()){closeReason(pairing.closeReason()==PairingDiagnostics.Close.NONE?PairingDiagnostics.Close.DEADLINE:pairing.closeReason());endPair();return;}
         PhoneService.State serviceState=PhoneService.snapshot();PhoneService.Pending pending=serviceState.pending;boolean available=pending!=null&&pending.live()&&PhoneService.snapshot().service!=null;
         selected=available?pending.id:null;if(!java.util.Objects.equals(inputRequest,selected)){clearInput();inputRequest=selected;selectedDuration=ApprovalDuration.ONCE_15M;renderedDurationCap=-1L;}
-        boolean credential=available&&pending.credential,supply=credential&&pending.supply,waiting=available&&pending.submitted.get();
+        boolean cosign=available&&pending.cosign&&pending.updateManifest!=null;
+        boolean credential=available&&pending.credential&&!cosign,supply=credential&&pending.supply,waiting=available&&pending.submitted.get();
         boolean showDurations=credential&&!pending.syntheticFixture&&!waiting&&pending.providerState.equals("idle");
         renderDurationPills(showDurations,showDurations?pending.maxGrantDurationSeconds:0L);
+        styleApprovalCard(cosign);
         long seconds=available?Math.max(0,(pending.deadline-SystemClock.elapsedRealtime()+999)/1000):0;
-        request.setText(!available?"You're up to date. New desktop requests appear here.":(waiting?"Sending decision…\n":seconds+" seconds remaining\n")+(credential?"App (claimed): "+pending.app+"\nReference: "+pending.reference+"\nPurpose: "+pending.purpose+"\nDestination: "+pending.destination+"\nAccount: "+pending.account+"\n"+(pending.syntheticFixture?"ISOLATED TEST: no vault read. Enter only teamy-fixture-input-v1 or choose Use fixture provider. Provider: "+pending.providerState:supply?"Supply this exact value from your phone, or use desktop 1Password. Provider: "+pending.providerState:"Use desktop 1Password. This does not unlock mobile 1Password. Provider: "+pending.providerState):"Harmless preview · no vault or lease"));
+        String body;
+        if(!available){
+            body="You're up to date. New desktop requests appear here.";
+        }else if(cosign){
+            UpdateManifestPayload m=pending.updateManifest;
+            body="SERVICE UPDATE CO-SIGN (HARDWARE KEY)\n"
+                +(waiting?"Signing with hardware key…\n":seconds+" seconds remaining\n")
+                +"Target service: "+m.targetService+"\n"
+                +"App version: "+m.appVersion+"\n"
+                +"Git revision: "+m.gitRevision+"\n"
+                +"Update sequence: "+m.updateSequence+"\n"
+                +"Build Unix ms: "+m.buildUnixMs+"\n"
+                +"EXE SHA-256: "+m.exeSha256;
+        }else{
+            body=(waiting?"Sending decision…\n":seconds+" seconds remaining\n")+(credential?"App (claimed): "+pending.app+"\nReference: "+pending.reference+"\nPurpose: "+pending.purpose+"\nDestination: "+pending.destination+"\nAccount: "+pending.account+"\n"+(pending.syntheticFixture?"ISOLATED TEST: no vault read. Enter only teamy-fixture-input-v1 or choose Use fixture provider. Provider: "+pending.providerState:supply?"Supply this exact value from your phone, or use desktop 1Password. Provider: "+pending.providerState:"Use desktop 1Password. This does not unlock mobile 1Password. Provider: "+pending.providerState):"Harmless preview · no vault or lease");
+        }
+        request.setText(body);
         input.setImportantForAutofill(credential&&pending.syntheticFixture?android.view.View.IMPORTANT_FOR_AUTOFILL_NO:android.view.View.IMPORTANT_FOR_AUTOFILL_YES);
         input.setVisibility(supply&&!waiting?android.view.View.VISIBLE:android.view.View.GONE);autofill.setVisibility(supply&&!waiting&&!pending.syntheticFixture?android.view.View.VISIBLE:android.view.View.GONE);send.setVisibility(supply?android.view.View.VISIBLE:android.view.View.GONE);send.setEnabled(supply&&!waiting);
-        approve.setVisibility(android.view.View.VISIBLE);approve.setText(credential?(pending.syntheticFixture?"Use fixture provider":"Use desktop 1Password"):"Approve harmless preview");approve.setEnabled(available&&!waiting&&(!credential||pending.providerState.equals("idle")));deny.setEnabled(available&&!waiting);cancel.setEnabled(available&&!waiting);
+        approve.setVisibility(android.view.View.VISIBLE);approve.setText(cosign?"Co-Sign with Hardware Key":(credential?(pending.syntheticFixture?"Use fixture provider":"Use desktop 1Password"):"Approve harmless preview"));approve.setEnabled(available&&!waiting&&(cosign||!credential||pending.providerState.equals("idle")));deny.setEnabled(available&&!waiting);cancel.setEnabled(available&&!waiting);
         if(waiting||!available)clearInput();
         pair.setEnabled(!busy&&pairing==null&&!PhoneIdentity.paired(this)&&PhoneService.snapshot().service==null);replace.setEnabled(!busy&&pairing==null&&PhoneIdentity.paired(this)&&PhoneService.snapshot().service==null);match.setEnabled(!busy&&pairing!=null);reject.setEnabled(pairing!=null);start.setEnabled(!busy&&pairing==null&&PhoneIdentity.paired(this)&&PhoneService.snapshot().service==null);
         if(!busy&&pairing==null)status.setText((PhoneIdentity.paired(this)?"Paired · ":"Unpaired · ")+PhoneService.snapshot().status);
@@ -159,7 +219,12 @@ public final class BrokerActivity extends Activity {
             pill.setTextColor(active?android.graphics.Color.WHITE:android.graphics.Color.rgb(24,36,55));
         }
     }
-    private void submit(String decision,ApprovalDuration duration){String id=selected;if(id==null||!PhoneService.submit(id,decision,duration))status.setText("Request unavailable; wait for authoritative state.");}
+    private void submit(String decision,ApprovalDuration duration){
+        String id=selected;if(id==null)return;
+        PhoneService.Pending pending=PhoneService.snapshot().pending;
+        boolean ok=(pending!=null&&pending.cosign&&pending.id.equals(id))?PhoneService.submitCosign(id,decision):PhoneService.submit(id,decision,duration);
+        if(!ok)status.setText("Request unavailable; wait for authoritative state.");
+    }
     private void pair(){if(busy||pairing!=null||PhoneService.snapshot().service!=null)return;final PrivatePhoneConfig profile;try{profile=PhoneConfigStore.load(this);}catch(Exception ignored){comparison.setText("Configure private connection settings first.");return;}final String alias=PhoneIdentity.TLS_ALIAS;PairingClient channel=new PairingClient(alias,profile);channel.foreground(foreground);pairing=channel;busy=true;stage(PairingDiagnostics.Stage.CONNECTING);int epoch=generation;comparison.setText("Connecting for persistent no-vault enrollment.");render();
         PairingForeground.start(this,channel,()->actor.execute(()->{try{ConnectionFailure.at(ConnectionFailure.Phase.PHONE_KEY,()->PhoneIdentity.certificate(alias));channel.connect();runOnUiThread(()->{if(foreground&&epoch==generation){busy=false;stage(PairingDiagnostics.Stage.COMPARISON);comparison.setText("PERSISTENT NO-VAULT PAIRING\n"+channel.comparison+"\nCompare both screens before Match.");render();}});}catch(Exception e){final String failure=e instanceof ConnectionFailure?"Hardware TLS key self-test unavailable · "+((ConnectionFailure)e).phase.name()+"/"+((ConnectionFailure)e).category.name()+". Saved identity retained.":"Pairing unavailable. Check desktop phone-status and arm a fresh window.";runOnUiThread(()->{if(epoch==generation){closeReason(channel.closeReason());endPair();comparison.setText(failure);}});}}),()->{if(pairing==channel&&epoch==generation){closeReason(channel.closeReason());endPair();comparison.setText("Enable notifications, then pair again. Temporary pairing uses the approval connection notification.");}});
     }

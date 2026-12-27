@@ -519,3 +519,146 @@ fn sign_cli_schemas_validate_tiers_and_manifest_flags_before_dispatch() {
     ])
     .unwrap_err();
 }
+
+#[test]
+fn phone_cosign_cli_schemas_validate_paths_and_json_flag_before_dispatch() {
+    use teamy_broker::cli::output::OutputFormat;
+
+    let manifest = env::temp_dir().join("synthetic-cosign-manifest.json");
+    let cosig = env::temp_dir().join("synthetic-cosign.sig");
+    let manifest_str = manifest.to_str().unwrap();
+    let cosig_str = cosig.to_str().unwrap();
+
+    // `phone-cosigner-export` supports `--json` and rejects conflicting `--output-format text`.
+    let export_cli = parse(&["phone-cosigner-export", "--json"]).unwrap();
+    assert_eq!(
+        export_cli
+            .command
+            .effective_output_format(export_cli.global_args.output_format)
+            .unwrap(),
+        Some(OutputFormat::Json)
+    );
+    assert!(matches!(
+        export_cli.command.into_request().unwrap(),
+        AppRequest::PhoneCosignerExport
+    ));
+
+    let conflicting_export =
+        parse(&["--output-format", "text", "phone-cosigner-export", "--json"]).unwrap();
+    let _ = conflicting_export
+        .command
+        .effective_output_format(conflicting_export.global_args.output_format)
+        .expect_err("--json must conflict with --output-format text");
+
+    // `phone-cosign-manifest` validates paths and `--json`.
+    let cosign_cli = parse(&[
+        "phone-cosign-manifest",
+        "--manifest",
+        manifest_str,
+        "--cosignature-out",
+        cosig_str,
+        "--json",
+    ])
+    .unwrap();
+    assert_eq!(
+        cosign_cli
+            .command
+            .effective_output_format(cosign_cli.global_args.output_format)
+            .unwrap(),
+        Some(OutputFormat::Json)
+    );
+    assert!(matches!(
+        cosign_cli.command.into_request().unwrap(),
+        AppRequest::PhoneCosignManifest(_)
+    ));
+}
+
+#[test]
+fn sign_phone_cosign_flags_validate_tier_and_manifest_requirements() {
+    let artifact = env::temp_dir().join("synthetic-cosign-target.exe");
+    let manifest = env::temp_dir().join("synthetic-cosign-manifest.json");
+    let cosig = env::temp_dir().join("synthetic-cosign.sig");
+    let artifact_str = artifact.to_str().unwrap();
+    let manifest_str = manifest.to_str().unwrap();
+    let cosig_str = cosig.to_str().unwrap();
+
+    // `sign --phone-cosign` valid with Tier 1 + `--manifest-out`.
+    let sign_cosign = parse(&[
+        "sign",
+        artifact_str,
+        "--tier",
+        "privileged-service-update",
+        "--target-app",
+        "teamy-mft-daemon",
+        "--purpose",
+        "Sign and co-sign daemon build",
+        "--manifest-out",
+        manifest_str,
+        "--app-version",
+        "0.2.0",
+        "--git-revision",
+        "abcdef12",
+        "--update-sequence",
+        "1",
+        "--phone-cosign",
+        "--cosignature-out",
+        cosig_str,
+    ])
+    .unwrap();
+    assert!(matches!(
+        sign_cosign.command.into_request().unwrap(),
+        AppRequest::SignArtifact(_)
+    ));
+
+    // Invalid combinations fail closed before dispatch.
+    for invalid in [
+        vec![
+            "sign",
+            artifact_str,
+            "--tier",
+            "privileged-service-update",
+            "--target-app",
+            "teamy-mft-daemon",
+            "--purpose",
+            "Missing manifest-out for phone-cosign",
+            "--phone-cosign",
+        ],
+        vec![
+            "sign",
+            artifact_str,
+            "--tier",
+            "app-code-signing",
+            "--target-app",
+            "teamy-mover",
+            "--purpose",
+            "Tier 2 cannot phone-cosign",
+            "--phone-cosign",
+        ],
+        vec![
+            "sign",
+            artifact_str,
+            "--tier",
+            "privileged-service-update",
+            "--target-app",
+            "teamy-mft-daemon",
+            "--purpose",
+            "cosignature-out without phone-cosign",
+            "--manifest-out",
+            manifest_str,
+            "--app-version",
+            "0.2.0",
+            "--git-revision",
+            "abcdef12",
+            "--update-sequence",
+            "1",
+            "--cosignature-out",
+            cosig_str,
+        ],
+    ] {
+        let _ = parse(&invalid)
+            .unwrap()
+            .command
+            .into_request()
+            .expect_err("invalid sign phone-cosign flag combination must fail");
+    }
+}

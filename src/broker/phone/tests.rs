@@ -15,6 +15,7 @@ use crate::broker::preferences::UserPreferences;
 use crate::broker::publication_gate::PublicationGate;
 use crate::broker::server;
 use crate::broker::shared_preview::SharedPreviewHub;
+use crate::broker::signing::p256_cosignature::test_support::EphemeralP256Cosigner;
 use crate::broker::synthetic_credential_fixture;
 use crate::broker::synthetic_credential_fixture::INPUT;
 use crate::broker::synthetic_credential_fixture::PROVIDER;
@@ -28,6 +29,8 @@ use crate::protocol::CAPABILITIES;
 use crate::protocol::Hello;
 use crate::protocol::LEASE_MILLIS;
 use crate::protocol::Request;
+use crate::protocol::SharedPreviewSnapshot;
+use crate::protocol::SignedUpdateManifest;
 use crate::protocol::VERSION;
 use crate::protocol::pairing_comparison::PairingCode;
 use crate::protocol::phone_status::PhoneConnectionState;
@@ -92,6 +95,7 @@ impl Fixture {
             preferences_home,
             hub: PreviewHub::Isolated(Arc::clone(&self.1)),
             credential_hub: PreviewHub::Isolated(Arc::new(SharedPreviewHub::default())),
+            cosign_hub: cosign_hub::CosignHub::default(),
             record: Mutex::new(record),
             pair_until: Mutex::new(None),
             confirmation: Mutex::new(None),
@@ -182,6 +186,8 @@ fn strict_scope_version_sequence_session_and_preview_allowlist() {
         request_id: None,
         decision: None,
         duration_seconds: None,
+        cosigner_spki_b64: None,
+        cosignature_b64: None,
     };
     message.validate("session", 1).unwrap();
     drop(message.validate("another-session", 1).unwrap_err());
@@ -249,6 +255,8 @@ async fn send(
         request_id: id,
         decision: decision.map(str::to_string),
         duration_seconds: None,
+        cosigner_spki_b64: None,
+        cosignature_b64: None,
     };
     wire::write(tls, &message).await?;
     tls.flush().await?;
@@ -638,6 +646,8 @@ async fn request_bound_supply_binary_tls_frame_and_one_use_permission() -> eyre:
         request_id: Some(pending.request_id.clone()),
         decision: None,
         duration_seconds: None,
+        cosigner_spki_b64: None,
+        cosignature_b64: None,
     };
     wire::write(&mut tls, &message).await?;
     wire::write_secret(&mut tls, b"synthetic-tls-value").await?;
@@ -924,6 +934,8 @@ async fn idle_scheduling_slack_does_not_allow_slow_partial_frames() -> eyre::Res
             request_id: None,
             decision: None,
             duration_seconds: None,
+            cosigner_spki_b64: None,
+            cosignature_b64: None,
         },
     )
     .await?;
@@ -1004,6 +1016,8 @@ async fn slow_authorized_tls_supply_and_graceful_reconnect_keep_deadlines_and_se
         request_id: Some(id.clone()),
         decision: None,
         duration_seconds: None,
+        cosigner_spki_b64: None,
+        cosignature_b64: None,
     };
     let reply: message::Reply = time::timeout(super::timing::CLIENT_EXCHANGE, async {
         wire::write(&mut tls, &supply).await?;
@@ -1081,6 +1095,8 @@ async fn slow_exchange_never_renews_request_deadline_or_accepts_cancelled_supply
             request_id: Some(hello.pending.unwrap().request_id),
             decision: None,
             duration_seconds: None,
+            cosigner_spki_b64: None,
+            cosignature_b64: None,
         };
         let (exchange, ()) = tokio::join!(
             async {
@@ -1380,6 +1396,8 @@ fn legacy_decide_payload_omitting_duration_defaults_to_once_15m_and_rejects_bad_
             request_id: Some(request_id.clone()),
             decision: Some("approve".into()),
             duration_seconds: Some(duration.consent_secs()),
+            cosigner_spki_b64: None,
+            cosignature_b64: None,
         };
         message.validate("session", 1).unwrap();
         assert_eq!(
@@ -1398,6 +1416,8 @@ fn legacy_decide_payload_omitting_duration_defaults_to_once_15m_and_rejects_bad_
             request_id: Some(request_id.clone()),
             decision: Some("approve".into()),
             duration_seconds: Some(invalid_secs),
+            cosigner_spki_b64: None,
+            cosignature_b64: None,
         };
         drop(invalid.validate("session", 1).unwrap_err());
     }
@@ -1417,6 +1437,8 @@ fn legacy_decide_payload_omitting_duration_defaults_to_once_15m_and_rejects_bad_
             request_id: id,
             decision,
             duration_seconds: Some(3_600),
+            cosigner_spki_b64: None,
+            cosignature_b64: None,
         };
         drop(invalid.validate("session", 1).unwrap_err());
     }
@@ -1456,6 +1478,8 @@ async fn send_decide_with_duration(
         request_id: Some(id.to_owned()),
         decision: Some(decision.to_owned()),
         duration_seconds,
+        cosigner_spki_b64: None,
+        cosignature_b64: None,
     };
     wire::write(tls, &message).await?;
     tls.flush().await?;
@@ -1720,6 +1744,8 @@ async fn manual_supply_overrides_phone_selected_duration_and_never_remembers() -
         request_id: Some(supply_id),
         decision: None,
         duration_seconds: None,
+        cosigner_spki_b64: None,
+        cosignature_b64: None,
     };
     wire::write(&mut tls, &supply_msg).await?;
     wire::write_secret(&mut tls, b"synthetic-manual-value").await?;
@@ -1735,4 +1761,526 @@ async fn manual_supply_overrides_phone_selected_duration_and_never_remembers() -
     drop(tls);
     drop(task.await?.unwrap_err());
     Ok(())
+}
+
+#[test]
+fn cosign_message_validation_rejects_unexpected_fields_and_invalid_shapes() {
+    let request_id = uuid::Uuid::new_v4().to_string();
+
+    let register_json = format!(
+        r#"{{"version":1,"scope":"{SCOPE}","session_id":"session","sequence":1,"operation":"register-cosigner","request_id":null,"decision":null,"cosigner_spki_b64":"AQID"}}"#
+    );
+    let parsed_reg = Message::from_json(&register_json).unwrap();
+    parsed_reg.validate("session", 1).unwrap();
+
+    let cosign_approve_json = format!(
+        r#"{{"version":1,"scope":"{SCOPE}","session_id":"session","sequence":2,"operation":"cosign","request_id":"{request_id}","decision":"approve","cosignature_b64":"BAUG"}}"#
+    );
+    let parsed_approve = Message::from_json(&cosign_approve_json).unwrap();
+    parsed_approve.validate("session", 2).unwrap();
+
+    let cosign_deny_json = format!(
+        r#"{{"version":1,"scope":"{SCOPE}","session_id":"session","sequence":3,"operation":"cosign","request_id":"{request_id}","decision":"deny"}}"#
+    );
+    let parsed_deny = Message::from_json(&cosign_deny_json).unwrap();
+    parsed_deny.validate("session", 3).unwrap();
+
+    for invalid_json in [
+        // register-cosigner missing SPKI or carrying request_id/decision/cosignature
+        format!(
+            r#"{{"version":1,"scope":"{SCOPE}","session_id":"session","sequence":1,"operation":"register-cosigner","request_id":null,"decision":null}}"#
+        ),
+        format!(
+            r#"{{"version":1,"scope":"{SCOPE}","session_id":"session","sequence":1,"operation":"register-cosigner","request_id":"{request_id}","decision":null,"cosigner_spki_b64":"AQID"}}"#
+        ),
+        format!(
+            r#"{{"version":1,"scope":"{SCOPE}","session_id":"session","sequence":1,"operation":"register-cosigner","request_id":null,"decision":"approve","cosigner_spki_b64":"AQID"}}"#
+        ),
+        format!(
+            r#"{{"version":1,"scope":"{SCOPE}","session_id":"session","sequence":1,"operation":"register-cosigner","request_id":null,"decision":null,"cosigner_spki_b64":"AQID","cosignature_b64":"BAUG"}}"#
+        ),
+        // cosign approve without signature, or deny/cancel with signature, or duration_seconds
+        format!(
+            r#"{{"version":1,"scope":"{SCOPE}","session_id":"session","sequence":1,"operation":"cosign","request_id":"{request_id}","decision":"approve"}}"#
+        ),
+        format!(
+            r#"{{"version":1,"scope":"{SCOPE}","session_id":"session","sequence":1,"operation":"cosign","request_id":"{request_id}","decision":"deny","cosignature_b64":"BAUG"}}"#
+        ),
+        format!(
+            r#"{{"version":1,"scope":"{SCOPE}","session_id":"session","sequence":1,"operation":"cosign","request_id":"{request_id}","decision":"cancel","cosignature_b64":"BAUG"}}"#
+        ),
+        format!(
+            r#"{{"version":1,"scope":"{SCOPE}","session_id":"session","sequence":1,"operation":"cosign","request_id":"{request_id}","decision":"approve","cosignature_b64":"BAUG","duration_seconds":900}}"#
+        ),
+        // unexpected cosign fields on poll / decide
+        format!(
+            r#"{{"version":1,"scope":"{SCOPE}","session_id":"session","sequence":1,"operation":"poll","request_id":null,"decision":null,"cosigner_spki_b64":"AQID"}}"#
+        ),
+        format!(
+            r#"{{"version":1,"scope":"{SCOPE}","session_id":"session","sequence":1,"operation":"decide","request_id":"{request_id}","decision":"approve","cosignature_b64":"BAUG"}}"#
+        ),
+    ] {
+        if let Ok(msg) = Message::from_json(&invalid_json) {
+            drop(msg.validate("session", 1).unwrap_err());
+        }
+    }
+
+    // Unknown field rejected by MessageReadModel.
+    let unknown_field = format!(
+        r#"{{"version":1,"scope":"{SCOPE}","session_id":"session","sequence":1,"operation":"poll","request_id":null,"decision":null,"extra":true}}"#
+    );
+    drop(Message::from_json(&unknown_field).unwrap_err());
+}
+
+async fn send_register_cosigner(
+    tls: &mut TlsStream<TcpStream>,
+    session: &str,
+    sequence: u64,
+    spki_b64: &str,
+) -> eyre::Result<message::Reply> {
+    let msg = message::Message {
+        version: 1,
+        scope: SCOPE.into(),
+        session_id: session.into(),
+        sequence,
+        operation: "register-cosigner".into(),
+        request_id: None,
+        decision: None,
+        duration_seconds: None,
+        cosigner_spki_b64: Some(spki_b64.to_owned()),
+        cosignature_b64: None,
+    };
+    wire::write(tls, &msg).await?;
+    tls.flush().await?;
+    wire::read(tls).await
+}
+
+async fn send_cosign(
+    tls: &mut TlsStream<TcpStream>,
+    session: &str,
+    sequence: u64,
+    id: &str,
+    decision: &str,
+    cosignature_b64: Option<&str>,
+) -> eyre::Result<message::Reply> {
+    let msg = message::Message {
+        version: 1,
+        scope: SCOPE.into(),
+        session_id: session.into(),
+        sequence,
+        operation: "cosign".into(),
+        request_id: Some(id.to_owned()),
+        decision: Some(decision.to_owned()),
+        duration_seconds: None,
+        cosigner_spki_b64: None,
+        cosignature_b64: cosignature_b64.map(str::to_owned),
+    };
+    wire::write(tls, &msg).await?;
+    tls.flush().await?;
+    wire::read(tls).await
+}
+
+#[tokio::test]
+async fn phone_cosigner_registration_persists_blocks_silent_replacement_and_clears_on_revoke()
+-> eyre::Result<()> {
+    let fixture = Fixture::new();
+    let controller = fixture.controller();
+    assert!(!controller.cosigner_info()?.paired);
+    assert!(!controller.cosigner_info()?.registered);
+
+    controller.arm()?;
+    let initial = controller.record()?.unwrap();
+    let (cert, key) = phone();
+    controller.enroll(&initial.generation, &cert)?;
+    *controller.pair_until.lock().unwrap() = None;
+
+    let info_before = controller.cosigner_info()?;
+    assert!(info_before.paired);
+    assert!(!info_before.registered);
+    assert!(info_before.spki_b64.is_none());
+
+    let primary = EphemeralP256Cosigner::generate()?;
+    let replacement = EphemeralP256Cosigner::generate()?;
+
+    let (mut tls, task) = connect(
+        Arc::clone(&controller),
+        controller.record()?.unwrap(),
+        cert.clone(),
+        key.clone(),
+    )
+    .await?;
+    let hello: message::Reply = wire::read(&mut tls).await?;
+
+    // Invalid SPKI is rejected without persisting.
+    let bad_reply =
+        send_register_cosigner(&mut tls, &hello.session_id, 1, "not-valid-spki").await?;
+    assert_eq!(bad_reply.accepted, Some(false));
+    assert!(!controller.cosigner_info()?.registered);
+
+    // Valid P-256 SPKI registers cleanly.
+    let first_reply =
+        send_register_cosigner(&mut tls, &hello.session_id, 2, &primary.spki_b64).await?;
+    assert_eq!(first_reply.accepted, Some(true));
+    let info_after = controller.cosigner_info()?;
+    assert!(info_after.paired);
+    assert!(info_after.registered);
+    assert_eq!(
+        info_after.spki_b64.as_deref(),
+        Some(primary.spki_b64.as_str())
+    );
+    assert_eq!(
+        info_after.spki_sha256.as_deref(),
+        Some(primary.spki_sha256.as_str())
+    );
+
+    // Idempotent re-registration succeeds.
+    let repeat_reply =
+        send_register_cosigner(&mut tls, &hello.session_id, 3, &primary.spki_b64).await?;
+    assert_eq!(repeat_reply.accepted, Some(true));
+
+    // Silent replacement with a different SPKI is rejected.
+    let replace_reply =
+        send_register_cosigner(&mut tls, &hello.session_id, 4, &replacement.spki_b64).await?;
+    assert_eq!(replace_reply.accepted, Some(false));
+    assert_eq!(
+        controller.cosigner_info()?.spki_b64.as_deref(),
+        Some(primary.spki_b64.as_str())
+    );
+
+    drop(tls);
+    drop(task.await?.unwrap_err());
+
+    // Persisted SPKI survives controller reload from DPAPI store.
+    let reloaded = fixture.controller();
+    let reloaded_info = reloaded.cosigner_info()?;
+    assert!(reloaded_info.paired && reloaded_info.registered);
+    assert_eq!(
+        reloaded_info.spki_b64.as_deref(),
+        Some(primary.spki_b64.as_str())
+    );
+
+    // Revocation clears stored SPKI and persists cleared state.
+    reloaded.revoke()?;
+    let revoked_info = fixture.controller().cosigner_info()?;
+    assert!(!revoked_info.paired);
+    assert!(!revoked_info.registered);
+    assert!(revoked_info.spki_b64.is_none());
+    assert!(revoked_info.spki_sha256.is_none());
+    drop((cert, key));
+    Ok(())
+}
+
+struct CosignTestHarness {
+    _fixture: Fixture,
+    controller: Arc<Controller>,
+    client: Client,
+    tls: TlsStream<TcpStream>,
+    tls_task: JoinHandle<eyre::Result<()>>,
+    server_task: JoinHandle<eyre::Result<()>>,
+    session_id: String,
+    seq: u64,
+    cosigner: EphemeralP256Cosigner,
+}
+
+impl CosignTestHarness {
+    async fn start(register: bool) -> eyre::Result<Self> {
+        let fixture = Fixture::new();
+        let controller = fixture.controller();
+        controller.arm()?;
+        let initial = controller.record()?.unwrap();
+        let (cert, key) = phone();
+        controller.enroll(&initial.generation, &cert)?;
+        *controller.pair_until.lock().unwrap() = None;
+
+        let engine = Arc::new(Engine::new(
+            Arc::new(credential_support::fake_adapter::FakeAdapter::default()),
+            Arc::new(FixtureApproval),
+            Arc::new(credential_support::fake_storage::FakeStorage::default()),
+        ));
+        *engine.fixture_controller.lock().unwrap() = Some(Arc::clone(&controller));
+
+        let endpoint = format!(
+            r"\\.\pipe\teamy-broker-cosign-test-{}",
+            uuid::Uuid::new_v4()
+        );
+        let client = Client::new(None)?
+            .with_endpoint(endpoint.clone())
+            .with_deadlines(Duration::from_secs(2), Duration::from_secs(10));
+        let serving = Arc::clone(&engine);
+        let stop = teamy_cancellation::CancellationToken::new();
+        let server_task =
+            tokio::spawn(async move { server::serve_at(serving, stop, &endpoint, false).await });
+        time::timeout(Duration::from_secs(2), async {
+            while !client.status().await?.running {
+                task::yield_now().await;
+            }
+            Ok::<_, eyre::Report>(())
+        })
+        .await??;
+
+        let cosigner = EphemeralP256Cosigner::generate()?;
+        let (mut tls, tls_task) = connect(
+            Arc::clone(&controller),
+            controller.record()?.unwrap(),
+            cert,
+            key,
+        )
+        .await?;
+        let hello: message::Reply = wire::read(&mut tls).await?;
+        let mut seq = 1_u64;
+        if register {
+            let reg = send_register_cosigner(&mut tls, &hello.session_id, seq, &cosigner.spki_b64)
+                .await?;
+            seq += 1;
+            assert_eq!(reg.accepted, Some(true));
+        }
+
+        Ok(Self {
+            _fixture: fixture,
+            controller,
+            client,
+            tls,
+            tls_task,
+            server_task,
+            session_id: hello.session_id,
+            seq,
+            cosigner,
+        })
+    }
+
+    async fn poll_pending(&mut self) -> eyre::Result<SharedPreviewSnapshot> {
+        time::timeout(Duration::from_secs(2), async {
+            loop {
+                let reply = send(&mut self.tls, &self.session_id, self.seq, None, None).await?;
+                self.seq += 1;
+                if let Some(pending) = reply.pending {
+                    return Ok::<_, eyre::Report>(pending);
+                }
+                time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await?
+    }
+
+    async fn poll_cleared(&mut self) -> eyre::Result<()> {
+        time::timeout(Duration::from_secs(2), async {
+            loop {
+                let reply = send(&mut self.tls, &self.session_id, self.seq, None, None).await?;
+                self.seq += 1;
+                if reply.pending.is_none() {
+                    return Ok::<_, eyre::Report>(());
+                }
+                time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await?
+    }
+
+    async fn cosign(
+        &mut self,
+        id: &str,
+        decision: &str,
+        sig: Option<&str>,
+    ) -> eyre::Result<message::Reply> {
+        let reply =
+            send_cosign(&mut self.tls, &self.session_id, self.seq, id, decision, sig).await?;
+        self.seq += 1;
+        Ok(reply)
+    }
+
+    async fn shutdown(self) -> eyre::Result<()> {
+        drop(self.tls);
+        drop(self.tls_task.await?.unwrap_err());
+        self.client.stop_force().await?;
+        self.server_task.await??;
+        Ok(())
+    }
+}
+
+fn sample_update_manifest() -> SignedUpdateManifest {
+    SignedUpdateManifest {
+        schema_version: SignedUpdateManifest::SCHEMA_VERSION,
+        target_service: "teamy-mft-daemon".into(),
+        app_version: "0.7.1".into(),
+        git_revision: "d0495be".into(),
+        build_unix_ms: 1_770_000_000_000,
+        update_sequence: 42,
+        exe_sha256: "A".repeat(64),
+    }
+}
+
+#[tokio::test]
+async fn phone_cosign_manifest_ipc_verifies_der_and_rejects_forged_wrong_key_tampered()
+-> eyre::Result<()> {
+    use crate::broker::signing::p256_cosignature::verify_p256_cosignature;
+    use crate::protocol::FailureKind;
+    use sha2::Digest;
+    use sha2::Sha256;
+
+    let mut harness = CosignTestHarness::start(false).await?;
+    let manifest = sample_update_manifest();
+
+    // Before registration: export reports paired=true, registered=false; cosign fails closed.
+    let pre_export = harness.client.phone_cosigner_export().await?;
+    assert!(pre_export.paired && !pre_export.registered);
+    let pre_err = harness
+        .client
+        .phone_cosign_manifest(manifest.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        pre_err.downcast_ref::<FailureKind>(),
+        Some(&FailureKind::ApprovalUnavailable)
+    );
+
+    // Register co-signer key over TLS 1.3 and verify export matches.
+    let spki_b64 = harness.cosigner.spki_b64.clone();
+    let reg = send_register_cosigner(
+        &mut harness.tls,
+        &harness.session_id,
+        harness.seq,
+        &spki_b64,
+    )
+    .await?;
+    harness.seq += 1;
+    assert_eq!(reg.accepted, Some(true));
+    let exported = harness.client.phone_cosigner_export().await?;
+    assert!(exported.paired && exported.registered);
+    assert_eq!(exported.spki_b64.as_deref(), Some(spki_b64.as_str()));
+    assert_eq!(
+        exported.spki_sha256.as_deref(),
+        Some(harness.cosigner.spki_sha256.as_str())
+    );
+
+    let ipc_call = {
+        let client = harness.client.clone();
+        let manifest = manifest.clone();
+        tokio::spawn(async move { client.phone_cosign_manifest(manifest).await })
+    };
+    let pending = harness.poll_pending().await?;
+    assert_eq!(pending.kind, "update-cosign-v1");
+    assert!(pending.credential.is_none());
+    assert_eq!(pending.update_manifest.as_deref(), Some(&manifest));
+    let pending_json = facet_json::to_string(&pending)?;
+    assert!(!pending_json.contains("\"credential\""));
+    assert!(pending_json.contains("\"update_manifest\""));
+
+    // Forged, wrong-key, and tampered signatures are all rejected without resolving.
+    let payload = manifest.canonical_signing_payload()?;
+    let rogue_sig = EphemeralP256Cosigner::generate()?.sign_der_b64(&payload)?;
+    let tampered_sig = harness.cosigner.sign_der_b64(b"tampered-manifest-bytes")?;
+    for bad_sig in ["AAAA", rogue_sig.as_str(), tampered_sig.as_str()] {
+        let rejected = harness
+            .cosign(&pending.request_id, "approve", Some(bad_sig))
+            .await?;
+        assert_eq!(rejected.accepted, Some(false));
+        assert!(rejected.pending.is_some());
+    }
+
+    // Valid ASN.1 DER P-256 signature resolves cleanly.
+    let valid_sig = harness.cosigner.sign_der_b64(&payload)?;
+    let approved = harness
+        .cosign(&pending.request_id, "approve", Some(&valid_sig))
+        .await?;
+    assert_eq!(approved.accepted, Some(true));
+    assert!(approved.pending.is_none());
+
+    let cosign_result = ipc_call.await??;
+    assert_eq!(cosign_result.cosignature_b64, valid_sig);
+    assert_eq!(cosign_result.cosigner_spki_b64, harness.cosigner.spki_b64);
+    assert_eq!(
+        cosign_result.cosigner_spki_sha256,
+        harness.cosigner.spki_sha256
+    );
+    assert_eq!(
+        cosign_result.manifest_sha256,
+        format!("{:x}", Sha256::digest(&payload))
+    );
+    verify_p256_cosignature(
+        &cosign_result.cosigner_spki_b64,
+        &payload,
+        &cosign_result.cosignature_b64,
+    )?;
+
+    harness.shutdown().await
+}
+
+#[tokio::test]
+async fn phone_cosign_manifest_ipc_handles_deny_cancel_timeout_eof_and_revoke() -> eyre::Result<()>
+{
+    use crate::protocol::FailureKind;
+
+    let mut harness = CosignTestHarness::start(true).await?;
+    let manifest = sample_update_manifest();
+
+    // 1. Deny -> UserDenied; Cancel -> RequestCancelled.
+    for (decision, expected_kind) in [
+        ("deny", FailureKind::UserDenied),
+        ("cancel", FailureKind::RequestCancelled),
+    ] {
+        let call = {
+            let client = harness.client.clone();
+            let manifest = manifest.clone();
+            tokio::spawn(async move { client.phone_cosign_manifest(manifest).await })
+        };
+        let pending = harness.poll_pending().await?;
+        let reply = harness.cosign(&pending.request_id, decision, None).await?;
+        assert_eq!(reply.accepted, Some(true));
+        assert_eq!(
+            call.await?.unwrap_err().downcast_ref::<FailureKind>(),
+            Some(&expected_kind)
+        );
+    }
+
+    // 2. Deadline expiry -> ApprovalTimedOut.
+    let timeout_call = {
+        let client = harness.client.clone();
+        let manifest = manifest.clone();
+        tokio::spawn(async move { client.phone_cosign_manifest(manifest).await })
+    };
+    let timeout_pending = harness.poll_pending().await?;
+    harness
+        .controller
+        .cosign_hub
+        .active(&timeout_pending.request_id)
+        .unwrap()
+        .expire_for_test();
+    assert_eq!(
+        timeout_call
+            .await?
+            .unwrap_err()
+            .downcast_ref::<FailureKind>(),
+        Some(&FailureKind::ApprovalTimedOut)
+    );
+
+    // 3. Client EOF cancels pending request immediately.
+    let eof_call = {
+        let client = harness.client.clone();
+        let manifest = manifest.clone();
+        tokio::spawn(async move { client.phone_cosign_manifest(manifest).await })
+    };
+    let _eof_pending = harness.poll_pending().await?;
+    eof_call.abort();
+    let _ = eof_call.await;
+    harness.poll_cleared().await?;
+
+    // 4. Revoking phone cancels in-flight co-sign and clears SPKI.
+    let revoke_call = {
+        let client = harness.client.clone();
+        let manifest = manifest.clone();
+        tokio::spawn(async move { client.phone_cosign_manifest(manifest).await })
+    };
+    let _revoke_pending = harness.poll_pending().await?;
+    harness.controller.revoke()?;
+    assert_eq!(
+        revoke_call
+            .await?
+            .unwrap_err()
+            .downcast_ref::<FailureKind>(),
+        Some(&FailureKind::RequestCancelled)
+    );
+    let post_revoke = harness.client.phone_cosigner_export().await?;
+    assert!(!post_revoke.paired && !post_revoke.registered);
+
+    harness.shutdown().await
 }

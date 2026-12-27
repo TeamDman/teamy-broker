@@ -17,4 +17,6 @@ pub struct SignCommandRequest {
     pub timestamp_url: Option<String>,
     pub app_home: Option<AppHome>,
     pub manifest: Option<SignManifestSpec>,
+    pub phone_cosign: bool,
+    pub cosignature_out: Option<PathBuf>,
 }

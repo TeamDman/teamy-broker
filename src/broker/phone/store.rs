@@ -1,3 +1,4 @@
+use crate::broker::signing::p256_cosignature::validate_and_fingerprint_p256_spki;
 use crate::platform::atomic_file::replace_file;
 use crate::platform::dpapi;
 use eyre::WrapErr;
@@ -23,6 +24,8 @@ pub(super) struct Record {
     pub certificate: Vec<u8>,
     pub private_key: Vec<u8>,
     pub phone_certificate: Option<Vec<u8>>,
+    #[facet(default)]
+    pub phone_cosigner_spki_b64: Option<String>,
 }
 impl Drop for Record {
     fn drop(&mut self) {
@@ -106,6 +109,11 @@ impl Record {
                     .is_none_or(|cert| !cert.is_empty() && cert.len() <= 4096),
             "phone identity rejected"
         );
+        if let Some(spki_b64) = &self.phone_cosigner_spki_b64 {
+            eyre::ensure!(self.phone_certificate.is_some(), "phone identity rejected");
+            validate_and_fingerprint_p256_spki(spki_b64)
+                .map_err(|_redacted| eyre::eyre!("phone identity rejected"))?;
+        }
         Ok(())
     }
 }

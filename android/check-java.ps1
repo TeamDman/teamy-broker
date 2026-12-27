@@ -79,3 +79,13 @@ if ($LASTEXITCODE) { throw 'Approval duration contract failed' }
 if ($LASTEXITCODE) { throw 'Pairing timing compile failed' }
 & java -cp $out dev.teamy.broker.dummy.PairingBudgetTest
 if ($LASTEXITCODE) { throw 'Pairing timing/skew contract failed' }
+
+& javac -d $out (Join-Path $root 'src/dev/teamy/broker/dummy/PhoneKeyPolicy.java') (Join-Path $root 'src/dev/teamy/broker/dummy/CosignerKeyPolicy.java') (Join-Path $root 'tests/CosignerKeyPolicyTest.java')
+if ($LASTEXITCODE) { throw 'Co-signer key policy compile failed' }
+& java -cp $out dev.teamy.broker.dummy.CosignerKeyPolicyTest
+if ($LASTEXITCODE) { throw 'Co-signer key policy contract failed' }
+
+& javac -d $out (Join-Path $root 'tests/support/org/json/JSONException.java') (Join-Path $root 'tests/support/org/json/JSONObject.java') (Join-Path $root 'src/dev/teamy/broker/dummy/UpdateManifestPayload.java') (Join-Path $root 'tests/UpdateManifestPayloadTest.java')
+if ($LASTEXITCODE) { throw 'Update manifest payload compile failed' }
+& java -cp $out dev.teamy.broker.dummy.UpdateManifestPayloadTest
+if ($LASTEXITCODE) { throw 'Update manifest payload contract failed' }

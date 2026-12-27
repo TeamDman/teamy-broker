@@ -36,8 +36,18 @@ impl Request {
                     .ok_or_else(|| eyre::eyre!("missing acquire"))?
                     .validate()
             }
-            "status" | "stop" | "stop-force" | "approval-preview" | "preview-state"
-            | "phone-pair" | "phone-revoke" | "phone-list" | "phone-status" | "grants-list"
+            "status"
+            | "stop"
+            | "stop-force"
+            | "approval-preview"
+            | "preview-state"
+            | "phone-pair"
+            | "phone-revoke"
+            | "phone-list"
+            | "phone-status"
+            | "phone-cosigner-export"
+            | "phone-cosign-manifest"
+            | "grants-list"
             | "sign-artifact" => {
                 eyre::ensure!(
                     self.acquire.is_none() && self.lease_id.is_none(),

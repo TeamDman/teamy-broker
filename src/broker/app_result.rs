@@ -1,10 +1,12 @@
 use super::phone::config::phone_config_report::PhoneConfigReport;
+use super::phone_cosign_manifest_report::PhoneCosignManifestReport;
 use super::preferences::PreferencesReport;
 use super::setup::SetupReport;
 use super::sign_command_report::SignCommandReport;
 use super::signing_profile::SigningProfileReport;
 use crate::platform::autostart::AutostartReport;
 use crate::protocol::ApprovalPreviewResult;
+use crate::protocol::PhoneCosignerInfo;
 use crate::protocol::PhoneStatus;
 use crate::protocol::RememberedGrantDetail;
 use crate::protocol::RememberedGrantList;
@@ -34,6 +36,8 @@ pub enum AppResult {
     RememberedGrant(RememberedGrantDetail),
     RememberedGrantsRevoked(RememberedGrantRevokeResult),
     PhoneStatus(PhoneStatus),
+    PhoneCosignerInfo(PhoneCosignerInfo),
+    PhoneCosignManifest(PhoneCosignManifestReport),
     PhoneConfig(PhoneConfigReport),
     Preferences(PreferencesReport),
     SigningProfile(SigningProfileReport),

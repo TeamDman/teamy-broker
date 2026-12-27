@@ -152,6 +152,9 @@ impl Client {
                                 Some(protocol::SIGN_ARTIFACT_CAPABILITY) => {
                                     "broker artifact signing unsupported; update broker explicitly"
                                 }
+                                Some(protocol::PHONE_COSIGN_CAPABILITY) => {
+                                    "broker phone co-signing unsupported; update broker explicitly"
+                                }
                                 _ => {
                                     "broker approval preview unsupported; update broker explicitly"
                                 }

@@ -169,6 +169,31 @@ async fn apply_message<S: AsyncRead + AsyncWrite + Unpin>(
                 duration,
             )?,
         )
+    } else if message.operation == "register-cosigner" {
+        let spki = message
+            .cosigner_spki_b64
+            .as_deref()
+            .ok_or_else(|| eyre::eyre!("missing cosigner SPKI"))?;
+        Some(controller.register_cosigner(&record.generation, certificate, spki)?)
+    } else if message.operation == "cosign" {
+        let decision = match message.decision.as_deref() {
+            Some("approve") => ApprovalPreviewDisposition::ApprovedTest,
+            Some("deny") => ApprovalPreviewDisposition::DeniedTest,
+            Some("cancel") => ApprovalPreviewDisposition::Cancelled,
+            _ => return Err(eyre::eyre!("phone operation rejected")),
+        };
+        Some(
+            controller.resolve_cosign(
+                &record.generation,
+                certificate,
+                message
+                    .request_id
+                    .as_deref()
+                    .ok_or_else(|| eyre::eyre!("missing cosign ID"))?,
+                decision,
+                message.cosignature_b64.as_deref(),
+            )?,
+        )
     } else {
         None
     };

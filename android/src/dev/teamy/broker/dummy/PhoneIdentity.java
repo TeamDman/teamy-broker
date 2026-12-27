@@ -55,6 +55,7 @@ final class PhoneIdentity {
         // A durable tombstone prevents legacy preferences from resurrecting trust.
         selection(context).forget();
         store().deleteEntry(ALIAS);store().deleteEntry(TLS_ALIAS);
+        PhoneCosigner.deleteKey();
     }
     static SSLSocket createSocket(Context context) throws Exception {
         final DurableIdentitySelection.Selection selected=ConnectionFailure.at(ConnectionFailure.Phase.PIN_LOAD,()->selection(context).active()); final String alias=selected.alias;PhoneKeyPolicy.alias(alias);

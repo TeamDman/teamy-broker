@@ -14,6 +14,9 @@ use crate::platform::pipe_security;
 use crate::protocol::CAPABILITIES;
 use crate::protocol::FailureKind;
 use crate::protocol::Hello;
+use crate::protocol::PHONE_COSIGN_CAPABILITY;
+use crate::protocol::PhoneCosignManifestResult;
+use crate::protocol::PhoneCosignerInfo;
 use crate::protocol::PhoneStatus;
 use crate::protocol::REMEMBERED_GRANTS_CAPABILITY;
 use crate::protocol::RememberedGrantRevokeResult;
@@ -23,6 +26,7 @@ use crate::protocol::SIGN_ARTIFACT_CAPABILITY;
 use crate::protocol::SensitivityTier;
 use crate::protocol::SignArtifactRequest;
 use crate::protocol::SignArtifactResult;
+use crate::protocol::SignedUpdateManifest;
 use crate::protocol::VERSION;
 use crate::protocol::pairing_comparison::PairingCode;
 use crate::protocol::pairing_comparison::PairingConfirmationResult;
@@ -61,6 +65,7 @@ async fn receive(pipe: &mut NamedPipeServer) -> Request {
                     "persistent-no-vault-phone-v1",
                     REMEMBERED_GRANTS_CAPABILITY,
                     SIGN_ARTIFACT_CAPABILITY,
+                    PHONE_COSIGN_CAPABILITY,
                 ])
                 .map(Into::into)
                 .collect(),
@@ -480,6 +485,8 @@ async fn sign_command_dispatch_resolves_profile_sends_sign_artifact_and_writes_m
         git_revision: Some("1234abcd".into()),
         build_unix_ms: Some(1_700_000_000_000),
         update_sequence: Some(9),
+        phone_cosign: false,
+        cosignature_out: None,
     };
     let result = time::timeout(
         Duration::from_secs(2),
@@ -513,5 +520,215 @@ async fn sign_command_dispatch_resolves_profile_sends_sign_artifact_and_writes_m
     assert_eq!(manifest.update_sequence, 9);
     assert_eq!(manifest.exe_sha256, expected_signed_hash);
 
+    let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn sign_with_phone_cosign_writes_manifest_and_cosignature_file() {
+    use super::signing::artifact_integrity::verify_regular_file_and_hash;
+    use super::signing_profile::SigningProfile;
+    use crate::cli::sign::SignArgs;
+    use crate::cli::sign::SignTierArg;
+    use crate::paths::AppHome;
+    use std::env;
+    use std::fs;
+
+    let temp_dir = env::temp_dir().join(format!("teamy-dispatch-cosign-{}", Uuid::new_v4()));
+    fs::create_dir_all(&temp_dir).unwrap();
+    let home = AppHome(temp_dir.join("home"));
+    SigningProfile {
+        account: Some("synthetic-account".into()),
+        service_update_pfx_ref: Some("op://Synthetic/ServiceSigning/pfx_base64".into()),
+        service_update_passphrase_ref: Some("op://Synthetic/ServiceSigning/pfx_passphrase".into()),
+        timestamp_url: Some("https://timestamp.example.invalid/rfc3161".into()),
+        ..SigningProfile::default()
+    }
+    .save(&home)
+    .unwrap();
+
+    let artifact = temp_dir.join("candidate.exe");
+    fs::write(&artifact, b"synthetic candidate exe").unwrap();
+    let expected_pre_hash = verify_regular_file_and_hash(&artifact).unwrap();
+    let manifest_out = temp_dir.join("update-manifest.json");
+    let cosig_out = temp_dir.join("update-manifest.cosig");
+    let expected_signed_hash = "C".repeat(64);
+    let expected_cosig = "MEUCIQDSyntheticCosignaturePayloadBase64==";
+
+    let endpoint_name = format!(r"\\.\pipe\teamy-dispatch-cosign-{}", Uuid::new_v4());
+    let pipe1 = pipe_security::create(&endpoint_name, true).unwrap();
+    let mut pipe2 = pipe_security::create(&endpoint_name, false).unwrap();
+    let client = Client::new(None).unwrap().with_endpoint(endpoint_name);
+    let signed_hash_for_server = expected_signed_hash.clone();
+    let server = tokio::spawn(async move {
+        run_mock_sign_server(pipe1, expected_pre_hash, signed_hash_for_server.clone()).await;
+        let header = receive(&mut pipe2).await;
+        assert_eq!(header.operation, "phone-cosign-manifest");
+        let manifest: SignedUpdateManifest = wire::read(&mut pipe2).await.unwrap();
+        assert_eq!(manifest.exe_sha256, signed_hash_for_server);
+        assert_eq!(manifest.update_sequence, 10);
+        wire::write(&mut pipe2, &Response::code("phone-cosigned"))
+            .await
+            .unwrap();
+        wire::write(
+            &mut pipe2,
+            &PhoneCosignManifestResult {
+                cosignature_b64: expected_cosig.into(),
+                cosigner_spki_b64: "SyntheticSpkiB64==".into(),
+                cosigner_spki_sha256: "e".repeat(64),
+                manifest_sha256: "f".repeat(64),
+            },
+        )
+        .await
+        .unwrap();
+    });
+
+    let sign_args = SignArgs {
+        artifact_path: artifact.to_string_lossy().into_owned(),
+        tier: SignTierArg::PrivilegedServiceUpdate,
+        target_app: "teamy-mft-daemon".into(),
+        purpose: "Sign and phone co-sign synthetic update".into(),
+        requesting_app: None,
+        account: None,
+        pfx_ref: None,
+        passphrase_ref: None,
+        timestamp_url: None,
+        app_home: Some(home.0.to_string_lossy().into_owned()),
+        manifest_out: Some(manifest_out.to_string_lossy().into_owned()),
+        target_service: None,
+        app_version: Some("0.4.0".into()),
+        git_revision: Some("beef5678".into()),
+        build_unix_ms: Some(1_700_000_000_001),
+        update_sequence: Some(10),
+        phone_cosign: true,
+        cosignature_out: Some(cosig_out.to_string_lossy().into_owned()),
+    };
+    let result = time::timeout(
+        Duration::from_secs(2),
+        invoke_with_client(
+            sign_args.into_request().unwrap(),
+            CancellationToken::new(),
+            Some(client),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    server.await.unwrap();
+
+    let AppResult::SignArtifact(report) = result else {
+        panic!("expected AppResult::SignArtifact");
+    };
+    assert_eq!(
+        report.phone_cosignature_b64.as_deref(),
+        Some(expected_cosig)
+    );
+    assert_eq!(
+        report.phone_cosignature_path.as_deref(),
+        Some(cosig_out.to_string_lossy().as_ref())
+    );
+    assert_eq!(fs::read_to_string(&cosig_out).unwrap(), expected_cosig);
+    let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn standalone_phone_cosigner_export_and_cosign_manifest_dispatch() {
+    use crate::cli::phone_cosign_manifest::PhoneCosignManifestArgs;
+    use std::env;
+    use std::fs;
+
+    let temp_dir = env::temp_dir().join(format!("teamy-dispatch-standalone-{}", Uuid::new_v4()));
+    fs::create_dir_all(&temp_dir).unwrap();
+    let manifest_path = temp_dir.join("update-manifest.json");
+    SignedUpdateManifest {
+        schema_version: SignedUpdateManifest::SCHEMA_VERSION,
+        target_service: "teamy-mft-daemon".into(),
+        app_version: "0.4.0".into(),
+        git_revision: "beef5678".into(),
+        build_unix_ms: 1_700_000_000_001,
+        update_sequence: 10,
+        exe_sha256: "C".repeat(64),
+    }
+    .save_to_path(&manifest_path)
+    .unwrap();
+    let expected_cosig = "MEUCIQDSyntheticCosignaturePayloadBase64==";
+
+    // 1. Standalone `phone-cosigner-export`.
+    let (mut export_pipe, export_client) = endpoint();
+    let export_server = tokio::spawn(async move {
+        assert_eq!(
+            receive(&mut export_pipe).await.operation,
+            "phone-cosigner-export"
+        );
+        wire::write(&mut export_pipe, &Response::code("phone-cosigner"))
+            .await
+            .unwrap();
+        wire::write(
+            &mut export_pipe,
+            &PhoneCosignerInfo {
+                paired: true,
+                registered: true,
+                spki_b64: Some("SyntheticSpkiB64==".into()),
+                spki_sha256: Some("e".repeat(64)),
+            },
+        )
+        .await
+        .unwrap();
+    });
+    let export_result = invoke_with_client(
+        AppRequest::PhoneCosignerExport,
+        CancellationToken::new(),
+        Some(export_client),
+    )
+    .await
+    .unwrap();
+    export_server.await.unwrap();
+    let AppResult::PhoneCosignerInfo(info) = export_result else {
+        panic!("expected AppResult::PhoneCosignerInfo");
+    };
+    assert!(info.paired && info.registered);
+
+    // 2. Standalone `phone-cosign-manifest --manifest <path> --cosignature-out <path>`.
+    let standalone_out = temp_dir.join("standalone.cosig");
+    let (mut cosign_pipe, cosign_client) = endpoint();
+    let cosign_server = tokio::spawn(async move {
+        assert_eq!(
+            receive(&mut cosign_pipe).await.operation,
+            "phone-cosign-manifest"
+        );
+        let manifest: SignedUpdateManifest = wire::read(&mut cosign_pipe).await.unwrap();
+        assert_eq!(manifest.update_sequence, 10);
+        wire::write(&mut cosign_pipe, &Response::code("phone-cosigned"))
+            .await
+            .unwrap();
+        wire::write(
+            &mut cosign_pipe,
+            &PhoneCosignManifestResult {
+                cosignature_b64: expected_cosig.into(),
+                cosigner_spki_b64: "SyntheticSpkiB64==".into(),
+                cosigner_spki_sha256: "e".repeat(64),
+                manifest_sha256: "f".repeat(64),
+            },
+        )
+        .await
+        .unwrap();
+    });
+    let cosign_args = PhoneCosignManifestArgs {
+        manifest: manifest_path.to_string_lossy().into_owned(),
+        cosignature_out: Some(standalone_out.to_string_lossy().into_owned()),
+        json: true,
+    };
+    let cosign_result = invoke_with_client(
+        cosign_args.into_request().unwrap(),
+        CancellationToken::new(),
+        Some(cosign_client),
+    )
+    .await
+    .unwrap();
+    cosign_server.await.unwrap();
+    let AppResult::PhoneCosignManifest(cosign_report) = cosign_result else {
+        panic!("expected AppResult::PhoneCosignManifest");
+    };
+    assert_eq!(cosign_report.cosignature_b64, expected_cosig);
+    assert_eq!(fs::read_to_string(&standalone_out).unwrap(), expected_cosig);
     let _ = fs::remove_dir_all(&temp_dir);
 }

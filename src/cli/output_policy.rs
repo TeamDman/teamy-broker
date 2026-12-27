@@ -31,6 +31,8 @@ pub(crate) fn validate(command: &Command, format: Option<OutputFormat>) -> eyre:
         | Command::PhoneRevoke(_)
         | Command::PhoneList(_)
         | Command::PhoneStatus(_)
+        | Command::PhoneCosignerExport(_)
+        | Command::PhoneCosignManifest(_)
         | Command::PhoneAuthorize(_)
         | Command::PhoneConfigure(_)
         | Command::PhoneConfigShow(_)

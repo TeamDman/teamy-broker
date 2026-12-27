@@ -33,6 +33,25 @@ final class PhoneConnection implements AutoCloseable {
         long next=Math.addExact(sequence,1);String operation=value!=null?"supply":id==null?"poll":"decide";
         JSONObject request=new JSONObject().put("version",1).put("scope",PhoneIdentity.SCOPE).put("session_id",session).put("sequence",next).put("operation",operation).put("request_id",id==null?JSONObject.NULL:id).put("decision",decision==null?JSONObject.NULL:decision);
         if(durationSeconds!=null&&"decide".equals(operation)&&"approve".equals(decision)){request.put("duration_seconds",durationSeconds.longValue());}
+        return sendRequest(request,next,value);
+    }
+    JSONObject registerCosigner(String spkiB64)throws Exception {
+        if(spkiB64==null||spkiB64.isEmpty())throw new Exception("cosigner SPKI rejected");
+        long next=Math.addExact(sequence,1);
+        JSONObject request=new JSONObject().put("version",1).put("scope",PhoneIdentity.SCOPE).put("session_id",session).put("sequence",next).put("operation","register-cosigner").put("request_id",JSONObject.NULL).put("decision",JSONObject.NULL).put("cosigner_spki_b64",spkiB64);
+        return sendRequest(request,next,null);
+    }
+    JSONObject cosign(String id,String decision,String cosignatureB64)throws Exception {
+        if(id==null||!("approve".equals(decision)||"deny".equals(decision)||"cancel".equals(decision)))throw new Exception("cosign decision rejected");
+        boolean approve="approve".equals(decision);
+        if(approve&&(cosignatureB64==null||cosignatureB64.isEmpty()))throw new Exception("cosignature required");
+        if(!approve&&cosignatureB64!=null)throw new Exception("unexpected cosignature");
+        long next=Math.addExact(sequence,1);
+        JSONObject request=new JSONObject().put("version",1).put("scope",PhoneIdentity.SCOPE).put("session_id",session).put("sequence",next).put("operation","cosign").put("request_id",id).put("decision",decision);
+        if(approve){request.put("cosignature_b64",cosignatureB64);}
+        return sendRequest(request,next,null);
+    }
+    private JSONObject sendRequest(JSONObject request,long next,byte[] value)throws Exception {
         byte[] bytes=null;OperationDeadline limit=null,outbound=null;
         ConnectionFailure.Phase phase=ConnectionFailure.Phase.EXCHANGE_WRITE;
         try{
@@ -44,7 +63,6 @@ final class PhoneConnection implements AutoCloseable {
             phase=ConnectionFailure.Phase.REPLY_VALIDATION;validate(reply,next);sequence=next;return reply;
         }catch(Exception error){boolean expired=(limit!=null&&limit.expired())||(outbound!=null&&outbound.expired());close();throw new ConnectionFailure(phase,expired?ConnectionFailure.Category.TIMEOUT:ConnectionFailure.classify(error));}
         finally{if(limit!=null)limit.close();if(outbound!=null)outbound.close();if(bytes!=null)Arrays.fill(bytes,(byte)0);if(value!=null)Arrays.fill(value,(byte)0);}
-
     }
     public void close(){try{socket.close();}catch(Exception ignored){}timer.shutdownNow();owner.release(socket);}
     public String toString(){return "PhoneConnection([no-vault])";}

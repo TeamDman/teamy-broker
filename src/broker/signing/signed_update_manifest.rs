@@ -1,55 +1,35 @@
 use crate::platform::atomic_file::replace_file;
-use facet::Facet;
+pub use crate::protocol::SignedUpdateManifest;
 use std::fs;
+use std::fs::File;
 use std::fs::OpenOptions;
+use std::io::Read;
 use std::io::Write;
 use std::path::Path;
+use std::str;
 use uuid::Uuid;
 
-/// Non-secret Tier 1 update manifest emitted alongside a signed service binary.
-///
-/// Matches the schema consumed by `teamy-mft service upgrade --signed --manifest <path>`.
-#[derive(Facet, Debug, Clone, PartialEq, Eq)]
-#[facet(deny_unknown_fields)]
-pub struct SignedUpdateManifest {
-    pub schema_version: u32,
-    pub target_service: String,
-    pub app_version: String,
-    pub git_revision: String,
-    pub build_unix_ms: u64,
-    pub update_sequence: u64,
-    pub exe_sha256: String,
-}
+const MAX_MANIFEST_FILE_BYTES: usize = 8 * 1024;
 
 impl SignedUpdateManifest {
-    pub const SCHEMA_VERSION: u32 = 1;
-
-    /// Validate all manifest invariants before writing to disk.
+    /// Load and validate a `SignedUpdateManifest` JSON file from disk.
     ///
     /// # Errors
-    /// Rejects wrong schema version, empty/control metadata fields, zero sequence/timestamp,
-    /// or non-64-char hex `exe_sha256`.
-    pub fn validate(&self) -> eyre::Result<()> {
+    /// Fails if the file cannot be read, exceeds size limits, fails strict JSON decoding, or violates schema invariants.
+    pub fn load_from_path(source: &Path) -> eyre::Result<Self> {
+        eyre::ensure!(source.is_absolute(), "manifest input path must be absolute");
+        let file = File::open(source)?;
+        let mut bytes = Vec::new();
+        file.take(u64::try_from(MAX_MANIFEST_FILE_BYTES + 1)?)
+            .read_to_end(&mut bytes)?;
         eyre::ensure!(
-            self.schema_version == Self::SCHEMA_VERSION,
-            "unsupported manifest schema_version"
+            bytes.len() <= MAX_MANIFEST_FILE_BYTES,
+            "manifest file exceeds maximum allowed size"
         );
-        for field in [&self.target_service, &self.app_version, &self.git_revision] {
-            eyre::ensure!(
-                !field.is_empty() && field.len() <= 256 && !field.chars().any(char::is_control),
-                "invalid signed update manifest field"
-            );
-        }
-        eyre::ensure!(self.build_unix_ms > 0, "manifest build_unix_ms must be > 0");
-        eyre::ensure!(
-            self.update_sequence > 0,
-            "manifest update_sequence must be > 0"
-        );
-        eyre::ensure!(
-            self.exe_sha256.len() == 64 && self.exe_sha256.bytes().all(|b| b.is_ascii_hexdigit()),
-            "manifest exe_sha256 must be 64 hexadecimal characters"
-        );
-        Ok(())
+        let text = str::from_utf8(&bytes)?;
+        let manifest: Self = facet_json::from_str(text)?;
+        manifest.validate()?;
+        Ok(manifest)
     }
 
     /// Atomically serialize and publish the manifest to `destination`.
@@ -87,7 +67,12 @@ impl SignedUpdateManifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::Digest;
+    use sha2::Sha256;
     use std::env;
+
+    // Must match `UpdateManifestPayloadTest.GOLDEN_SHA256` in `android/tests/UpdateManifestPayloadTest.java` byte-for-byte.
+    const GOLDEN_SHA256: &str = "d297da2ca2bb534ac08f3826ad3e9377a5d7d14dc7cf142fff36a18bd0f6efc6";
 
     #[test]
     fn validates_and_roundtrips_manifest_json() {
@@ -103,9 +88,40 @@ mod tests {
             exe_sha256: "B".repeat(64),
         };
         manifest.save_to_path(&path).unwrap();
-        let text = fs::read_to_string(&path).unwrap();
-        let decoded: SignedUpdateManifest = facet_json::from_str(&text).unwrap();
+        let decoded = SignedUpdateManifest::load_from_path(&path).unwrap();
         assert_eq!(decoded, manifest);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn canonical_signing_payload_matches_cross_repo_golden_sha256() {
+        let manifest = SignedUpdateManifest {
+            schema_version: SignedUpdateManifest::SCHEMA_VERSION,
+            target_service: "teamy-mft-daemon".into(),
+            app_version: "0.7.1".into(),
+            git_revision: "d0495be".into(),
+            build_unix_ms: 1_770_000_000_000,
+            update_sequence: 42,
+            exe_sha256: "A".repeat(64),
+        };
+        let payload = manifest.canonical_signing_payload().unwrap();
+        let expected_text = format!(
+            "teamy-mft-signed-update-manifest-v1\n\
+             schema_version=1\n\
+             target_service=teamy-mft-daemon\n\
+             app_version=0.7.1\n\
+             git_revision=d0495be\n\
+             build_unix_ms=1770000000000\n\
+             update_sequence=42\n\
+             exe_sha256={}\n",
+            "a".repeat(64)
+        );
+        assert_eq!(payload, expected_text.as_bytes());
+        let digest = format!("{:x}", Sha256::digest(&payload));
+        assert_eq!(digest, GOLDEN_SHA256);
+
+        let mut untrimmed = manifest.clone();
+        untrimmed.target_service = " teamy-mft-daemon".into();
+        let _ = untrimmed.validate().unwrap_err();
     }
 }

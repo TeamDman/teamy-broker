@@ -83,8 +83,9 @@ pub(crate) fn main_with_client(client: Option<sdk::Client>) -> eyre::Result<()> 
 
 pub(crate) fn parse_cli() -> eyre::Result<Cli> {
     let cli = entrypoint::finish_parse(parse_arguments(env::args_os().skip(1))?)?;
-    cli.command
-        .validate_output_format(cli.global_args.output_format)?;
+    let _ = cli
+        .command
+        .effective_output_format(cli.global_args.output_format)?;
     Ok(cli)
 }
 
@@ -155,7 +156,9 @@ pub(crate) fn run_cli(cli: Cli, client: Option<sdk::Client>) -> eyre::Result<()>
         let started = Instant::now();
 
         // Invoke whatever command was requested and render its output once at the top level
-        let requested_output_format = cli.global_args.output_format;
+        let requested_output_format = cli
+            .command
+            .effective_output_format(cli.global_args.output_format)?;
         let completion_policy = cli.command.completion_policy();
         let output = cli.invoke_with_client(cancellation_token.clone(), client)?;
         let threshold = output.elapsed_duration_warn_threshold;

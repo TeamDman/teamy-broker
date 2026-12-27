@@ -196,6 +196,9 @@ async fn session(
         operation if is_phone_control(operation) => {
             return super::phone_control_session::execute(&mut pipe, &peer, &request).await;
         }
+        "phone-cosigner-export" | "phone-cosign-manifest" => {
+            return super::cosign_session::execute(&mut pipe, &engine, &peer, &request).await;
+        }
         "preview-state" | "preview-approve" | "preview-deny" | "preview-cancel" => {
             return super::shared_preview_session::execute(&mut pipe, &peer, &request).await;
         }
@@ -313,6 +316,7 @@ fn server_hello(instance_id: String) -> Hello {
                 protocol::VARIABLE_LEASE_CAPABILITY,
                 protocol::REMEMBERED_GRANTS_CAPABILITY,
                 protocol::SIGN_ARTIFACT_CAPABILITY,
+                protocol::PHONE_COSIGN_CAPABILITY,
                 "persistent-no-vault-phone-v1",
                 "isolated-credential-fixture-v1",
             ])

@@ -26,6 +26,7 @@ pub(super) fn generate(address: Ipv4Addr) -> eyre::Result<Record> {
         certificate: cert.der().to_vec(),
         private_key: key.serialize_der(),
         phone_certificate: None,
+        phone_cosigner_spki_b64: None,
     })
 }
 pub(super) fn acceptor(record: &Record) -> eyre::Result<tokio_rustls::TlsAcceptor> {
