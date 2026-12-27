@@ -7,8 +7,12 @@ use super::grants::ApprovalDuration;
 use super::grants::GrantStore;
 use super::grants::RememberedGrant;
 use super::lease::Lease;
+use super::preferences::UserPreferences;
+use super::signing::ArtifactSigner;
+use super::signing::SignToolArtifactSigner;
 use super::storage::Storage;
 use super::work_kind::WorkKind;
+use crate::paths::AppHome;
 use crate::protocol::AcquireRequest;
 use crate::protocol::ApprovalPreviewDisposition;
 use crate::protocol::ApprovalPreviewResult;
@@ -18,6 +22,9 @@ use crate::protocol::RememberedGrantDetail;
 use crate::protocol::RememberedGrantList;
 use crate::protocol::RememberedGrantRevokeResult;
 use crate::protocol::Response;
+use crate::protocol::SensitivityTier;
+use crate::protocol::SignArtifactRequest;
+use crate::protocol::SignArtifactResult;
 use crate::protocol::Status;
 use crate::protocol::stop_reason::StopReason;
 use crate::protocol::wire;
@@ -38,11 +45,15 @@ use tokio::sync::OwnedMutexGuard;
 use tokio::sync::oneshot;
 use tokio::task;
 use tokio::time;
+mod cached_signing_material;
+mod engine_preferences;
 mod engine_storage;
 mod lease_delivery;
 mod lease_publication;
 mod storage_task_guard;
 mod storage_task_tracker;
+use cached_signing_material::CachedSigningMaterial;
+use engine_preferences::EnginePreferences;
 use engine_storage::EngineStorage;
 use lease_publication::LeasePublication;
 /// Approval and adapter are injectable. The explicit preview never enters acquisition.
@@ -50,8 +61,11 @@ pub struct Engine {
     activity: Arc<super::work_state::WorkState>,
     adapter: Arc<dyn Adapter>,
     approval: Arc<dyn Approval>,
+    signer: Arc<dyn ArtifactSigner>,
+    preferences: EnginePreferences,
     storage: Arc<EngineStorage>,
     grants: Arc<GrantStore>,
+    signing_material: Arc<Mutex<Vec<CachedSigningMaterial>>>,
     pub(crate) leases: Arc<Mutex<HashMap<String, Lease>>>,
     #[cfg(test)]
     pub(crate) fixture_controller: SyncMutex<Option<Arc<super::phone::Controller>>>,
@@ -78,8 +92,11 @@ impl Engine {
             activity,
             adapter,
             approval,
+            signer: Arc::new(SignToolArtifactSigner::default()),
+            preferences: EnginePreferences::Fixed(UserPreferences::default()),
             leases: Arc::clone(&storage.leases),
             grants: Arc::new(GrantStore::in_memory()),
+            signing_material: Arc::new(Mutex::new(Vec::new())),
             #[cfg(test)]
             fixture_controller: SyncMutex::new(None),
             gate: Arc::new(Mutex::new(())),
@@ -96,6 +113,38 @@ impl Engine {
     pub fn with_grant_store(mut self, grants: Arc<GrantStore>) -> Self {
         self.grants = grants;
         self
+    }
+
+    /// Attach an explicit artifact signer (production `SignToolArtifactSigner` or offline test double).
+    #[must_use]
+    pub fn with_artifact_signer(mut self, signer: Arc<dyn ArtifactSigner>) -> Self {
+        self.signer = signer;
+        self
+    }
+
+    /// Reload live per-user preferences from the resolved `AppHome` on every policy check.
+    #[must_use]
+    pub fn with_live_preferences(mut self) -> Self {
+        self.preferences = EnginePreferences::Live;
+        self
+    }
+
+    /// Use an explicit fixed preference snapshot (for deterministic offline tests).
+    #[must_use]
+    pub fn with_preferences(mut self, preferences: UserPreferences) -> Self {
+        self.preferences = EnginePreferences::Fixed(preferences);
+        self
+    }
+
+    /// Load user preferences dynamically from an explicit isolated `AppHome`.
+    #[must_use]
+    pub fn with_preferences_home(mut self, home: AppHome) -> Self {
+        self.preferences = EnginePreferences::Home(home);
+        self
+    }
+
+    fn effective_preferences(&self) -> UserPreferences {
+        self.preferences.resolve()
     }
     /// Acquire an exact-use lease through approval, provider read and owned publication.
     /// # Errors
@@ -145,6 +194,10 @@ impl Engine {
         fixture: Option<&Arc<super::phone::Controller>>,
     ) -> eyre::Result<Grant> {
         request.validate()?;
+        eyre::ensure!(
+            !SensitivityTier::from_grant_destination(&request.destination).is_signing(),
+            FailureKind::RequestFailed
+        );
         let request_work = self.activity.request()?;
         let queued = request_work.phase(super::work_kind::WorkKind::Queued);
         let epoch = self.storage.epoch.load(Ordering::SeqCst);
@@ -296,7 +349,287 @@ impl Engine {
         let matching = task::spawn_blocking(move || grants.find_matching(&lookup_request, now))
             .await
             .map_err(|_join| eyre::eyre!("remembered grants lookup failed"))??;
-        Ok(matching.filter(|grant| grant.effective_lease_duration(now).is_some()))
+        Ok(matching.filter(|grant| {
+            !grant.sensitivity_tier().is_signing() && grant.effective_lease_duration(now).is_some()
+        }))
+    }
+
+    async fn find_remembered_signing_grant(
+        &self,
+        scope: &AcquireRequest,
+        now: u64,
+    ) -> eyre::Result<Option<RememberedGrant>> {
+        let grants = Arc::clone(&self.grants);
+        let lookup_request = scope.clone();
+        let matching = task::spawn_blocking(move || grants.find_matching(&lookup_request, now))
+            .await
+            .map_err(|_join| eyre::eyre!("remembered grants lookup failed"))??;
+        Ok(matching.filter(|grant| {
+            grant.sensitivity_tier().is_signing() && grant.effective_lease_duration(now).is_some()
+        }))
+    }
+
+    /// Execute a broker-internal Authenticode signing request without exposing raw private key bytes over IPC.
+    ///
+    /// # Errors
+    /// Rejects invalid metadata, `StandardSecret`, denied/timed-out/cancelled approval,
+    /// durations outside the tier's closed preset set or configured cap, upstream read failures,
+    /// or signer verification failures.
+    pub async fn sign_artifact(
+        &self,
+        request: SignArtifactRequest,
+        pid: u32,
+        cancel: Arc<AtomicBool>,
+    ) -> eyre::Result<SignArtifactResult> {
+        request.validate()?;
+        let request_work = self.activity.request()?;
+        let queued = request_work.phase(WorkKind::Queued);
+        let epoch = self.storage.epoch.load(Ordering::SeqCst);
+        let _gate = Arc::clone(&self.gate).lock_owned().await;
+        drop(queued);
+        eyre::ensure!(
+            !self.stopping.load(Ordering::SeqCst)
+                && epoch == self.storage.epoch.load(Ordering::SeqCst)
+                && !cancel.load(Ordering::SeqCst),
+            FailureKind::RequestCancelled
+        );
+        self.expire().await?;
+        let now = wire::unix_ms()?;
+        let scope = request.signing_scope_request();
+
+        if let Some(remembered) = self.find_remembered_signing_grant(&scope, now).await? {
+            return self
+                .sign_with_remembered_grant(
+                    request,
+                    scope,
+                    remembered,
+                    &request_work,
+                    &cancel,
+                    epoch,
+                )
+                .await;
+        }
+
+        let approved = self
+            .resolve_signing_approval(&request, pid, Arc::clone(&cancel), &request_work)
+            .await?;
+        self.ensure_not_cancelled(&approved, &cancel, epoch)?;
+
+        let chosen_duration = match approved {
+            ApprovalDecision::DesktopRead(duration) => duration,
+            ApprovalDecision::Denied => return Err(FailureKind::UserDenied.into()),
+            ApprovalDecision::Supplied { .. } | ApprovalDecision::Shared(_) => {
+                return Err(FailureKind::ApprovalUnavailable.into());
+            }
+        };
+        let preferences = self.effective_preferences();
+        let effective_duration = chosen_duration
+            .validate_for_tier(
+                request.tier,
+                preferences.max_grant_duration_for_tier(request.tier),
+            )
+            .map_err(|_redacted| FailureKind::RequestFailed)?;
+
+        let (pfx_base64, passphrase) = self
+            .read_signing_material(&request, &request_work, &cancel, epoch)
+            .await?;
+        let output = self
+            .signer
+            .sign(&request, &pfx_base64, &passphrase)
+            .await
+            .map_err(|_redacted| FailureKind::RequestFailed)?;
+
+        let grant_expires_unix_ms = if effective_duration.is_remembered() {
+            let approved_at = wire::unix_ms()?;
+            let tick = Instant::now();
+            if !cancel.load(Ordering::SeqCst)
+                && !self.stopping.load(Ordering::SeqCst)
+                && epoch == self.storage.epoch.load(Ordering::SeqCst)
+            {
+                let remembered =
+                    RememberedGrant::new(scope.clone(), effective_duration, approved_at)?;
+                let expires_unix_ms = remembered.expires_unix_ms;
+                let grants = Arc::clone(&self.grants);
+                let persist_now = wire::unix_ms()?;
+                task::spawn_blocking(move || grants.record(remembered, persist_now))
+                    .await
+                    .map_err(|_join| FailureKind::CachePublishFailed)?
+                    .map_err(|_persist| FailureKind::CachePublishFailed)?;
+                let cached = CachedSigningMaterial::new(
+                    scope,
+                    request.passphrase_secret_ref.clone(),
+                    pfx_base64,
+                    passphrase,
+                    expires_unix_ms,
+                    tick,
+                    effective_duration.consent_duration(),
+                )?;
+                self.cache_signing_material(cached).await;
+                Some(expires_unix_ms)
+            } else {
+                None
+            }
+        } else {
+            // Single-use signing: never cache key material and never persist a remembered grant.
+            drop(pfx_base64);
+            drop(passphrase);
+            None
+        };
+
+        Ok(SignArtifactResult {
+            signed_sha256: output.signed_sha256,
+            signer_thumbprint_sha256: output.signer_thumbprint_sha256,
+            signer_subject: output.signer_subject,
+            tier: request.tier,
+            used_remembered_grant: false,
+            grant_expires_unix_ms,
+        })
+    }
+
+    async fn sign_with_remembered_grant(
+        &self,
+        request: SignArtifactRequest,
+        scope: AcquireRequest,
+        remembered: RememberedGrant,
+        request_work: &super::work_guard::WorkGuard,
+        cancel: &Arc<AtomicBool>,
+        epoch: u64,
+    ) -> eyre::Result<SignArtifactResult> {
+        let now = wire::unix_ms()?;
+        let remaining_duration = remembered
+            .effective_lease_duration(now)
+            .ok_or(FailureKind::ApprovalTimedOut)?;
+        let cached_pair = {
+            let entries = self.signing_material.lock().await;
+            entries
+                .iter()
+                .find(|entry| {
+                    entry.scope == scope
+                        && entry.passphrase_secret_ref == request.passphrase_secret_ref
+                        && entry.valid(now)
+                        && entry.expires_unix_ms <= remembered.expires_unix_ms
+                })
+                .map(|entry| {
+                    (
+                        zeroize::Zeroizing::new(entry.pfx_base64.to_vec()),
+                        zeroize::Zeroizing::new(entry.passphrase.to_vec()),
+                    )
+                })
+        };
+
+        let (pfx_base64, passphrase) = if let Some(pair) = cached_pair {
+            pair
+        } else {
+            let (pfx, pass) = self
+                .read_signing_material(&request, request_work, cancel, epoch)
+                .await?;
+            let tick = Instant::now();
+            if !cancel.load(Ordering::SeqCst)
+                && !self.stopping.load(Ordering::SeqCst)
+                && epoch == self.storage.epoch.load(Ordering::SeqCst)
+            {
+                let cached = CachedSigningMaterial::new(
+                    scope,
+                    request.passphrase_secret_ref.clone(),
+                    zeroize::Zeroizing::new(pfx.to_vec()),
+                    zeroize::Zeroizing::new(pass.to_vec()),
+                    remembered.expires_unix_ms,
+                    tick,
+                    remaining_duration,
+                )?;
+                self.cache_signing_material(cached).await;
+            }
+            (pfx, pass)
+        };
+
+        let output = self
+            .signer
+            .sign(&request, &pfx_base64, &passphrase)
+            .await
+            .map_err(|_redacted| FailureKind::RequestFailed)?;
+
+        Ok(SignArtifactResult {
+            signed_sha256: output.signed_sha256,
+            signer_thumbprint_sha256: output.signer_thumbprint_sha256,
+            signer_subject: output.signer_subject,
+            tier: request.tier,
+            used_remembered_grant: true,
+            grant_expires_unix_ms: Some(remembered.expires_unix_ms),
+        })
+    }
+
+    async fn read_signing_material(
+        &self,
+        request: &SignArtifactRequest,
+        request_work: &super::work_guard::WorkGuard,
+        cancel: &Arc<AtomicBool>,
+        epoch: u64,
+    ) -> eyre::Result<(zeroize::Zeroizing<Vec<u8>>, zeroize::Zeroizing<Vec<u8>>)> {
+        eyre::ensure!(
+            !cancel.load(Ordering::SeqCst)
+                && !self.stopping.load(Ordering::SeqCst)
+                && epoch == self.storage.epoch.load(Ordering::SeqCst),
+            FailureKind::RequestCancelled
+        );
+        let pfx_req = request.pfx_acquire_request();
+        let passphrase_req = request.passphrase_acquire_request();
+        let pfx_base64 = self.read_upstream(&pfx_req, request_work).await?;
+        eyre::ensure!(
+            !cancel.load(Ordering::SeqCst)
+                && !self.stopping.load(Ordering::SeqCst)
+                && epoch == self.storage.epoch.load(Ordering::SeqCst),
+            FailureKind::RequestCancelled
+        );
+        let passphrase = self.read_upstream(&passphrase_req, request_work).await?;
+        eyre::ensure!(
+            !cancel.load(Ordering::SeqCst)
+                && !self.stopping.load(Ordering::SeqCst)
+                && epoch == self.storage.epoch.load(Ordering::SeqCst),
+            FailureKind::RequestCancelled
+        );
+        Ok((pfx_base64, passphrase))
+    }
+
+    async fn cache_signing_material(&self, entry: CachedSigningMaterial) {
+        let mut entries = self.signing_material.lock().await;
+        entries.retain(|existing| {
+            !(existing.scope == entry.scope
+                && existing.passphrase_secret_ref == entry.passphrase_secret_ref)
+        });
+        entries.push(entry);
+    }
+
+    async fn resolve_signing_approval(
+        &self,
+        request: &SignArtifactRequest,
+        pid: u32,
+        cancel: Arc<AtomicBool>,
+        request_work: &super::work_guard::WorkGuard,
+    ) -> eyre::Result<ApprovalDecision> {
+        let approved = time::timeout(
+            Duration::from_secs(65),
+            self.approval.signing_decision(
+                request,
+                pid,
+                Arc::clone(&cancel),
+                request_work.phase(WorkKind::Approval),
+            ),
+        )
+        .await
+        .map_err(|_redacted_error| eyre::Report::new(FailureKind::ApprovalTimedOut))?
+        .map_err(|error| {
+            eyre::Report::new(
+                error
+                    .downcast_ref::<FailureKind>()
+                    .copied()
+                    .unwrap_or(FailureKind::ApprovalUnavailable),
+            )
+        })?;
+        eyre::ensure!(
+            !matches!(approved, ApprovalDecision::Denied),
+            FailureKind::UserDenied
+        );
+        Ok(approved)
     }
 
     async fn resolve_fixture_or_interactive(
@@ -560,6 +893,7 @@ impl Engine {
         let _work = self.activity.phase(super::work_kind::WorkKind::Storage);
         if id.is_none() {
             self.storage.epoch.fetch_add(1, Ordering::SeqCst);
+            self.signing_material.lock().await.clear();
         }
         let retired = {
             let mut leases = self.leases.lock().await;
@@ -613,6 +947,10 @@ impl Engine {
             let grants = Arc::clone(&self.grants);
             let _ = task::spawn_blocking(move || grants.prune_expired(now)).await;
         }
+        self.signing_material
+            .lock()
+            .await
+            .retain(|entry| entry.valid(now));
         Ok(())
     }
 
@@ -676,6 +1014,10 @@ impl Engine {
             .map_err(|_join| eyre::eyre!("remembered grants revocation failed"))??;
         let revoked_count = u64::try_from(revoked_requests.len())?;
         if !revoked_requests.is_empty() {
+            self.signing_material
+                .lock()
+                .await
+                .retain(|entry| !revoked_requests.contains(&entry.scope));
             let retired = {
                 let mut leases = self.leases.lock().await;
                 let ids: Vec<_> = leases

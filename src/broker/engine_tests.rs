@@ -370,6 +370,7 @@ async fn phone_supply_enters_normal_memory_lease_without_provider_read() {
                 provider_state: "idle".into(),
                 synthetic_fixture: false,
                 max_grant_duration_seconds: None,
+                sensitivity_tier: None,
             },
         )
         .unwrap();
@@ -406,6 +407,7 @@ async fn shared_denial_does_not_publish_or_read() {
                 provider_state: "idle".into(),
                 synthetic_fixture: false,
                 max_grant_duration_seconds: None,
+                sensitivity_tier: None,
             },
         )
         .unwrap();

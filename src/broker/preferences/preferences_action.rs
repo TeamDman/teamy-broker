@@ -1,4 +1,6 @@
+use super::MaxAppSigningGrantDurationSeconds;
 use super::MaxGrantDurationSeconds;
+use super::MaxServiceUpdateGrantDurationSeconds;
 use super::PreferencesResetScope;
 use super::approval_cooldown_seconds::ApprovalCooldownSeconds;
 
@@ -10,6 +12,8 @@ pub enum PreferencesAction {
         approve_cooldown_seconds: Option<ApprovalCooldownSeconds>,
         deny_cooldown_seconds: Option<ApprovalCooldownSeconds>,
         max_grant_duration_seconds: Option<MaxGrantDurationSeconds>,
+        max_app_signing_grant_duration_seconds: Option<MaxAppSigningGrantDurationSeconds>,
+        max_service_update_grant_duration_seconds: Option<MaxServiceUpdateGrantDurationSeconds>,
     },
     Reset(PreferencesResetScope),
     Validate,

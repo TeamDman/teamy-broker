@@ -1,0 +1,20 @@
+pub mod artifact_integrity;
+mod artifact_signer;
+pub mod base64_decode;
+mod owned_cert_context;
+mod owned_cert_store;
+mod owned_crypt_msg;
+mod owned_security_descriptor;
+mod private_temp_pfx;
+mod signed_artifact_output;
+mod signed_update_manifest;
+mod signer_certificate_info;
+mod signtool_artifact_signer;
+pub mod signtool_locator;
+
+pub use artifact_signer::ArtifactSigner;
+pub use private_temp_pfx::PrivateTempPfx;
+pub use signed_artifact_output::SignedArtifactOutput;
+pub use signed_update_manifest::SignedUpdateManifest;
+pub use signer_certificate_info::SignerCertificateInfo;
+pub use signtool_artifact_signer::SignToolArtifactSigner;

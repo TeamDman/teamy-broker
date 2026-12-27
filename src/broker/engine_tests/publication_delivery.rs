@@ -119,6 +119,7 @@ async fn expired_shared_approval_rolls_back_an_already_admitted_native_write() {
                 provider_state: "idle".into(),
                 synthetic_fixture: false,
                 max_grant_duration_seconds: None,
+                sensitivity_tier: None,
             },
         )
         .unwrap();

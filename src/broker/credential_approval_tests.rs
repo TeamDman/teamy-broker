@@ -35,6 +35,7 @@ fn context(supply: bool) -> CredentialContext {
         provider_state: "idle".into(),
         synthetic_fixture: false,
         max_grant_duration_seconds: None,
+        sensitivity_tier: None,
     }
 }
 #[test]

@@ -26,6 +26,8 @@ pub mod preview;
 pub mod purge;
 pub mod serve;
 pub mod setup;
+pub mod sign;
+pub mod signing_profile;
 pub mod start;
 pub mod status;
 pub mod stop;

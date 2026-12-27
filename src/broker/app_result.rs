@@ -1,6 +1,8 @@
 use super::phone::config::phone_config_report::PhoneConfigReport;
 use super::preferences::PreferencesReport;
 use super::setup::SetupReport;
+use super::sign_command_report::SignCommandReport;
+use super::signing_profile::SigningProfileReport;
 use crate::platform::autostart::AutostartReport;
 use crate::protocol::ApprovalPreviewResult;
 use crate::protocol::PhoneStatus;
@@ -34,6 +36,8 @@ pub enum AppResult {
     PhoneStatus(PhoneStatus),
     PhoneConfig(PhoneConfigReport),
     Preferences(PreferencesReport),
+    SigningProfile(SigningProfileReport),
+    SignArtifact(SignCommandReport),
     PairingInspection(PairingInspection),
     PairingConfirmation(PairingConfirmationResult),
     ApprovalPreview(ApprovalPreviewResult),

@@ -7,6 +7,8 @@ pub enum PreferencesError {
     RelativeHome,
     CooldownOutOfRange,
     MaxGrantDurationOutOfRange,
+    MaxAppSigningGrantDurationOutOfRange,
+    MaxServiceUpdateGrantDurationOutOfRange,
     NoSettingsSpecified,
     AccessDenied,
     ReadFailed,
@@ -27,8 +29,14 @@ impl PreferencesError {
             Self::MaxGrantDurationOutOfRange => {
                 "Maximum remembered grant duration must be between 0 and 604800 seconds (7 days)"
             }
+            Self::MaxAppSigningGrantDurationOutOfRange => {
+                "Maximum app-code-signing remembered grant duration must be between 0 and 14400 seconds (4 hours)"
+            }
+            Self::MaxServiceUpdateGrantDurationOutOfRange => {
+                "Maximum privileged-service-update remembered grant duration must be between 0 and 1800 seconds (30 minutes)"
+            }
             Self::NoSettingsSpecified => {
-                "Specify at least one preference to update (for example --approve-cooldown-seconds, --deny-cooldown-seconds, or --max-grant-duration-seconds)"
+                "Specify at least one preference to update (for example --approve-cooldown-seconds, --deny-cooldown-seconds, --max-grant-duration-seconds, --max-app-signing-grant-duration-seconds, or --max-service-update-grant-duration-seconds)"
             }
             Self::AccessDenied => {
                 "Access denied reading preferences.json. Check file and directory permissions."

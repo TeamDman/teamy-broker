@@ -20,6 +20,10 @@ pub enum Command {
     Config(super::config::ConfigArgs),
     /// List or revoke remembered consent grants.
     Grants(super::grants::GrantsArgs),
+    /// Show, set, or clear non-secret code-signing references in `signing-profile.json`.
+    SigningProfile(super::signing_profile::SigningProfileArgs),
+    /// Authenticode-sign a local artifact inside the broker without exposing raw private keys over IPC.
+    Sign(super::sign::SignArgs),
     /// Save runtime phone settings while the broker is stopped; revoke before changing an enrolled profile.
     PhoneConfigure(super::phone_configure::PhoneConfigureArgs),
     /// Show local profile readiness; private values require --show-values.
@@ -68,7 +72,8 @@ impl Command {
             | Self::PhonePairConfirm(_)
             | Self::Stop(_)
             | Self::Purge(_)
-            | Self::Cleanup(_) => CompletionPolicy::ReportConfirmedMutation,
+            | Self::Cleanup(_)
+            | Self::Sign(_) => CompletionPolicy::ReportConfirmedMutation,
             Self::Serve(_)
             | Self::PhoneConfigShow(_)
             | Self::PhoneConfigValidate(_)
@@ -79,6 +84,7 @@ impl Command {
             | Self::Preview(_) => CompletionPolicy::CancellationWins,
             Self::Config(args) => args.completion_policy(),
             Self::Grants(args) => args.completion_policy(),
+            Self::SigningProfile(args) => args.completion_policy(),
         }
     }
 
@@ -90,6 +96,7 @@ impl Command {
             | Self::Autostart(_)
             | Self::Config(_)
             | Self::Grants(_)
+            | Self::SigningProfile(_)
             | Self::PhoneConfigure(_)
             | Self::PhoneConfigShow(_)
             | Self::PhoneConfigValidate(_)
@@ -107,7 +114,8 @@ impl Command {
             | Self::PhoneList(_)
             | Self::PhoneStatus(_)
             | Self::PhonePairInspect(_)
-            | Self::Preview(_) => None,
+            | Self::Preview(_)
+            | Self::Sign(_) => None,
         }
     }
 
@@ -126,6 +134,8 @@ impl Command {
             Self::Autostart(_) => "autostart",
             Self::Config(args) => args.name(),
             Self::Grants(args) => args.name(),
+            Self::SigningProfile(args) => args.name(),
+            Self::Sign(_) => "sign",
             Self::PhoneConfigure(_) => "phone-configure",
             Self::PhoneConfigShow(_) => "phone-config-show",
             Self::PhoneConfigValidate(_) => "phone-config-validate",
@@ -166,6 +176,8 @@ impl Command {
             Self::Autostart(args) => args.into_request()?,
             Self::Config(args) => AppRequest::Preferences(args.into_request()?),
             Self::Grants(args) => args.into_request()?,
+            Self::SigningProfile(args) => AppRequest::SigningProfile(args.into_request()?),
+            Self::Sign(args) => args.into_request()?,
             Self::Status(_) => AppRequest::Status,
             Self::PhonePair(_) => AppRequest::PhonePair,
             Self::PhonePairCancel(args) => args.into_request()?,

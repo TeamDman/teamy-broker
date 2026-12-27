@@ -1,4 +1,6 @@
+use super::MaxAppSigningGrantDurationSeconds;
 use super::MaxGrantDurationSeconds;
+use super::MaxServiceUpdateGrantDurationSeconds;
 use super::PreferencesSource;
 use super::approval_cooldown_seconds::ApprovalCooldownSeconds;
 use super::user_preferences::USER_PREFERENCES_SCHEMA_VERSION;
@@ -14,9 +16,13 @@ pub struct PreferencesReport {
     pub approve_cooldown_seconds: u64,
     pub deny_cooldown_seconds: u64,
     pub max_grant_duration_seconds: u64,
+    pub max_app_signing_grant_duration_seconds: u64,
+    pub max_service_update_grant_duration_seconds: u64,
     pub default_approve_cooldown_seconds: u64,
     pub default_deny_cooldown_seconds: u64,
     pub default_max_grant_duration_seconds: u64,
+    pub default_max_app_signing_grant_duration_seconds: u64,
+    pub default_max_service_update_grant_duration_seconds: u64,
     pub applies_on_next_dialog: bool,
 }
 
@@ -34,9 +40,19 @@ impl PreferencesReport {
             approve_cooldown_seconds: preferences.approval_cooldowns.approve_seconds(),
             deny_cooldown_seconds: preferences.approval_cooldowns.deny_seconds(),
             max_grant_duration_seconds: preferences.max_grant_duration.as_u64(),
+            max_app_signing_grant_duration_seconds: preferences
+                .max_app_signing_grant_duration
+                .as_u64(),
+            max_service_update_grant_duration_seconds: preferences
+                .max_service_update_grant_duration
+                .as_u64(),
             default_approve_cooldown_seconds: ApprovalCooldownSeconds::DEFAULT_APPROVE_SECONDS,
             default_deny_cooldown_seconds: ApprovalCooldownSeconds::DEFAULT_DENY_SECONDS,
             default_max_grant_duration_seconds: MaxGrantDurationSeconds::DEFAULT_SECONDS,
+            default_max_app_signing_grant_duration_seconds:
+                MaxAppSigningGrantDurationSeconds::DEFAULT_SECONDS,
+            default_max_service_update_grant_duration_seconds:
+                MaxServiceUpdateGrantDurationSeconds::DEFAULT_SECONDS,
             applies_on_next_dialog: true,
         }
     }

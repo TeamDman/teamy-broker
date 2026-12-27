@@ -1,4 +1,5 @@
 use crate::protocol::AcquireRequest;
+use crate::protocol::SensitivityTier;
 use crate::protocol::credential_context::CredentialContext;
 use std::sync::Arc;
 use std::sync::Weak;
@@ -33,8 +34,10 @@ impl CredentialGrant {
                 .controller
                 .upgrade()
                 .ok_or_else(|| eyre::eyre!("relationship unavailable"))?;
+            let tier = SensitivityTier::from_grant_destination(&request.destination);
             let max_grant_duration_seconds =
-                (!self.synthetic_fixture).then(|| controller.max_grant_duration().as_u64());
+                (!self.synthetic_fixture).then(|| controller.max_grant_duration_for_tier(tier));
+            let sensitivity_tier = (!self.synthetic_fixture).then_some(tier);
             controller.credential_hub().begin_bound(
                 cancel,
                 CredentialContext {
@@ -44,6 +47,7 @@ impl CredentialGrant {
                     connected_process_id: pid,
                     provider_state: "idle".into(),
                     max_grant_duration_seconds,
+                    sensitivity_tier,
                 },
                 Arc::clone(self),
             )

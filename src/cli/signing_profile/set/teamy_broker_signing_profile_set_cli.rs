@@ -1,0 +1,63 @@
+use crate::broker::signing_profile::SigningProfileAction;
+use crate::broker::signing_profile::SigningProfileRequest;
+use crate::broker::signing_profile::SigningProfileUpdate;
+use arbitrary::Arbitrary;
+use facet::Facet;
+use figue as args;
+use std::path::PathBuf;
+
+#[derive(Facet, Arbitrary, Debug, PartialEq)]
+#[facet(rename_all = "kebab-case")]
+pub struct SigningProfileSetArgs {
+    /// Default 1Password account identifier used for signing operations.
+    #[facet(args::named)]
+    pub account: Option<String>,
+    /// Tier 1 privileged-service-update PFX `op://...` reference (non-secret).
+    #[facet(args::named)]
+    pub service_update_pfx_ref: Option<String>,
+    /// Tier 1 privileged-service-update passphrase `op://...` reference (non-secret).
+    #[facet(args::named)]
+    pub service_update_passphrase_ref: Option<String>,
+    /// Tier 1 public leaf certificate SHA-256 thumbprint (64 hex chars).
+    #[facet(args::named)]
+    pub service_update_thumbprint_sha256: Option<String>,
+    /// Tier 2 app & script signing PFX `op://...` reference (non-secret).
+    #[facet(args::named)]
+    pub app_signing_pfx_ref: Option<String>,
+    /// Tier 2 app & script signing passphrase `op://...` reference (non-secret).
+    #[facet(args::named)]
+    pub app_signing_passphrase_ref: Option<String>,
+    /// Tier 2 public leaf certificate SHA-256 thumbprint (64 hex chars).
+    #[facet(args::named)]
+    pub app_signing_thumbprint_sha256: Option<String>,
+    /// Optional default RFC 3161 HTTPS timestamp server URL.
+    #[facet(args::named)]
+    pub timestamp_url: Option<String>,
+    /// Optional explicit absolute path to Windows SDK `signtool.exe`.
+    #[facet(args::named)]
+    pub signtool_path: Option<String>,
+    /// Explicit absolute configuration directory; defaults to the application home.
+    #[facet(args::named)]
+    pub app_home: Option<String>,
+}
+
+impl SigningProfileSetArgs {
+    /// # Errors
+    /// Rejects empty updates, relative homes, or invalid non-secret reference/thumbprint formats.
+    pub fn into_request(self) -> eyre::Result<SigningProfileRequest> {
+        SigningProfileRequest::new(
+            self.app_home.map(PathBuf::from),
+            SigningProfileAction::Set(Box::new(SigningProfileUpdate {
+                account: self.account,
+                service_update_pfx_ref: self.service_update_pfx_ref,
+                service_update_passphrase_ref: self.service_update_passphrase_ref,
+                service_update_thumbprint_sha256: self.service_update_thumbprint_sha256,
+                app_signing_pfx_ref: self.app_signing_pfx_ref,
+                app_signing_passphrase_ref: self.app_signing_passphrase_ref,
+                app_signing_thumbprint_sha256: self.app_signing_thumbprint_sha256,
+                timestamp_url: self.timestamp_url,
+                signtool_path: self.signtool_path,
+            })),
+        )
+    }
+}

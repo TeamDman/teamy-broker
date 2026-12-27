@@ -10,6 +10,8 @@ pub struct CredentialContext {
     pub provider_state: String,
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub max_grant_duration_seconds: Option<u64>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub sensitivity_tier: Option<super::SensitivityTier>,
 }
 impl fmt::Debug for CredentialContext {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

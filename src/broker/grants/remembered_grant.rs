@@ -2,9 +2,9 @@ use super::ApprovalDuration;
 use crate::protocol::AcquireRequest;
 use crate::protocol::Backend;
 use crate::protocol::MAX_LEASE_MILLIS;
-use crate::protocol::MAX_REMEMBER_DURATION_SECS;
 use crate::protocol::RememberedGrantDetail;
 use crate::protocol::RememberedGrantSummary;
+use crate::protocol::SensitivityTier;
 use facet::Facet;
 use std::fmt::Debug;
 use std::fmt::Formatter;
@@ -78,6 +78,12 @@ impl RememberedGrant {
         Ok(grant)
     }
 
+    /// Sensitivity tier derived from the grant's canonical destination scope.
+    #[must_use]
+    pub fn sensitivity_tier(&self) -> SensitivityTier {
+        SensitivityTier::from_grant_destination(&self.request.destination)
+    }
+
     /// Validate persisted grant invariants before trusting a loaded or newly created record.
     ///
     /// # Errors
@@ -90,8 +96,9 @@ impl RememberedGrant {
             .expires_unix_ms
             .checked_sub(self.created_unix_ms)
             .ok_or_else(|| eyre::eyre!("remembered grant rejected"))?;
+        let tier_cap_ms = self.sensitivity_tier().hard_cap_secs() * 1_000;
         eyre::ensure!(
-            lifetime > 0 && lifetime <= MAX_REMEMBER_DURATION_SECS * 1_000,
+            lifetime > 0 && lifetime <= tier_cap_ms,
             "remembered grant rejected"
         );
         eyre::ensure!(
@@ -131,6 +138,7 @@ impl RememberedGrant {
             secret_ref: self.request.secret_ref.clone(),
             destination: self.request.destination.clone(),
             purpose: self.request.purpose.clone(),
+            sensitivity_tier: Some(self.sensitivity_tier()),
             created_unix_ms: self.created_unix_ms,
             expires_unix_ms: self.expires_unix_ms,
             remaining_secs: self
@@ -150,6 +158,7 @@ impl RememberedGrant {
             secret_ref: self.request.secret_ref.clone(),
             destination: self.request.destination.clone(),
             purpose: self.request.purpose.clone(),
+            sensitivity_tier: Some(self.sensitivity_tier()),
             backend: self.request.backend.clone(),
             created_unix_ms: self.created_unix_ms,
             expires_unix_ms: self.expires_unix_ms,

@@ -10,7 +10,6 @@ use crate::broker::credential_approvals;
 use crate::broker::credential_grant::CredentialGrant;
 use crate::broker::credential_permission::CredentialPermission;
 use crate::broker::grants::ApprovalDuration;
-use crate::broker::preferences::MaxGrantDurationSeconds;
 use crate::broker::preferences::UserPreferences;
 use crate::broker::shared_preview::SharedPreviewHub;
 use crate::broker::synthetic_credential_fixture;
@@ -18,6 +17,7 @@ use crate::paths::AppHome;
 use crate::protocol::AcquireRequest;
 use crate::protocol::ApprovalPreviewDisposition;
 use crate::protocol::PhoneStatus;
+use crate::protocol::SensitivityTier;
 use crate::protocol::SharedPreviewSnapshot;
 use crate::protocol::phone_status::PhoneConnectionState;
 use crate::protocol::phone_status::PhoneDiagnostic;
@@ -417,11 +417,15 @@ impl Controller {
             PreviewHub::Isolated(hub) => hub,
         }
     }
-    pub(crate) fn max_grant_duration(&self) -> MaxGrantDurationSeconds {
+    pub(crate) fn effective_preferences(&self) -> UserPreferences {
         match &self.preferences_home {
-            Some(home) => UserPreferences::load_for_dialog_in(home).max_grant_duration,
-            None => UserPreferences::load_for_dialog().max_grant_duration,
+            Some(home) => UserPreferences::load_for_dialog_in(home),
+            None => UserPreferences::load_for_dialog(),
         }
+    }
+    pub(crate) fn max_grant_duration_for_tier(&self, tier: SensitivityTier) -> u64 {
+        self.effective_preferences()
+            .max_grant_duration_for_tier(tier)
     }
     pub(super) fn resolve(
         &self,
@@ -453,8 +457,11 @@ impl Controller {
                     if context.synthetic_fixture {
                         return Ok(false);
                     }
+                    let tier = context.sensitivity_tier.unwrap_or_else(|| {
+                        SensitivityTier::from_grant_destination(&context.request.destination)
+                    });
                     if explicit_duration
-                        .validate_against_cap(self.max_grant_duration().as_u64())
+                        .validate_for_tier(tier, self.max_grant_duration_for_tier(tier))
                         .is_err()
                     {
                         return Ok(false);

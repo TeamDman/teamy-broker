@@ -1,4 +1,6 @@
+use super::MaxAppSigningGrantDurationSeconds;
 use super::MaxGrantDurationSeconds;
+use super::MaxServiceUpdateGrantDurationSeconds;
 use super::PreferencesResetScope;
 use super::approval_cooldown_seconds::ApprovalCooldownSeconds;
 use super::preferences_action::PreferencesAction;
@@ -30,12 +32,16 @@ impl PreferencesRequest {
             approve_cooldown_seconds,
             deny_cooldown_seconds,
             max_grant_duration_seconds,
+            max_app_signing_grant_duration_seconds,
+            max_service_update_grant_duration_seconds,
         } = action
         {
             eyre::ensure!(
                 approve_cooldown_seconds.is_some()
                     || deny_cooldown_seconds.is_some()
-                    || max_grant_duration_seconds.is_some(),
+                    || max_grant_duration_seconds.is_some()
+                    || max_app_signing_grant_duration_seconds.is_some()
+                    || max_service_update_grant_duration_seconds.is_some(),
                 PreferencesError::NoSettingsSpecified
             );
         }
@@ -64,11 +70,15 @@ impl PreferencesRequest {
                 approve_cooldown_seconds,
                 deny_cooldown_seconds,
                 max_grant_duration_seconds,
+                max_app_signing_grant_duration_seconds,
+                max_service_update_grant_duration_seconds,
             } => Self::set(
                 &home,
                 approve_cooldown_seconds,
                 deny_cooldown_seconds,
                 max_grant_duration_seconds,
+                max_app_signing_grant_duration_seconds,
+                max_service_update_grant_duration_seconds,
             ),
             PreferencesAction::Reset(scope) => Self::reset(&home, scope),
         }
@@ -98,6 +108,8 @@ impl PreferencesRequest {
         approve_cooldown_seconds: Option<ApprovalCooldownSeconds>,
         deny_cooldown_seconds: Option<ApprovalCooldownSeconds>,
         max_grant_duration_seconds: Option<MaxGrantDurationSeconds>,
+        max_app_signing_grant_duration_seconds: Option<MaxAppSigningGrantDurationSeconds>,
+        max_service_update_grant_duration_seconds: Option<MaxServiceUpdateGrantDurationSeconds>,
     ) -> eyre::Result<PreferencesReport> {
         let mut next = Self::load(home)?.unwrap_or_default();
         if let Some(approve) = approve_cooldown_seconds {
@@ -108,6 +120,12 @@ impl PreferencesRequest {
         }
         if let Some(max_grant_duration) = max_grant_duration_seconds {
             next.max_grant_duration = max_grant_duration;
+        }
+        if let Some(max_app_signing) = max_app_signing_grant_duration_seconds {
+            next.max_app_signing_grant_duration = max_app_signing;
+        }
+        if let Some(max_service_update) = max_service_update_grant_duration_seconds {
+            next.max_service_update_grant_duration = max_service_update;
         }
         let changed = next
             .save(home)
@@ -142,6 +160,13 @@ impl PreferencesRequest {
         }
         if scope.resets_max_grant_duration() {
             next.max_grant_duration = MaxGrantDurationSeconds::default();
+        }
+        if scope.resets_max_app_signing_grant_duration() {
+            next.max_app_signing_grant_duration = MaxAppSigningGrantDurationSeconds::default();
+        }
+        if scope.resets_max_service_update_grant_duration() {
+            next.max_service_update_grant_duration =
+                MaxServiceUpdateGrantDurationSeconds::default();
         }
         if next == UserPreferences::default() {
             let changed =

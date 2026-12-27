@@ -7,6 +7,12 @@ use super::grants::GrantStore;
 use super::phone_authorization_mode::PhoneAuthorizationMode;
 use super::phone_authorization_request::PhoneAuthorizationRequest;
 use super::purge_scope::PurgeScope;
+use super::sign_command_report::SignCommandReport;
+use super::sign_command_request::SignCommandRequest;
+use super::signing::SignedUpdateManifest;
+use super::signing::artifact_integrity::verify_regular_file_and_hash;
+use super::signing_profile::SigningProfile;
+use crate::paths::AppHome;
 use crate::platform::autostart;
 use crate::platform::detached_process;
 use crate::platform::interactive_desktop;
@@ -15,6 +21,8 @@ use crate::platform::user_setup;
 use crate::platform::user_setup::SetupError;
 use crate::protocol::FailureKind;
 use crate::protocol::Request;
+use crate::protocol::SignArtifactRequest;
+use crate::protocol::wire;
 use crate::sdk::Client;
 use std::env;
 use std::path::PathBuf;
@@ -42,6 +50,8 @@ pub(crate) async fn invoke_with_client(
     match request {
         AppRequest::PhoneConfig(request) => Ok(AppResult::PhoneConfig(request.invoke()?)),
         AppRequest::Preferences(request) => Ok(AppResult::Preferences(request.invoke()?)),
+        AppRequest::SigningProfile(request) => Ok(AppResult::SigningProfile(request.invoke()?)),
+        AppRequest::SignArtifact(request) => sign_artifact(*request, supplied_client).await,
         AppRequest::Setup { op_executable } => {
             super::setup::run(op_executable).await.map(AppResult::Setup)
         }
@@ -134,6 +144,103 @@ pub(crate) async fn invoke_with_client(
             Ok(AppResult::Completed)
         }
     }
+}
+
+async fn sign_artifact(
+    request: SignCommandRequest,
+    supplied_client: Option<Client>,
+) -> eyre::Result<AppResult> {
+    let profile = match &request.app_home {
+        Some(home) => SigningProfile::load_optional(home)?,
+        None => AppHome::resolve()
+            .ok()
+            .and_then(|home| SigningProfile::load_optional(&home).ok().flatten()),
+    };
+    let (profile_pfx, profile_pass) = profile
+        .as_ref()
+        .map_or((None, None), |p| p.refs_for_tier(request.tier));
+
+    let account = request
+        .account
+        .or_else(|| profile.as_ref().and_then(|p| p.account.clone()))
+        .ok_or_else(|| {
+            eyre::eyre!(
+                "signing account required: pass --account or configure `teamy-broker signing-profile set --account ...`"
+            )
+        })?;
+    let pfx_secret_ref = request
+        .pfx_secret_ref
+        .or_else(|| profile_pfx.map(str::to_owned))
+        .ok_or_else(|| {
+            eyre::eyre!(
+                "PFX secret reference required: pass --pfx-ref or configure `teamy-broker signing-profile set`"
+            )
+        })?;
+    let passphrase_secret_ref = request
+        .passphrase_secret_ref
+        .or_else(|| profile_pass.map(str::to_owned))
+        .ok_or_else(|| {
+            eyre::eyre!(
+                "passphrase secret reference required: pass --passphrase-ref or configure `teamy-broker signing-profile set`"
+            )
+        })?;
+    let timestamp_url = request
+        .timestamp_url
+        .or_else(|| profile.as_ref().and_then(|p| p.timestamp_url.clone()));
+
+    let expected_sha256 = verify_regular_file_and_hash(&request.artifact_path)?;
+    let artifact_path_str = request
+        .artifact_path
+        .to_str()
+        .ok_or_else(|| eyre::eyre!("artifact path must be valid UTF-8"))?
+        .to_owned();
+
+    let wire_request = SignArtifactRequest {
+        account,
+        pfx_secret_ref,
+        passphrase_secret_ref,
+        tier: request.tier,
+        artifact_path: artifact_path_str,
+        expected_sha256,
+        target_app: request.target_app,
+        purpose: request.purpose,
+        requesting_app: request.requesting_app,
+        timestamp_url,
+    };
+    wire_request.validate()?;
+
+    let client = match supplied_client {
+        Some(client) => client,
+        None => {
+            Client::autostart()?.with_deadlines(Duration::from_secs(10), Duration::from_secs(190))
+        }
+    };
+    let result = client.sign_artifact(wire_request).await?;
+
+    let manifest_path = if let Some(spec) = request.manifest {
+        let build_unix_ms = match spec.build_unix_ms {
+            Some(ts) => ts,
+            None => wire::unix_ms()?,
+        };
+        let manifest = SignedUpdateManifest {
+            schema_version: SignedUpdateManifest::SCHEMA_VERSION,
+            target_service: spec.target_service,
+            app_version: spec.app_version,
+            git_revision: spec.git_revision,
+            build_unix_ms,
+            update_sequence: spec.update_sequence,
+            exe_sha256: result.signed_sha256.clone(),
+        };
+        manifest.save_to_path(&spec.manifest_out)?;
+        Some(spec.manifest_out.to_string_lossy().into_owned())
+    } else {
+        None
+    };
+
+    Ok(AppResult::SignArtifact(SignCommandReport::from_result(
+        result,
+        manifest_path,
+    )))
 }
 
 async fn grants_list(
@@ -273,7 +380,8 @@ async fn serve(
             Arc::new(super::native_approval::NativeApproval),
             Arc::new(super::native_storage::NativeStorage),
         )
-        .with_grant_store(grants),
+        .with_grant_store(grants)
+        .with_live_preferences(),
     );
     tracing::info!(phase = "engine-ready", "Broker startup");
     super::server::serve_with_tray(engine, cancellation, !no_tray).await?;

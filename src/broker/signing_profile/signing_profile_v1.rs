@@ -1,0 +1,67 @@
+use super::signing_profile::SigningProfile;
+use facet::Facet;
+
+#[derive(Debug, Facet)]
+#[facet(deny_unknown_fields)]
+pub(super) struct SigningProfileV1 {
+    pub schema_version: u32,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub account: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub service_update_pfx_ref: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub service_update_passphrase_ref: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub service_update_thumbprint_sha256: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub app_signing_pfx_ref: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub app_signing_passphrase_ref: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub app_signing_thumbprint_sha256: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub timestamp_url: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub signtool_path: Option<String>,
+}
+
+impl SigningProfileV1 {
+    pub const SCHEMA_VERSION: u32 = 1;
+
+    pub(super) fn into_profile(self) -> eyre::Result<SigningProfile> {
+        let profile = SigningProfile {
+            account: self.account,
+            service_update_pfx_ref: self.service_update_pfx_ref,
+            service_update_passphrase_ref: self.service_update_passphrase_ref,
+            service_update_thumbprint_sha256: self
+                .service_update_thumbprint_sha256
+                .map(|value| value.to_ascii_uppercase()),
+            app_signing_pfx_ref: self.app_signing_pfx_ref,
+            app_signing_passphrase_ref: self.app_signing_passphrase_ref,
+            app_signing_thumbprint_sha256: self
+                .app_signing_thumbprint_sha256
+                .map(|value| value.to_ascii_uppercase()),
+            timestamp_url: self.timestamp_url,
+            signtool_path: self.signtool_path,
+        };
+        profile.validate()?;
+        Ok(profile)
+    }
+}
+
+impl From<&SigningProfile> for SigningProfileV1 {
+    fn from(profile: &SigningProfile) -> Self {
+        Self {
+            schema_version: Self::SCHEMA_VERSION,
+            account: profile.account.clone(),
+            service_update_pfx_ref: profile.service_update_pfx_ref.clone(),
+            service_update_passphrase_ref: profile.service_update_passphrase_ref.clone(),
+            service_update_thumbprint_sha256: profile.service_update_thumbprint_sha256.clone(),
+            app_signing_pfx_ref: profile.app_signing_pfx_ref.clone(),
+            app_signing_passphrase_ref: profile.app_signing_passphrase_ref.clone(),
+            app_signing_thumbprint_sha256: profile.app_signing_thumbprint_sha256.clone(),
+            timestamp_url: profile.timestamp_url.clone(),
+            signtool_path: profile.signtool_path.clone(),
+        }
+    }
+}

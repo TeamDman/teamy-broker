@@ -7,10 +7,14 @@ pub enum PreferencesResetScope {
     Approve,
     Deny,
     MaxGrantDuration,
+    MaxAppSigningGrantDuration,
+    MaxServiceUpdateGrantDuration,
     Selected {
         approve: bool,
         deny: bool,
         max_grant_duration: bool,
+        max_app_signing_grant_duration: bool,
+        max_service_update_grant_duration: bool,
     },
 }
 
@@ -26,17 +30,41 @@ impl PreferencesResetScope {
         approve: bool,
         deny: bool,
         max_grant_duration: bool,
+        max_app_signing_grant_duration: bool,
+        max_service_update_grant_duration: bool,
     ) -> Result<Self, PreferencesError> {
-        match (all, approve, deny, max_grant_duration) {
-            (true, false, false, false) | (false, true, true, true) => Ok(Self::All),
-            (false, true, false, false) => Ok(Self::Approve),
-            (false, false, true, false) => Ok(Self::Deny),
-            (false, false, false, true) => Ok(Self::MaxGrantDuration),
-            (false, false, false, false) => Err(PreferencesError::NoResetTargetSpecified),
-            (false, approve, deny, max_grant_duration) => Ok(Self::Selected {
+        match (
+            all,
+            approve,
+            deny,
+            max_grant_duration,
+            max_app_signing_grant_duration,
+            max_service_update_grant_duration,
+        ) {
+            (true, false, false, false, false, false) | (false, true, true, true, true, true) => {
+                Ok(Self::All)
+            }
+            (false, true, false, false, false, false) => Ok(Self::Approve),
+            (false, false, true, false, false, false) => Ok(Self::Deny),
+            (false, false, false, true, false, false) => Ok(Self::MaxGrantDuration),
+            (false, false, false, false, true, false) => Ok(Self::MaxAppSigningGrantDuration),
+            (false, false, false, false, false, true) => Ok(Self::MaxServiceUpdateGrantDuration),
+            (false, false, false, false, false, false) => {
+                Err(PreferencesError::NoResetTargetSpecified)
+            }
+            (
+                false,
                 approve,
                 deny,
                 max_grant_duration,
+                max_app_signing_grant_duration,
+                max_service_update_grant_duration,
+            ) => Ok(Self::Selected {
+                approve,
+                deny,
+                max_grant_duration,
+                max_app_signing_grant_duration,
+                max_service_update_grant_duration,
             }),
             (true, ..) => Err(PreferencesError::ConflictingResetTargets),
         }
@@ -66,6 +94,32 @@ impl PreferencesResetScope {
                 | Self::MaxGrantDuration
                 | Self::Selected {
                     max_grant_duration: true,
+                    ..
+                }
+        )
+    }
+
+    #[must_use]
+    pub const fn resets_max_app_signing_grant_duration(self) -> bool {
+        matches!(
+            self,
+            Self::All
+                | Self::MaxAppSigningGrantDuration
+                | Self::Selected {
+                    max_app_signing_grant_duration: true,
+                    ..
+                }
+        )
+    }
+
+    #[must_use]
+    pub const fn resets_max_service_update_grant_duration(self) -> bool {
+        matches!(
+            self,
+            Self::All
+                | Self::MaxServiceUpdateGrantDuration
+                | Self::Selected {
+                    max_service_update_grant_duration: true,
                     ..
                 }
         )

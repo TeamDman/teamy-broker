@@ -241,6 +241,8 @@ fn unknown_keys_and_invalid_reset_selections_preserve_the_document() {
         "--approve-cooldown",
         "--deny-cooldown",
         "--max-grant-duration",
+        "--max-app-signing-grant-duration",
+        "--max-service-update-grant-duration",
     ]);
     assert!(all_individual.status.success());
     assert!(!path.exists());

@@ -1,6 +1,7 @@
 use crate::protocol::AcquireRequest;
 use crate::protocol::ApprovalPreviewResult;
 use crate::protocol::FailureKind;
+use crate::protocol::SignArtifactRequest;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -34,6 +35,24 @@ pub trait Approval: Send + Sync {
             } else {
                 super::approval_decision::ApprovalDecision::Denied
             })
+        })
+    }
+    fn signing_decision<'a>(
+        &'a self,
+        request: &'a SignArtifactRequest,
+        pid: u32,
+        cancel: Arc<AtomicBool>,
+        work: super::work_guard::WorkGuard,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = eyre::Result<super::approval_decision::ApprovalDecision>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let scope = request.signing_scope_request();
+            self.decision(&scope, pid, cancel, work).await
         })
     }
     fn fixture_decision<'a>(

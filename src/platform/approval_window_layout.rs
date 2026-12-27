@@ -239,11 +239,12 @@ fn layout_header(
     y = headline.bottom + scale(6, dpi);
     // Reserve the tallest dynamic subtitle across all offered durations so switching pills never shifts buttons.
     let mut subtitle_h = measure_wrapped_height(hdc, fonts.subtitle.0, &spec.subtitle, content_w);
+    let tier = spec.mode.sensitivity_tier();
     for option in &spec.duration_options {
         subtitle_h = subtitle_h.max(measure_wrapped_height(
             hdc,
             fonts.subtitle.0,
-            option.subtitle(),
+            option.subtitle_for_tier(tier),
             content_w,
         ));
     }
@@ -336,11 +337,13 @@ fn layout_duration_selector(
     let pill_min_w = scale(38, dpi);
     let pill_gap = scale(6, dpi);
 
+    let tier = spec.mode.sensitivity_tier();
     let mut widths: Vec<i32> = spec
         .duration_options
         .iter()
         .map(|duration| {
-            (measure_single_line(hdc, fonts.button.0, duration.pill_label()).0 + pill_pad_x * 2)
+            (measure_single_line(hdc, fonts.button.0, duration.pill_label_for_tier(tier)).0
+                + pill_pad_x * 2)
                 .max(pill_min_w)
         })
         .collect();
@@ -362,7 +365,7 @@ fn layout_duration_selector(
         pills.push(DurationPillLayout {
             duration,
             rect: rect(cursor_x, row_top, right, row_top + pill_h),
-            label: duration.pill_label().to_owned(),
+            label: duration.pill_label_for_tier(tier).to_owned(),
         });
         cursor_x = right + pill_gap;
     }
@@ -771,6 +774,56 @@ mod tests {
             }
             for button in &layout.buttons {
                 assert!(button.rect.left >= 0 && button.rect.right <= layout.client_width);
+            }
+        }
+    }
+
+    #[test]
+    fn tier1_and_tier2_signing_dialogs_layout_bounded_pills_without_overlap() {
+        use crate::broker::preferences::UserPreferences;
+        use crate::platform::native_approval::build_signing_spec;
+        use crate::protocol::SensitivityTier;
+        use crate::protocol::SignArtifactRequest;
+
+        let prefs = UserPreferences::default();
+        for (tier, expected_labels) in [
+            (
+                SensitivityTier::PrivilegedServiceUpdate,
+                vec!["Once", "10m", "30m"],
+            ),
+            (
+                SensitivityTier::AppCodeSigning,
+                vec!["Once", "30m", "1h", "4h"],
+            ),
+        ] {
+            let req = SignArtifactRequest {
+                account: "synthetic-account".into(),
+                pfx_secret_ref: "op://Synthetic/Signing/pfx_base64".into(),
+                passphrase_secret_ref: "op://Synthetic/Signing/pfx_passphrase".into(),
+                tier,
+                artifact_path: r"C:\Temp\synthetic.exe".into(),
+                expected_sha256: "A".repeat(64),
+                target_app: "teamy-mft-daemon".into(),
+                purpose: "Sign synthetic test build".into(),
+                requesting_app: "teamy-broker-cli".into(),
+                timestamp_url: Some("https://timestamp.example.invalid/rfc3161".into()),
+            };
+            let spec = build_signing_spec(&req, 4242).with_tier_preferences(prefs);
+            let state = DialogUiState::new(&spec, false);
+            assert_eq!(state.selected_duration, ApprovalDuration::Once15m);
+            for dpi in [96_u32, 144, 192] {
+                let fonts = WindowFonts::for_dpi(dpi);
+                let layout = WindowLayout::compute(&spec, &state, dpi, &fonts);
+                let labels: Vec<&str> = layout
+                    .duration_pills
+                    .iter()
+                    .map(|p| p.label.as_str())
+                    .collect();
+                assert_eq!(labels, expected_labels);
+                assert!(layout.mode_notice_rect.is_some());
+                for pair in layout.duration_pills.windows(2) {
+                    assert!(pair[0].rect.right < pair[1].rect.left);
+                }
             }
         }
     }

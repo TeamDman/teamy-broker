@@ -7,6 +7,8 @@ pub(super) struct UserPreferencesV1 {
     pub approve_cooldown_seconds: u64,
     pub deny_cooldown_seconds: u64,
     pub max_grant_duration_seconds: u64,
+    pub max_app_signing_grant_duration_seconds: u64,
+    pub max_service_update_grant_duration_seconds: u64,
 }
 
 impl UserPreferencesV1 {
@@ -20,6 +22,12 @@ impl From<&UserPreferences> for UserPreferencesV1 {
             approve_cooldown_seconds: preferences.approval_cooldowns.approve_seconds(),
             deny_cooldown_seconds: preferences.approval_cooldowns.deny_seconds(),
             max_grant_duration_seconds: preferences.max_grant_duration.as_u64(),
+            max_app_signing_grant_duration_seconds: preferences
+                .max_app_signing_grant_duration
+                .as_u64(),
+            max_service_update_grant_duration_seconds: preferences
+                .max_service_update_grant_duration
+                .as_u64(),
         }
     }
 }

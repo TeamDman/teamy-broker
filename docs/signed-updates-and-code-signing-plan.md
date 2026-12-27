@@ -87,7 +87,14 @@ Establish a clean, self-sovereign code-signing and unattended-update architectur
 
 ### Phase 1 — Personal PKI & 1Password Key Bootstrap (Desktop-Present, One-Time)
 
-#### [ ] 1.1 Define certificate hierarchy and 1Password item layout
+#### [x] 1.1 Define certificate hierarchy and 1Password item layout
+**Completion notes (2026-12-26):**
+- Generated in memory via `.NET CertificateRequest` (zero private keys written to disk or CLI args; piped via stdin JSON into 1Password):
+  - Offline Root CA: `CN=Teamy Personal Root CA, O=TeamDman` (ECDSA P-384, SHA-256 `F43DE843B7A0CF15AC4358072C3F4FE752199647E37D83B794887F67D24EB6B4`, SHA-1 `880B7015FB9FF4D227DB9C54675786E90B1F865B`, valid to `2036-12-27`).
+  - Tier 1 Leaf (`privileged-service-update`): `CN=Teamy Service Update Signing, O=TeamDman` (ECDSA P-256, EKU `1.3.6.1.5.5.7.3.3`, SHA-256 `B675CBD90670F090E61521631BEB8232123CDEC6F08BF3607B48AE191313616D`, SHA-1 `7F0DEC12F98D9DBDBA5F41FB47C0FAC4F4C83941`, valid to `2029-12-27`).
+  - Tier 2 Leaf (`app-code-signing`): `CN=Teamy App & Script Signing, O=TeamDman` (ECDSA P-256, EKU `1.3.6.1.5.5.7.3.3`, SHA-256 `620A678300E51753535969B0AF6FEF464D04F309D8E816624CCEBDF93BCFA6B3`, SHA-1 `845BBC048797BC3ECF825A3AE616F87F489AA059`, valid to `2029-12-27`).
+- Exported public `.cer` files and non-secret `public-certs.json` into `%LOCALAPPDATA%\TeamDman\teamy-pki\`.
+
 **Work:**
 - Document and script (non-destructive, explicit opt-in) creation of:
   - Offline `Teamy Personal Root CA` (stored only in 1Password; never left on disk after issuing leaf certs).
@@ -103,7 +110,11 @@ Get-AuthenticodeSignature <temp-signed-probe.exe> | Format-List Status, SignerCe
 
 **Completion criteria:** Root CA + Tier 1 + Tier 2 certificates exist in 1Password, public thumbprints are recorded, and no private key material remains on disk outside ephemeral signing buffers.
 
-#### [ ] 1.2 One-time elevated trust-store bootstrap on primary desktop
+#### [x] 1.2 One-time elevated trust-store bootstrap on primary desktop
+**Completion notes (2026-12-26):**
+- Imported public `.cer` files elevated via `Import-Certificate`: Root CA into `LocalMachine\Root`, Tier 1 and Tier 2 leaf certs into `LocalMachine\TrustedPublisher`.
+- Confirmed `Get-ExecutionPolicy -List` remains `LocalMachine = RemoteSigned`.
+
 **Work:**
 - Install public `Teamy Personal Root CA` certificate into `LocalMachine\Root`.
 - Install public Tier 1 and Tier 2 leaf certificates into `LocalMachine\TrustedPublisher` (prevents interactive publisher prompts for signed `.ps1` scripts).
@@ -122,7 +133,13 @@ Get-AuthenticodeSignature <temp-signed-probe.ps1>
 
 ### Phase 2 — `teamy-broker` Stratified Sensitivity Tiers & Scoped Signing Support
 
-#### [ ] 2.1 Add stratified sensitivity tiers to `teamy-broker` policy and preferences
+#### [x] 2.1 Add stratified sensitivity tiers to `teamy-broker` policy and preferences
+**Completion notes (2026-12-27):**
+- Added `SensitivityTier` (`standard-secret`, `app-code-signing`, `privileged-service-update`) under `src/protocol/sensitivity_tier.rs`, surfaced optionally on `CredentialContext`, `RememberedGrantSummary`, and `RememberedGrantDetail` without breaking existing protocol v2 peers.
+- Extended `ApprovalDuration` with `TenMinutes` (`10m`) and `ThirtyMinutes` (`30m`), plus tier-aware `available_for_tier`, `validate_for_tier`, `pill_label_for_tier`, and `subtitle_for_tier` enforcing per-tier closed preset sets and hard caps server-side (`7d` standard, `4h` Tier 2, `30m` Tier 1).
+- Extended `UserPreferences` (`preferences.json` v1, backward-compatible with older v1 files) and `teamy-broker config set/reset` with `max_app_signing_grant_duration_seconds` (default/max `14400`) and `max_service_update_grant_duration_seconds` (default/max `1800`).
+- Added tier-distinct native approval dialog modes (`AppSigning`, `ServiceUpdateSigning`), badges, and bounded duration pills, plus immediate revocation via `grants revoke` and `Engine::acquire` fail-closed rejection of `sign:*` scopes.
+
 **Work:**
 - Introduce a validated `SensitivityTier` domain enum (`StandardSecret`, `AppCodeSigning`, `PrivilegedServiceUpdate`) in `teamy-broker`.
 - Associate per-tier default and maximum grant durations in `UserPreferences` (e.g., `StandardSecret` up to `7d`, `AppCodeSigning` up to `4h`, `PrivilegedServiceUpdate` default `Once` with explicit high-friction bounded iteration presets such as `10m` / `30m`).
@@ -137,7 +154,14 @@ Get-AuthenticodeSignature <temp-signed-probe.ps1>
 
 **Completion criteria:** Unit and IPC contract tests prove per-tier ceilings are enforced server-side, Tier 1 defaults to single-use `Once`, explicit `10m`/`30m` Tier 1 windows expire and revoke fail-closed, and all existing `teamy-broker` tests pass.
 
-#### [ ] 2.2 Add a narrow broker-internal `sign-artifact` operation using `signtool.exe`
+#### [x] 2.2 Add a narrow broker-internal `sign-artifact` operation using `signtool.exe`
+**Completion notes (2026-12-27):**
+- Added capability `sign-artifact-v1`, protocol records `SignArtifactRequest` and `SignArtifactResult`, `Client::sign_artifact`, `sign_session`, and `Engine::sign_artifact` keeping raw `.pfx` bytes strictly inside `teamy-broker`.
+- Implemented injectable `ArtifactSigner` plus production `SignToolArtifactSigner` under `src/broker/signing/`: reparse-point path rejection, pre-sign SHA-256 verification, strict RFC 4648 base64 decoding (bounded to 16 KiB in `Zeroizing<Vec<u8>>`), user-private DACL (`D:P(A;;FA;;;{sid})`) temp PFX staging shredded on `Drop`, Windows Kits / PATH `signtool.exe` discovery, direct `CREATE_NO_WINDOW` invocation, and native Win32 `CryptQueryObject` signer certificate thumbprint/subject extraction (zero PowerShell subprocess).
+- Single-use `Once` signing never caches key material or persists grants; explicit bounded signing iteration windows (`10m`/`30m` Tier 1, `30m`/`1h`/`4h` Tier 2) persist only non-secret consent metadata in `grants-v1.dpapi` and clear RAM signing material on expiry, `purge`, `grants revoke`, or restart.
+- Added `teamy-broker signing-profile` (`show`/`set`/`clear` on non-secret `AppHome\signing-profile.json`) and `teamy-broker sign` CLI (with Tier 1 `SignedUpdateManifest` atomic output via `--manifest-out`).
+- Verified offline with synthetic `FakeArtifactSigner` integration contracts (`tests/signing_contract.rs`), `cargo clippy --offline --workspace --all-targets --no-deps -- -D warnings`, `cargo test --offline --workspace`, and `./check-publication.ps1`.
+
 **Work:**
 - Add a capability-gated `sign-artifact` IPC operation and CLI subcommand (`teamy-broker sign ...`) where signing executes **inside `teamy-broker`** (raw private key bytes never cross the IPC pipe to the caller):
   - Caller submits `{ artifact_path, expected_sha256, tier, target_app, purpose, manifest_metadata }` (validated at the boundary; rejects relative paths, reparse points, and mismatched SHA-256).

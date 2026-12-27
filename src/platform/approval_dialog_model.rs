@@ -2,7 +2,9 @@ use crate::broker::grants::ApprovalDuration;
 use crate::broker::preferences::APPROVAL_DIALOG_TIMEOUT_SECONDS;
 use crate::broker::preferences::ApprovalCooldowns;
 use crate::broker::preferences::MaxGrantDurationSeconds;
+use crate::broker::preferences::UserPreferences;
 use crate::broker::shared_preview::SharedPreview;
+use crate::protocol::SensitivityTier;
 use std::sync::atomic::Ordering;
 
 pub(crate) const APPROVE: i32 = 100;
@@ -16,8 +18,31 @@ pub(crate) const TOTAL_TIMEOUT_US: u64 = TOTAL_TIMEOUT_MS * 1_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ApprovalDialogMode {
     Credential,
+    AppSigning,
+    ServiceUpdateSigning,
     SyntheticFixture,
     PreviewDummy,
+}
+
+impl ApprovalDialogMode {
+    #[must_use]
+    pub const fn sensitivity_tier(self) -> SensitivityTier {
+        match self {
+            Self::Credential | Self::SyntheticFixture | Self::PreviewDummy => {
+                SensitivityTier::StandardSecret
+            }
+            Self::AppSigning => SensitivityTier::AppCodeSigning,
+            Self::ServiceUpdateSigning => SensitivityTier::PrivilegedServiceUpdate,
+        }
+    }
+
+    #[must_use]
+    pub const fn supports_duration_selector(self) -> bool {
+        matches!(
+            self,
+            Self::Credential | Self::AppSigning | Self::ServiceUpdateSigning
+        )
+    }
 }
 
 /// One labeled metadata entry displayed in the request details table.
@@ -124,6 +149,24 @@ impl ApprovalDialogSpec {
     }
 
     #[must_use]
+    pub fn with_tier_preferences(mut self, preferences: UserPreferences) -> Self {
+        if self.mode.supports_duration_selector() {
+            let tier = self.mode.sensitivity_tier();
+            let options = ApprovalDuration::available_for_tier(
+                tier,
+                preferences.max_grant_duration_for_tier(tier),
+            );
+            self.duration_options = if options.len() > 1 {
+                options
+            } else {
+                Vec::new()
+            };
+            self.subtitle = ApprovalDuration::Once15m.subtitle_for_tier(tier).into();
+        }
+        self
+    }
+
+    #[must_use]
     pub fn show_duration_selector(&self) -> bool {
         self.duration_options.len() > 1
     }
@@ -186,11 +229,12 @@ impl DialogUiState {
         }
     }
 
-    /// Dynamic subtitle reflecting the active consent duration on credential prompts.
+    /// Dynamic subtitle reflecting the active consent duration on credential or signing prompts.
     #[must_use]
     pub fn effective_subtitle<'a>(&self, spec: &'a ApprovalDialogSpec) -> &'a str {
-        if spec.mode == ApprovalDialogMode::Credential {
-            self.selected_duration.subtitle()
+        if spec.mode.supports_duration_selector() {
+            self.selected_duration
+                .subtitle_for_tier(spec.mode.sensitivity_tier())
         } else {
             &spec.subtitle
         }

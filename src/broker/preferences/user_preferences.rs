@@ -1,11 +1,14 @@
 use super::approval_cooldown_seconds::ApprovalCooldownSeconds;
 use super::approval_cooldowns::ApprovalCooldowns;
+use super::max_app_signing_grant_duration_seconds::MaxAppSigningGrantDurationSeconds;
 use super::max_grant_duration_seconds::MaxGrantDurationSeconds;
+use super::max_service_update_grant_duration_seconds::MaxServiceUpdateGrantDurationSeconds;
 use super::user_preferences_preflight::UserPreferencesPreflight;
 use super::user_preferences_v1::UserPreferencesV1;
 use super::user_preferences_v1_read::UserPreferencesV1Read;
 use crate::paths::AppHome;
 use crate::platform::atomic_file::replace_file;
+use crate::protocol::SensitivityTier;
 use std::fs;
 use std::fs::File;
 use std::fs::OpenOptions;
@@ -25,9 +28,22 @@ const MAX_USER_PREFERENCES_BYTES: usize = 4096;
 pub struct UserPreferences {
     pub approval_cooldowns: ApprovalCooldowns,
     pub max_grant_duration: MaxGrantDurationSeconds,
+    pub max_app_signing_grant_duration: MaxAppSigningGrantDurationSeconds,
+    pub max_service_update_grant_duration: MaxServiceUpdateGrantDurationSeconds,
 }
 
 impl UserPreferences {
+    /// Configured maximum remembered grant duration in seconds for `tier`.
+    #[must_use]
+    pub const fn max_grant_duration_for_tier(self, tier: SensitivityTier) -> u64 {
+        match tier {
+            SensitivityTier::StandardSecret => self.max_grant_duration.as_u64(),
+            SensitivityTier::AppCodeSigning => self.max_app_signing_grant_duration.as_u64(),
+            SensitivityTier::PrivilegedServiceUpdate => {
+                self.max_service_update_grant_duration.as_u64()
+            }
+        }
+    }
     /// Load saved user preferences from `home`, returning `Ok(None)` when no file exists.
     ///
     /// # Errors
@@ -179,6 +195,26 @@ mod tests {
             prefs.max_grant_duration.as_u64(),
             MaxGrantDurationSeconds::DEFAULT_SECONDS
         );
+        assert_eq!(
+            prefs.max_app_signing_grant_duration.as_u64(),
+            MaxAppSigningGrantDurationSeconds::DEFAULT_SECONDS
+        );
+        assert_eq!(
+            prefs.max_service_update_grant_duration.as_u64(),
+            MaxServiceUpdateGrantDurationSeconds::DEFAULT_SECONDS
+        );
+        assert_eq!(
+            prefs.max_grant_duration_for_tier(SensitivityTier::StandardSecret),
+            604_800
+        );
+        assert_eq!(
+            prefs.max_grant_duration_for_tier(SensitivityTier::AppCodeSigning),
+            14_400
+        );
+        assert_eq!(
+            prefs.max_grant_duration_for_tier(SensitivityTier::PrivilegedServiceUpdate),
+            1_800
+        );
     }
 
     #[test]
@@ -189,13 +225,19 @@ mod tests {
                 deny: ApprovalCooldownSeconds::try_from(2).unwrap(),
             },
             max_grant_duration: MaxGrantDurationSeconds::try_from(14_400).unwrap(),
+            max_app_signing_grant_duration: MaxAppSigningGrantDurationSeconds::try_from(3_600)
+                .unwrap(),
+            max_service_update_grant_duration: MaxServiceUpdateGrantDurationSeconds::try_from(600)
+                .unwrap(),
         };
         let encoded = prefs.to_json().unwrap();
         assert!(encoded.contains(r#""schema_version": 1"#));
         assert!(encoded.contains(r#""max_grant_duration_seconds": 14400"#));
+        assert!(encoded.contains(r#""max_app_signing_grant_duration_seconds": 3600"#));
+        assert!(encoded.contains(r#""max_service_update_grant_duration_seconds": 600"#));
         assert_eq!(UserPreferences::parse_json(&encoded).unwrap(), prefs);
 
-        // Existing v1 files written before `max_grant_duration_seconds` remain valid.
+        // Existing v1 files written before per-tier fields remain valid with tier defaults.
         let legacy_v1 =
             r#"{"schema_version":1,"approve_cooldown_seconds":5,"deny_cooldown_seconds":2}"#;
         let parsed_legacy = UserPreferences::parse_json(legacy_v1).unwrap();
@@ -204,6 +246,28 @@ mod tests {
         assert_eq!(
             parsed_legacy.max_grant_duration,
             MaxGrantDurationSeconds::default()
+        );
+        assert_eq!(
+            parsed_legacy.max_app_signing_grant_duration,
+            MaxAppSigningGrantDurationSeconds::default()
+        );
+        assert_eq!(
+            parsed_legacy.max_service_update_grant_duration,
+            MaxServiceUpdateGrantDurationSeconds::default()
+        );
+
+        let v1_with_standard_only = r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"max_grant_duration_seconds":86400}"#;
+        let parsed_standard_only = UserPreferences::parse_json(v1_with_standard_only).unwrap();
+        assert_eq!(parsed_standard_only.max_grant_duration.as_u64(), 86_400);
+        assert_eq!(
+            parsed_standard_only.max_app_signing_grant_duration.as_u64(),
+            14_400
+        );
+        assert_eq!(
+            parsed_standard_only
+                .max_service_update_grant_duration
+                .as_u64(),
+            1_800
         );
 
         for invalid in [
@@ -221,6 +285,10 @@ mod tests {
             r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"max_grant_duration_seconds":"3600"}"#,
             r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"max_grant_duration_seconds":-1}"#,
             r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"max_grant_duration_seconds":604801}"#,
+            r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"max_app_signing_grant_duration_seconds":14401}"#,
+            r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"max_app_signing_grant_duration_seconds":null}"#,
+            r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"max_service_update_grant_duration_seconds":1801}"#,
+            r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"max_service_update_grant_duration_seconds":"600"}"#,
             r#"{"schema_version":1,"approve_cooldown_seconds":3}"#,
             r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"approve_cooldown_secs":0}"#,
             "not-json",
@@ -242,6 +310,10 @@ mod tests {
                 deny: ApprovalCooldownSeconds::try_from(2).unwrap(),
             },
             max_grant_duration: MaxGrantDurationSeconds::try_from(3_600).unwrap(),
+            max_app_signing_grant_duration: MaxAppSigningGrantDurationSeconds::try_from(1_800)
+                .unwrap(),
+            max_service_update_grant_duration: MaxServiceUpdateGrantDurationSeconds::try_from(600)
+                .unwrap(),
         };
         assert!(custom.save(&home).unwrap());
         assert_eq!(UserPreferences::load_for_dialog_in(&home), custom);

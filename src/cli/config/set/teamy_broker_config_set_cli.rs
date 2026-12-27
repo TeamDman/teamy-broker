@@ -1,5 +1,7 @@
 use crate::broker::preferences::ApprovalCooldownSeconds;
+use crate::broker::preferences::MaxAppSigningGrantDurationSeconds;
 use crate::broker::preferences::MaxGrantDurationSeconds;
+use crate::broker::preferences::MaxServiceUpdateGrantDurationSeconds;
 use crate::broker::preferences::PreferencesAction;
 use crate::broker::preferences::PreferencesRequest;
 use arbitrary::Arbitrary;
@@ -19,6 +21,12 @@ pub struct ConfigSetArgs {
     /// Maximum remembered consent duration in whole seconds (0-604800; 0 disables remembering, default: 604800 / 7 days).
     #[facet(args::named, args::alias = "max-grant-duration-secs")]
     pub max_grant_duration_seconds: Option<u64>,
+    /// Maximum remembered grant duration for Tier 2 app & script signing in whole seconds (0-14400; default: 14400 / 4 hours).
+    #[facet(args::named, args::alias = "max-app-signing-grant-duration-secs")]
+    pub max_app_signing_grant_duration_seconds: Option<u64>,
+    /// Maximum remembered grant duration for Tier 1 privileged service updates in whole seconds (0-1800; default: 1800 / 30 minutes).
+    #[facet(args::named, args::alias = "max-service-update-grant-duration-secs")]
+    pub max_service_update_grant_duration_seconds: Option<u64>,
     /// Explicit absolute configuration directory; defaults to the application home.
     #[facet(args::named)]
     pub app_home: Option<String>,
@@ -40,12 +48,22 @@ impl ConfigSetArgs {
             .max_grant_duration_seconds
             .map(MaxGrantDurationSeconds::try_from)
             .transpose()?;
+        let max_app_signing_grant_duration_seconds = self
+            .max_app_signing_grant_duration_seconds
+            .map(MaxAppSigningGrantDurationSeconds::try_from)
+            .transpose()?;
+        let max_service_update_grant_duration_seconds = self
+            .max_service_update_grant_duration_seconds
+            .map(MaxServiceUpdateGrantDurationSeconds::try_from)
+            .transpose()?;
         PreferencesRequest::new(
             self.app_home.map(PathBuf::from),
             PreferencesAction::Set {
                 approve_cooldown_seconds,
                 deny_cooldown_seconds,
                 max_grant_duration_seconds,
+                max_app_signing_grant_duration_seconds,
+                max_service_update_grant_duration_seconds,
             },
         )
     }

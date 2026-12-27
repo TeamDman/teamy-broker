@@ -12,6 +12,8 @@ use crate::protocol::ApprovalPreviewDisposition;
 use crate::protocol::ApprovalPreviewResult;
 use crate::protocol::Backend;
 use crate::protocol::FailureKind;
+use crate::protocol::SensitivityTier;
+use crate::protocol::SignArtifactRequest;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -58,6 +60,145 @@ pub(crate) fn approve_tracked_with_duration(
         ApprovalPreviewDisposition::Cancelled => Err(FailureKind::RequestCancelled.into()),
         ApprovalPreviewDisposition::TimedOut => Err(FailureKind::ApprovalTimedOut.into()),
         ApprovalPreviewDisposition::Unavailable => Err(FailureKind::ApprovalUnavailable.into()),
+    }
+}
+
+pub(crate) fn approve_signing_tracked_with_duration(
+    request: &SignArtifactRequest,
+    pid: u32,
+    cancel: &Arc<AtomicBool>,
+    work: Option<WorkGuard>,
+) -> eyre::Result<Option<ApprovalDuration>> {
+    request.validate()?;
+    eyre::ensure!(
+        super::interactive_desktop::is_current_interactive_default(),
+        FailureKind::ApprovalUnavailable
+    );
+    let preferences = UserPreferences::load_for_dialog();
+    let spec = build_signing_spec(request, pid)
+        .with_cooldowns(preferences.approval_cooldowns)
+        .with_tier_preferences(preferences);
+    let outcome = super::approval_dialog::show_shared(&spec, pid, cancel, work, false, None)?;
+    eyre::ensure!(
+        outcome.preview.task_dialog_hresult >= 0,
+        FailureKind::ApprovalUnavailable
+    );
+    match outcome.preview.disposition {
+        ApprovalPreviewDisposition::ApprovedTest => {
+            let duration = outcome
+                .duration
+                .validate_for_tier(
+                    request.tier,
+                    preferences.max_grant_duration_for_tier(request.tier),
+                )
+                .unwrap_or(ApprovalDuration::Once15m);
+            Ok(Some(duration))
+        }
+        ApprovalPreviewDisposition::DeniedTest | ApprovalPreviewDisposition::Closed => Ok(None),
+        ApprovalPreviewDisposition::Cancelled => Err(FailureKind::RequestCancelled.into()),
+        ApprovalPreviewDisposition::TimedOut => Err(FailureKind::ApprovalTimedOut.into()),
+        ApprovalPreviewDisposition::Unavailable => Err(FailureKind::ApprovalUnavailable.into()),
+    }
+}
+
+pub(crate) fn build_signing_spec(request: &SignArtifactRequest, pid: u32) -> ApprovalDialogSpec {
+    let mode = match request.tier {
+        SensitivityTier::PrivilegedServiceUpdate => ApprovalDialogMode::ServiceUpdateSigning,
+        SensitivityTier::AppCodeSigning | SensitivityTier::StandardSecret => {
+            ApprovalDialogMode::AppSigning
+        }
+    };
+    let mut rows = vec![
+        ApprovalMetadataRow {
+            label: "Target".into(),
+            value: request.target_app.clone(),
+            monospace: false,
+            emphasize: true,
+        },
+        ApprovalMetadataRow {
+            label: "Caller".into(),
+            value: format!("{} (PID {pid})", request.requesting_app),
+            monospace: false,
+            emphasize: false,
+        },
+        ApprovalMetadataRow {
+            label: "Artifact".into(),
+            value: request.artifact_path.clone(),
+            monospace: true,
+            emphasize: true,
+        },
+        ApprovalMetadataRow {
+            label: "SHA-256".into(),
+            value: request.expected_sha256.to_ascii_uppercase(),
+            monospace: true,
+            emphasize: false,
+        },
+        ApprovalMetadataRow {
+            label: "Key ref".into(),
+            value: request.pfx_secret_ref.clone(),
+            monospace: true,
+            emphasize: false,
+        },
+        ApprovalMetadataRow {
+            label: "Account".into(),
+            value: request.account.clone(),
+            monospace: true,
+            emphasize: false,
+        },
+        ApprovalMetadataRow {
+            label: "Purpose".into(),
+            value: request.purpose.clone(),
+            monospace: false,
+            emphasize: false,
+        },
+    ];
+    if let Some(url) = &request.timestamp_url {
+        rows.push(ApprovalMetadataRow {
+            label: "Timestamp".into(),
+            value: url.clone(),
+            monospace: true,
+            emphasize: false,
+        });
+    }
+    let window_title = match request.tier {
+        SensitivityTier::PrivilegedServiceUpdate => {
+            "teamy-broker Tier 1 privileged service update signing"
+        }
+        SensitivityTier::AppCodeSigning | SensitivityTier::StandardSecret => {
+            "teamy-broker Tier 2 code signing approval"
+        }
+    };
+    let headline = match request.tier {
+        SensitivityTier::PrivilegedServiceUpdate => {
+            format!("Sign privileged service update for {}?", request.target_app)
+        }
+        SensitivityTier::AppCodeSigning | SensitivityTier::StandardSecret => {
+            format!("Sign artifact for {}?", request.target_app)
+        }
+    };
+    let mode_notice = Some(request.tier.display_label().to_owned());
+    ApprovalDialogSpec {
+        mode,
+        window_title: window_title.into(),
+        mode_notice,
+        headline,
+        subtitle: ApprovalDuration::Once15m
+            .subtitle_for_tier(request.tier)
+            .into(),
+        rows,
+        initial_banner: None,
+        approve_label: "Sign artifact".into(),
+        deny_label: "Deny".into(),
+        supply_label: "Send credential".into(),
+        supply_hint: None,
+        footer_note: "Raw signing keys stay inside teamy-broker. Closing, Esc, or timeout denies."
+            .into(),
+        show_supply_section: false,
+        cooldowns: ApprovalCooldowns::default(),
+        duration_options: ApprovalDuration::available_for_tier(
+            request.tier,
+            request.tier.hard_cap_secs(),
+        ),
     }
 }
 

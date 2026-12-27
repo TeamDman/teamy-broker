@@ -25,6 +25,8 @@ pub(crate) fn validate(command: &Command, format: Option<OutputFormat>) -> eyre:
         Command::Preview(args) => !args.show_test_dialog,
         Command::Grants(args) => matches!(args.command, GrantsCommand::Revoke(_)),
         Command::Status(_)
+        | Command::SigningProfile(_)
+        | Command::Sign(_)
         | Command::PhonePair(_)
         | Command::PhoneRevoke(_)
         | Command::PhoneList(_)
@@ -122,7 +124,10 @@ mod tests {
         )
         .emit_to(&mut bytes, Some(OutputFormat::Csv), false)
         .unwrap();
-        assert_eq!(bytes, b"1,default,false,3,1,604800,3,1,604800,true\n");
+        assert_eq!(
+            bytes,
+            b"1,default,false,3,1,604800,14400,1800,3,1,604800,14400,1800,true\n"
+        );
     }
 
     #[test]

@@ -19,6 +19,10 @@ use crate::protocol::REMEMBERED_GRANTS_CAPABILITY;
 use crate::protocol::RememberedGrantRevokeResult;
 use crate::protocol::Request;
 use crate::protocol::Response;
+use crate::protocol::SIGN_ARTIFACT_CAPABILITY;
+use crate::protocol::SensitivityTier;
+use crate::protocol::SignArtifactRequest;
+use crate::protocol::SignArtifactResult;
 use crate::protocol::VERSION;
 use crate::protocol::pairing_comparison::PairingCode;
 use crate::protocol::pairing_comparison::PairingConfirmationResult;
@@ -56,6 +60,7 @@ async fn receive(pipe: &mut NamedPipeServer) -> Request {
                     "shutdown-state-v1",
                     "persistent-no-vault-phone-v1",
                     REMEMBERED_GRANTS_CAPABILITY,
+                    SIGN_ARTIFACT_CAPABILITY,
                 ])
                 .map(Into::into)
                 .collect(),
@@ -376,4 +381,137 @@ async fn grants_revoke_dispatch_preserves_wire_operation_and_scope() {
         assert!(matches!(result, AppResult::RememberedGrantsRevoked(_)));
         server.await.unwrap();
     }
+}
+
+async fn run_mock_sign_server(
+    mut pipe: NamedPipeServer,
+    expected_pre_hash: String,
+    signed_hash: String,
+) {
+    let header = receive(&mut pipe).await;
+    assert_eq!(header.operation, "sign-artifact");
+    assert!(header.acquire.is_none());
+    assert!(header.lease_id.is_none());
+    let payload: SignArtifactRequest = wire::read(&mut pipe).await.unwrap();
+    assert_eq!(payload.account, "synthetic-account");
+    assert_eq!(
+        payload.pfx_secret_ref,
+        "op://Synthetic/ServiceSigning/pfx_base64"
+    );
+    assert_eq!(
+        payload.passphrase_secret_ref,
+        "op://Synthetic/ServiceSigning/pfx_passphrase"
+    );
+    assert_eq!(payload.tier, SensitivityTier::PrivilegedServiceUpdate);
+    assert_eq!(payload.expected_sha256, expected_pre_hash);
+    assert_eq!(
+        payload.timestamp_url.as_deref(),
+        Some("https://timestamp.example.invalid/rfc3161")
+    );
+    wire::write(&mut pipe, &Response::code("signed"))
+        .await
+        .unwrap();
+    wire::write(
+        &mut pipe,
+        &SignArtifactResult {
+            signed_sha256: signed_hash,
+            signer_thumbprint_sha256: "D".repeat(64),
+            signer_subject: "CN=Synthetic Service Signer".into(),
+            tier: SensitivityTier::PrivilegedServiceUpdate,
+            used_remembered_grant: false,
+            grant_expires_unix_ms: None,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn sign_command_dispatch_resolves_profile_sends_sign_artifact_and_writes_manifest() {
+    use super::signing::SignedUpdateManifest;
+    use super::signing::artifact_integrity::verify_regular_file_and_hash;
+    use super::signing_profile::SigningProfile;
+    use crate::cli::sign::SignArgs;
+    use crate::cli::sign::SignTierArg;
+    use crate::paths::AppHome;
+    use std::env;
+    use std::fs;
+
+    let temp_dir = env::temp_dir().join(format!("teamy-dispatch-sign-{}", Uuid::new_v4()));
+    fs::create_dir_all(&temp_dir).unwrap();
+    let home = AppHome(temp_dir.join("home"));
+    SigningProfile {
+        account: Some("synthetic-account".into()),
+        service_update_pfx_ref: Some("op://Synthetic/ServiceSigning/pfx_base64".into()),
+        service_update_passphrase_ref: Some("op://Synthetic/ServiceSigning/pfx_passphrase".into()),
+        timestamp_url: Some("https://timestamp.example.invalid/rfc3161".into()),
+        ..SigningProfile::default()
+    }
+    .save(&home)
+    .unwrap();
+
+    let artifact = temp_dir.join("candidate.exe");
+    fs::write(&artifact, b"synthetic candidate exe").unwrap();
+    let expected_pre_hash = verify_regular_file_and_hash(&artifact).unwrap();
+    let manifest_out = temp_dir.join("update-manifest.json");
+    let expected_signed_hash = "C".repeat(64);
+
+    let (pipe, client) = endpoint();
+    let server = tokio::spawn(run_mock_sign_server(
+        pipe,
+        expected_pre_hash,
+        expected_signed_hash.clone(),
+    ));
+
+    let args = SignArgs {
+        artifact_path: artifact.to_string_lossy().into_owned(),
+        tier: SignTierArg::PrivilegedServiceUpdate,
+        target_app: "teamy-mft-daemon".into(),
+        purpose: "Sign synthetic update".into(),
+        requesting_app: None,
+        account: None,
+        pfx_ref: None,
+        passphrase_ref: None,
+        timestamp_url: None,
+        app_home: Some(home.0.to_string_lossy().into_owned()),
+        manifest_out: Some(manifest_out.to_string_lossy().into_owned()),
+        target_service: None,
+        app_version: Some("0.3.0".into()),
+        git_revision: Some("1234abcd".into()),
+        build_unix_ms: Some(1_700_000_000_000),
+        update_sequence: Some(9),
+    };
+    let result = time::timeout(
+        Duration::from_secs(2),
+        invoke_with_client(
+            args.into_request().unwrap(),
+            CancellationToken::new(),
+            Some(client),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    server.await.unwrap();
+
+    let AppResult::SignArtifact(report) = result else {
+        panic!("expected AppResult::SignArtifact");
+    };
+    assert_eq!(report.signed_sha256, expected_signed_hash);
+    assert_eq!(report.signer_thumbprint_sha256, "D".repeat(64));
+    assert_eq!(
+        report.manifest_path.as_deref(),
+        Some(manifest_out.to_string_lossy().as_ref())
+    );
+    let manifest: SignedUpdateManifest =
+        facet_json::from_str(&fs::read_to_string(&manifest_out).unwrap()).unwrap();
+    assert_eq!(manifest.schema_version, 1);
+    assert_eq!(manifest.target_service, "teamy-mft-daemon");
+    assert_eq!(manifest.app_version, "0.3.0");
+    assert_eq!(manifest.git_revision, "1234abcd");
+    assert_eq!(manifest.build_unix_ms, 1_700_000_000_000);
+    assert_eq!(manifest.update_sequence, 9);
+    assert_eq!(manifest.exe_sha256, expected_signed_hash);
+
+    let _ = fs::remove_dir_all(&temp_dir);
 }

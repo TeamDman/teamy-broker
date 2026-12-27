@@ -1,0 +1,276 @@
+use super::signing_profile_preflight::SigningProfilePreflight;
+use super::signing_profile_v1::SigningProfileV1;
+use crate::paths::AppHome;
+use crate::platform::atomic_file::replace_file;
+use crate::protocol::SensitivityTier;
+use std::fs;
+use std::fs::File;
+use std::fs::OpenOptions;
+use std::io::ErrorKind;
+use std::io::Read;
+use std::io::Write;
+use std::path::Path;
+use std::str;
+use uuid::Uuid;
+
+pub const SIGNING_PROFILE_FILE_NAME: &str = "signing-profile.json";
+pub const SIGNING_PROFILE_SCHEMA_VERSION: u32 = SigningProfileV1::SCHEMA_VERSION;
+const MAX_SIGNING_PROFILE_BYTES: usize = 8192;
+
+/// Non-secret code-signing profile stored in `AppHome\signing-profile.json`.
+///
+/// Stores only 1Password `op://` item references, public SHA-256 thumbprints, timestamp URL,
+/// and optional local `signtool.exe` override — never raw private keys or passphrases.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SigningProfile {
+    pub account: Option<String>,
+    pub service_update_pfx_ref: Option<String>,
+    pub service_update_passphrase_ref: Option<String>,
+    pub service_update_thumbprint_sha256: Option<String>,
+    pub app_signing_pfx_ref: Option<String>,
+    pub app_signing_passphrase_ref: Option<String>,
+    pub app_signing_thumbprint_sha256: Option<String>,
+    pub timestamp_url: Option<String>,
+    pub signtool_path: Option<String>,
+}
+
+impl SigningProfile {
+    /// Validate every non-secret field in the profile.
+    ///
+    /// # Errors
+    /// Rejects invalid `op://` references, malformed SHA-256 thumbprints, non-HTTPS timestamp URLs,
+    /// relative `signtool_path`, dash-prefixed accounts, or control characters.
+    pub fn validate(&self) -> eyre::Result<()> {
+        if let Some(account) = &self.account {
+            eyre::ensure!(
+                !account.is_empty()
+                    && account.len() <= 1024
+                    && !account.chars().any(char::is_control)
+                    && !account.starts_with('-'),
+                "signing profile account is invalid"
+            );
+        }
+        for reference in [
+            self.service_update_pfx_ref.as_deref(),
+            self.service_update_passphrase_ref.as_deref(),
+            self.app_signing_pfx_ref.as_deref(),
+            self.app_signing_passphrase_ref.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            validate_op_ref(reference)?;
+        }
+        for thumbprint in [
+            self.service_update_thumbprint_sha256.as_deref(),
+            self.app_signing_thumbprint_sha256.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            eyre::ensure!(
+                thumbprint.len() == 64 && thumbprint.bytes().all(|b| b.is_ascii_hexdigit()),
+                "signing profile thumbprint must be 64 hexadecimal characters"
+            );
+        }
+        if let Some(url) = &self.timestamp_url {
+            eyre::ensure!(
+                !url.is_empty()
+                    && url.len() <= 1024
+                    && !url.chars().any(char::is_control)
+                    && url.starts_with("https://"),
+                "signing profile timestamp_url must start with https://"
+            );
+        }
+        if let Some(signtool) = &self.signtool_path {
+            eyre::ensure!(
+                !signtool.is_empty()
+                    && signtool.len() <= 1024
+                    && !signtool.chars().any(char::is_control)
+                    && Path::new(signtool).is_absolute(),
+                "signing profile signtool_path must be an absolute path"
+            );
+        }
+        Ok(())
+    }
+
+    /// Return `(pfx_ref, passphrase_ref)` configured for `tier`.
+    #[must_use]
+    pub fn refs_for_tier(&self, tier: SensitivityTier) -> (Option<&str>, Option<&str>) {
+        match tier {
+            SensitivityTier::PrivilegedServiceUpdate => (
+                self.service_update_pfx_ref.as_deref(),
+                self.service_update_passphrase_ref.as_deref(),
+            ),
+            SensitivityTier::AppCodeSigning => (
+                self.app_signing_pfx_ref.as_deref(),
+                self.app_signing_passphrase_ref.as_deref(),
+            ),
+            SensitivityTier::StandardSecret => (None, None),
+        }
+    }
+
+    /// Load `signing-profile.json` from `home`, returning `Ok(None)` when absent.
+    ///
+    /// # Errors
+    /// Returns I/O, size limit, UTF-8, unsupported schema, or validation errors.
+    pub fn load_optional(home: &AppHome) -> eyre::Result<Option<Self>> {
+        let path = home.file_path(SIGNING_PROFILE_FILE_NAME);
+        let file = match File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let mut bytes = Vec::new();
+        file.take(u64::try_from(MAX_SIGNING_PROFILE_BYTES + 1)?)
+            .read_to_end(&mut bytes)?;
+        eyre::ensure!(
+            bytes.len() <= MAX_SIGNING_PROFILE_BYTES,
+            "signing profile exceeds the {MAX_SIGNING_PROFILE_BYTES}-byte size limit"
+        );
+        let text = str::from_utf8(&bytes)?;
+        Self::parse_json(text).map(Some)
+    }
+
+    /// Parse and validate a versioned signing profile JSON document.
+    ///
+    /// # Errors
+    /// Rejects unsupported schema versions, unknown fields, or invalid values.
+    pub fn parse_json(input: &str) -> eyre::Result<Self> {
+        let preflight: SigningProfilePreflight = facet_json::from_str(input)?;
+        let version = preflight.schema_version()?;
+        eyre::ensure!(
+            version == SigningProfileV1::SCHEMA_VERSION,
+            "unsupported signing profile schema_version {version}; supported version is {}",
+            SigningProfileV1::SCHEMA_VERSION
+        );
+        let document: SigningProfileV1 = facet_json::from_str(input)?;
+        document.into_profile()
+    }
+
+    /// Serialize this profile using schema v1.
+    ///
+    /// # Errors
+    /// Rejects invalid values or documents exceeding the size limit.
+    pub fn to_json(&self) -> eyre::Result<String> {
+        self.validate()?;
+        let encoded = facet_json::to_string_pretty(&SigningProfileV1::from(self))?;
+        eyre::ensure!(
+            encoded.len() <= MAX_SIGNING_PROFILE_BYTES,
+            "signing profile exceeds the {MAX_SIGNING_PROFILE_BYTES}-byte size limit"
+        );
+        Ok(encoded)
+    }
+
+    /// Atomically publish `signing-profile.json` into `home`, returning whether bytes changed.
+    ///
+    /// # Errors
+    /// Returns validation, directory creation, I/O, or atomic replacement errors.
+    pub fn save(&self, home: &AppHome) -> eyre::Result<bool> {
+        let encoded = self.to_json()?;
+        let destination = home.file_path(SIGNING_PROFILE_FILE_NAME);
+        match fs::read(&destination) {
+            Ok(bytes) if bytes == encoded.as_bytes() => return Ok(false),
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
+            Ok(_) | Err(_) => {}
+        }
+        home.ensure_dir()?;
+        let temporary = home.file_path(&format!("signing-profile-{}.tmp", Uuid::new_v4()));
+        let result = (|| -> eyre::Result<()> {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary)?;
+            file.write_all(encoded.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            replace_file(&temporary, &destination).map_err(Into::into)
+        })();
+        let _ = fs::remove_file(&temporary);
+        result?;
+        Ok(true)
+    }
+
+    /// Remove `signing-profile.json` from `home`, returning whether a file was deleted.
+    ///
+    /// # Errors
+    /// Returns filesystem errors other than `NotFound`.
+    pub fn remove(home: &AppHome) -> eyre::Result<bool> {
+        let path = home.file_path(SIGNING_PROFILE_FILE_NAME);
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+fn validate_op_ref(reference: &str) -> eyre::Result<()> {
+    eyre::ensure!(
+        !reference.is_empty()
+            && reference.len() <= 1024
+            && !reference.chars().any(char::is_control)
+            && reference.starts_with("op://"),
+        "signing profile reference must start with op://"
+    );
+    let segments: Vec<&str> = reference[5..].split('/').collect();
+    eyre::ensure!(
+        segments.len() >= 3 && segments.iter().all(|seg| !seg.is_empty()),
+        "signing profile reference must use op://YourVault/item/field syntax"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::env;
+
+    #[test]
+    fn roundtrips_valid_profile_and_rejects_invalid_fields() {
+        let home = AppHome(env::temp_dir().join(format!("teamy-sign-prof-{}", Uuid::new_v4())));
+        assert_eq!(SigningProfile::load_optional(&home).unwrap(), None);
+
+        let profile = SigningProfile {
+            account: Some("synthetic-account".into()),
+            service_update_pfx_ref: Some("op://Synthetic/ServiceUpdate/pfx_base64".into()),
+            service_update_passphrase_ref: Some(
+                "op://Synthetic/ServiceUpdate/pfx_passphrase".into(),
+            ),
+            service_update_thumbprint_sha256: Some("A".repeat(64)),
+            app_signing_pfx_ref: Some("op://Synthetic/AppSigning/pfx_base64".into()),
+            app_signing_passphrase_ref: Some("op://Synthetic/AppSigning/pfx_passphrase".into()),
+            app_signing_thumbprint_sha256: Some("B".repeat(64)),
+            timestamp_url: Some("https://timestamp.example.invalid/rfc3161".into()),
+            signtool_path: Some(r"C:\Program Files (x86)\Windows Kits\10\bin\signtool.exe".into()),
+        };
+
+        assert!(profile.save(&home).unwrap());
+        assert!(!profile.save(&home).unwrap());
+        assert_eq!(
+            SigningProfile::load_optional(&home).unwrap(),
+            Some(profile.clone())
+        );
+
+        let (t1_pfx, t1_pass) = profile.refs_for_tier(SensitivityTier::PrivilegedServiceUpdate);
+        assert_eq!(t1_pfx, Some("op://Synthetic/ServiceUpdate/pfx_base64"));
+        assert_eq!(t1_pass, Some("op://Synthetic/ServiceUpdate/pfx_passphrase"));
+
+        for invalid in [
+            "{}",
+            r#"{"schema_version":2}"#,
+            r#"{"schema_version":1,"unknown_key":"x"}"#,
+            r#"{"schema_version":1,"account":"-bad"}"#,
+            r#"{"schema_version":1,"service_update_pfx_ref":"not-op"}"#,
+            r#"{"schema_version":1,"service_update_thumbprint_sha256":"short"}"#,
+            r#"{"schema_version":1,"timestamp_url":"http://insecure.example.invalid"}"#,
+            r#"{"schema_version":1,"signtool_path":"relative\\signtool.exe"}"#,
+        ] {
+            let _ = SigningProfile::parse_json(invalid).unwrap_err();
+        }
+
+        assert!(SigningProfile::remove(&home).unwrap());
+        assert!(!SigningProfile::remove(&home).unwrap());
+        fs::remove_dir(&home.0).unwrap();
+    }
+}

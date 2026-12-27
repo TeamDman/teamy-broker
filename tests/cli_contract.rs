@@ -379,3 +379,143 @@ fn grants_subcommands_convert_to_typed_requests_and_reject_conflicting_or_invali
     assert!(revoke_text.contains("--all"), "{revoke_text}");
     assert!(revoke_text.contains("--id"), "{revoke_text}");
 }
+
+#[test]
+fn signing_profile_cli_schemas_validate_inputs_before_dispatch() {
+    for valid in [
+        vec!["signing-profile", "show"],
+        vec!["signing-profile", "clear"],
+        vec![
+            "signing-profile",
+            "set",
+            "--account",
+            "synthetic-account",
+            "--app-signing-pfx-ref",
+            "op://Synthetic/AppSigning/pfx_base64",
+        ],
+    ] {
+        assert!(matches!(
+            parse(&valid).unwrap().command.into_request().unwrap(),
+            AppRequest::SigningProfile(_)
+        ));
+    }
+
+    for invalid in [
+        vec!["signing-profile", "set"],
+        vec!["signing-profile", "set", "--timestamp-url", "http://bad"],
+    ] {
+        let _ = parse(&invalid)
+            .unwrap()
+            .command
+            .into_request()
+            .expect_err("invalid signing-profile input must fail before dispatch");
+    }
+}
+
+#[test]
+fn sign_cli_schemas_validate_tiers_and_manifest_flags_before_dispatch() {
+    let artifact = env::temp_dir().join("synthetic-sign-target.exe");
+    let manifest = env::temp_dir().join("synthetic-manifest.json");
+    let artifact_str = artifact.to_str().unwrap();
+    let manifest_str = manifest.to_str().unwrap();
+
+    for valid in [
+        vec![
+            "sign",
+            artifact_str,
+            "--tier",
+            "app-code-signing",
+            "--target-app",
+            "teamy-mover",
+            "--purpose",
+            "Sign release build",
+        ],
+        vec![
+            "sign",
+            artifact_str,
+            "--tier",
+            "privileged-service-update",
+            "--target-app",
+            "teamy-mft-daemon",
+            "--purpose",
+            "Sign daemon build",
+            "--manifest-out",
+            manifest_str,
+            "--app-version",
+            "0.2.0",
+            "--git-revision",
+            "abcdef12",
+            "--update-sequence",
+            "1",
+        ],
+    ] {
+        assert!(matches!(
+            parse(&valid).unwrap().command.into_request().unwrap(),
+            AppRequest::SignArtifact(_)
+        ));
+    }
+
+    for invalid in [
+        vec![
+            "sign",
+            artifact_str,
+            "--tier",
+            "app-code-signing",
+            "--target-app",
+            "teamy-mover",
+            "--purpose",
+            "Manifest disallowed on Tier 2",
+            "--manifest-out",
+            manifest_str,
+            "--app-version",
+            "0.2.0",
+            "--git-revision",
+            "abcdef12",
+            "--update-sequence",
+            "1",
+        ],
+        vec![
+            "sign",
+            artifact_str,
+            "--tier",
+            "privileged-service-update",
+            "--target-app",
+            "teamy-mft-daemon",
+            "--purpose",
+            "Missing manifest metadata",
+            "--manifest-out",
+            manifest_str,
+        ],
+        vec![
+            "sign",
+            artifact_str,
+            "--tier",
+            "privileged-service-update",
+            "--target-app",
+            "teamy-mft-daemon",
+            "--purpose",
+            "Dangling app-version without manifest-out",
+            "--app-version",
+            "0.2.0",
+        ],
+    ] {
+        let _ = parse(&invalid)
+            .unwrap()
+            .command
+            .into_request()
+            .expect_err("invalid sign input must fail before dispatch");
+    }
+
+    // `standard-secret` must be rejected at CLI parse time for `sign --tier`.
+    let _ = parse(&[
+        "sign",
+        artifact_str,
+        "--tier",
+        "standard-secret",
+        "--target-app",
+        "teamy-mover",
+        "--purpose",
+        "Rejected tier",
+    ])
+    .unwrap_err();
+}

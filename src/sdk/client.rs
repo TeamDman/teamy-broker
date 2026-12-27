@@ -149,6 +149,9 @@ impl Client {
                                 Some(protocol::REMEMBERED_GRANTS_CAPABILITY) => {
                                     "broker remembered grants unsupported; update broker explicitly"
                                 }
+                                Some(protocol::SIGN_ARTIFACT_CAPABILITY) => {
+                                    "broker artifact signing unsupported; update broker explicitly"
+                                }
                                 _ => {
                                     "broker approval preview unsupported; update broker explicitly"
                                 }

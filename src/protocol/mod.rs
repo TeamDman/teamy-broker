@@ -20,6 +20,9 @@ pub mod remembered_grant_revoke_result;
 pub mod remembered_grant_summary;
 pub mod request;
 pub mod response;
+pub mod sensitivity_tier;
+pub mod sign_artifact_request;
+pub mod sign_artifact_result;
 pub mod status;
 pub use phone_status::PhoneStatus;
 pub use remembered_grant_detail::RememberedGrantDetail;
@@ -37,6 +40,7 @@ pub use approval_preview_result::ApprovalPreviewResult;
 pub const APPROVAL_PREVIEW_CAPABILITY: &str = "approval-preview-v2";
 pub const VARIABLE_LEASE_CAPABILITY: &str = "variable-lease-duration-v1";
 pub const REMEMBERED_GRANTS_CAPABILITY: &str = "remembered-grants-v1";
+pub const SIGN_ARTIFACT_CAPABILITY: &str = "sign-artifact-v1";
 pub mod approval_presentation_outcome;
 pub use acquire_request::AcquireRequest;
 pub use approval_presentation_outcome::ApprovalPresentationOutcome;
@@ -44,14 +48,21 @@ pub use backend::Backend;
 pub use hello::Hello;
 pub use request::Request;
 pub use response::Response;
+pub use sensitivity_tier::SensitivityTier;
+pub use sign_artifact_request::SignArtifactRequest;
+pub use sign_artifact_result::SignArtifactResult;
 pub use status::Status;
 pub const VERSION: u32 = 2;
 /// Default single-use active lease duration (15 minutes).
 pub const LEASE_MILLIS: u64 = 900_000;
 /// Maximum bounded duration of a single active cached lease (24 hours).
 pub const MAX_LEASE_MILLIS: u64 = 24 * 60 * 60 * 1_000;
-/// Maximum allowed remembered consent duration (7 days).
+/// Maximum allowed remembered consent duration for standard secrets (7 days).
 pub const MAX_REMEMBER_DURATION_SECS: u64 = 7 * 24 * 60 * 60;
+/// Maximum allowed remembered consent duration for Tier 2 app & script signing (4 hours).
+pub const MAX_APP_SIGNING_DURATION_SECS: u64 = 4 * 60 * 60;
+/// Maximum allowed remembered consent duration for Tier 1 privileged service updates (30 minutes).
+pub const MAX_SERVICE_UPDATE_DURATION_SECS: u64 = 30 * 60;
 /// Maximum number of persisted remembered consent grants.
 pub const MAX_REMEMBERED_GRANTS: usize = 256;
 pub const MAX_SECRET: usize = 4096;

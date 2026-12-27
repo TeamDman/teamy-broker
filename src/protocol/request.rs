@@ -37,7 +37,8 @@ impl Request {
                     .validate()
             }
             "status" | "stop" | "stop-force" | "approval-preview" | "preview-state"
-            | "phone-pair" | "phone-revoke" | "phone-list" | "phone-status" | "grants-list" => {
+            | "phone-pair" | "phone-revoke" | "phone-list" | "phone-status" | "grants-list"
+            | "sign-artifact" => {
                 eyre::ensure!(
                     self.acquire.is_none() && self.lease_id.is_none(),
                     "invalid request shape"

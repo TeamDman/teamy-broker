@@ -25,6 +25,12 @@ pub struct ConfigResetArgs {
     /// Reset the maximum remembered grant duration back to its built-in default (7 days).
     #[facet(args::named, default)]
     pub max_grant_duration: bool,
+    /// Reset the maximum Tier 2 app-code-signing grant duration back to its built-in default (4 hours).
+    #[facet(args::named, default)]
+    pub max_app_signing_grant_duration: bool,
+    /// Reset the maximum Tier 1 privileged-service-update grant duration back to its built-in default (30 minutes).
+    #[facet(args::named, default)]
+    pub max_service_update_grant_duration: bool,
     /// Explicit absolute configuration directory; defaults to the application home.
     #[facet(args::named)]
     pub app_home: Option<String>,
@@ -41,6 +47,8 @@ impl ConfigResetArgs {
                 self.approve_cooldown,
                 self.deny_cooldown,
                 self.max_grant_duration,
+                self.max_app_signing_grant_duration,
+                self.max_service_update_grant_duration,
             )?),
         )
     }
