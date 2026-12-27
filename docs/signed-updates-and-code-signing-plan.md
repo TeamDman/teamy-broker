@@ -2,7 +2,7 @@
 
 **Status:** Active
 **Primary root:** `teamy-broker` (`main`; cross-repo plan spanning `teamy-broker`, `teamy-mft`, and all Teamy desktop apps)
-**Last updated:** 2026-12-26
+**Last updated:** 2026-12-27
 
 ## Status markers
 - `[ ]` Not started
@@ -185,7 +185,11 @@ cargo test --offline --workspace
 
 ### Phase 3 — `teamy-mft` Signed Self-Update Verifier & TOCTOU-Safe Swap
 
-#### [ ] 3.1 Implement pinned Authenticode + manifest verification in `teamy-mft`
+#### [x] 3.1 Implement pinned Authenticode + manifest verification in `teamy-mft`
+**Completion notes (2026-12-27):**
+- Implemented in `teamy-mft` commit `b1fa3b7`: enabled `Win32_Security_WinTrust` and `Win32_Security_Cryptography*` on the existing `windows` crate (zero new third-party crates).
+- Added one-type-per-file modules under `src/machine/update/`: `SignedUpdatePolicy` (optional in `machine_config.json`, absent on standalone/work installs), `SignedUpdateManifest` (Facet JSON v1 matching `teamy-broker`), `AppliedUpdateState`, `UpdateStateStore` (strictly monotonic `last_update_sequence` and `last_build_unix_ms`), CNG `sha256` + constant-time hex comparison, `AuthenticodeVerifier` (`WinVerifyTrust` + `CERT_FIND_EXT_ONLY_ENHKEY_USAGE_FLAG` + CNG DER SHA-256 cross-check against pinned thumbprint), and Phase 4 ECDSA P-256 `phone_cosignature` verifier (`BCryptVerifySignature`).
+- Verified offline with `cargo fmt --check`, `cargo clippy --offline --locked --all-targets -- -D warnings`, and `cargo test --offline --locked` (covering valid pinned signature, unpinned cert rejection, tampered bytes, downgrade/replay rejection, wrong `target_service`, and optional phone co-signature fail-closed enforcement).
 **Work:**
 - Add `Win32_Security_WinTrust` and `Win32_Security_Cryptography` features to `teamy-mft`'s existing `windows` dependency (no new third-party crates).
 - Implement dedicated one-type-per-file verification modules under `src/machine/update/`:
@@ -202,7 +206,13 @@ cargo test --offline
 
 **Completion criteria:** Offline tests verify: (a) valid pinned cert + fresh manifest passes, (b) valid signature from an *unpinned* cert (e.g., Tier 2 or arbitrary Microsoft binary) is rejected, (c) tampered bytes after signing are rejected, (d) replayed older `update_sequence` / `build_unix_ms` is rejected, (e) wrong `target_service` is rejected.
 
-#### [ ] 3.2 Implement TOCTOU-safe private staging, 2-step `MoveFileExW` swap, and `apply_signed_update` RPC
+#### [x] 3.2 Implement TOCTOU-safe private staging, 2-step `MoveFileExW` swap, and `apply_signed_update` RPC
+**Completion notes (2026-12-27):**
+- Implemented in `teamy-mft` commits `b1fa3b7` and `76d3e8d`: bumped `DAEMON_RPC_COMPAT_VERSION` to `16`, added owner-pipe RPC `apply_signed_update`, and implemented `apply_signed_update` / `replace_running_binary` / `cleanup_previous_service_binary` in `src/machine/update/apply_signed_update.rs`.
+- Staging copies candidate bytes first into a private `SY`/`BA`-protected temp file inside `%ProgramData%\teamy_mft\bin\`, rejects reparse points and `target/{debug,release}` dev paths, verifies SHA-256 + Authenticode + pin + monotonic state strictly on the private copy, hardens ACLs, performs same-directory two-step `MoveFileExW` (`teamy-mft.exe` -> `teamy-mft.exe.prev`, then staged -> `teamy-mft.exe`), persists monotonic state, and transitions cleanly to `SERVICE_STOP_PENDING` -> `SERVICE_STOPPED`.
+- Commit `76d3e8d` added distinct `WindowsServiceState::StopPending` handling in `src/machine/service.rs` after live end-to-end testing revealed `query_service_state` previously collapsed `SERVICE_STOP_PENDING` into `Stopped` (causing `wait_for_stopped` to return early and race `StartServiceW`); added unit tests proving `wait_for_stopped` polls cleanly through `StopPending` until `Stopped`.
+- Added `--signed`, `--manifest`, `--candidate`, `--pin-signer-sha256`, and `--clear-pinned-signer` to `teamy-mft service upgrade` while keeping elevated `teamy-mft service upgrade` as the desktop bootstrap and break-glass recovery path.
+- Verified with live running-process `MoveFileExW` unit test (449+ tests passing) and daemon-free CLI tests.
 **Work:**
 - Add an owner-pipe RPC `apply_signed_update(candidate_path, manifest, optional_cosig)` to `teamy-mft`'s daemon IPC (`src/machine/ipc.rs`, `src/machine/daemon.rs`, bump `DAEMON_RPC_COMPAT_VERSION`).
 - Inside `LocalSystem` daemon:
@@ -225,7 +235,11 @@ cargo test --offline
 
 **Completion criteria:** Automated tests prove the two-step swap succeeds while a child process is actively running the old `.exe`, rejects cross-volume/reparse-point attacks, and preserves daemon-free `teamy-mft sync` / `query` behavior with zero signing config.
 
-#### [ ] 3.3 Update `teamy-mft/install.ps1` with opt-in signing and work-computer preservation
+#### [x] 3.3 Update `teamy-mft/install.ps1` with opt-in signing and work-computer preservation
+**Completion notes (2026-12-27):**
+- Implemented in `teamy-mft` commits `b1fa3b7` and `6fa3ce3`: added strictly opt-in `-Sign` (Tier 2 CLI signing) and `-SignedUpgradeService` (Tier 1 service signing + unprivileged `service upgrade --signed`) to `install.ps1` while preserving plain `./install.ps1` and unsigned work-computer source builds with zero signing dependencies.
+- Completed one-time elevated desktop bootstrap (`teamy-mft service upgrade --pin-signer-sha256 <TIER1_SHA256>`) on commit `6fa3ce3`.
+- Verified live end-to-end zero-UAC self-update via `./install.ps1 -SignedUpgradeService` upgrading the running `LocalSystem` daemon from `6fa3ce3` (`build_unix_ms=1798349187408`) to `76d3e8d` (`build_unix_ms=1798350682411`) in ~1.1 s with exit code `0`, zero UAC prompts, `Get-AuthenticodeSignature` `Status = Valid` (`CN=Teamy Service Update Signing, O=TeamDman`), `teamy-mft.exe.prev` automatically removed after v2 healthy startup, and `teamy-mft service status` reporting `machine-daemon-build-fully-matching=true`.
 **Work:**
 - Add optional `-Sign` / `-SignedServiceUpgrade` parameters (or detect an explicit local opt-in config) to `install.ps1`.
 - Ensure plain `./install.ps1` and `cargo install --path .` on a work computer with no daemon and no signing config continue working with zero warnings or failures.
