@@ -16,6 +16,7 @@ pub(crate) mod atomic_file;
 pub mod autostart;
 pub(crate) mod broker_tray;
 pub mod cache_reader;
+pub mod clipboard;
 pub(crate) mod dpapi;
 mod duration_pill_layout;
 pub mod identity;

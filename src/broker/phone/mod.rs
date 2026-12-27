@@ -14,6 +14,7 @@ pub mod pairing;
 pub(crate) mod pairing_confirmation;
 mod pending_cosign;
 mod phone_listener;
+pub mod phone_pair_report;
 mod preview_hub;
 mod resident;
 mod runtime;
@@ -30,6 +31,7 @@ pub use crate::protocol::PhoneStatus;
 pub use controller::Controller;
 pub use cosign_outcome::CosignOutcome;
 pub use pending_cosign::PendingCosign;
+pub use phone_pair_report::PhonePairReport;
 pub use runtime::run;
 
 #[cfg(test)]

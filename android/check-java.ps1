@@ -2,12 +2,14 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $out = Join-Path $root 'build/java-tests'
 New-Item -ItemType Directory -Path $out -Force | Out-Null
-& javac -d $out (Join-Path $root 'src/dev/teamy/broker/dummy/PrivatePhoneConfig.java') (Join-Path $root 'src/dev/teamy/broker/dummy/DurablePhoneConfig.java') (Join-Path $root 'tests/PrivatePhoneConfigTest.java') (Join-Path $root 'tests/DurablePhoneConfigTest.java')
+& javac -d $out (Join-Path $root 'src/dev/teamy/broker/dummy/PrivatePhoneConfig.java') (Join-Path $root 'src/dev/teamy/broker/dummy/DurablePhoneConfig.java') (Join-Path $root 'src/dev/teamy/broker/dummy/PhoneConnectionString.java') (Join-Path $root 'tests/PrivatePhoneConfigTest.java') (Join-Path $root 'tests/DurablePhoneConfigTest.java') (Join-Path $root 'tests/PhoneConnectionStringTest.java')
 if ($LASTEXITCODE) { throw 'Phone configuration compile failed' }
 & java -cp $out dev.teamy.broker.dummy.PrivatePhoneConfigTest
 if ($LASTEXITCODE) { throw 'Runtime phone configuration contract failed' }
 & java -cp $out dev.teamy.broker.dummy.DurablePhoneConfigTest
 if ($LASTEXITCODE) { throw 'Durable phone configuration contract failed' }
+& java -cp $out dev.teamy.broker.dummy.PhoneConnectionStringTest
+if ($LASTEXITCODE) { throw 'Phone connection string contract failed' }
 
 & javac -d $out (Join-Path $root 'src/dev/teamy/broker/dummy/FocusReveal.java') (Join-Path $root 'tests/FocusRevealTest.java')
 if ($LASTEXITCODE) { throw 'Focus geometry compile failed' }

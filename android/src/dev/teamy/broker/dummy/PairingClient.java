@@ -95,7 +95,7 @@ final class PairingClient implements AutoCloseable {
             frame=Frames.read(socket.getInputStream());byte[] ack=pairing.open(frame);try{if(!Arrays.equals(ack,"persistent-enrolled-v1".getBytes(StandardCharsets.UTF_8)))throw new Exception("enrollment rejected");}finally{Arrays.fill(ack,(byte)0);}
             final byte[] desktopCertificate=certificate;
             if(!publication.publish(!closed&&now()<pairUntil,()->PhoneIdentity.remember(context,desktopCertificate,enrollmentAlias)))throw new Exception("enrollment cancelled");
-        }catch(Exception ignored){close(PairingDiagnostics.Close.TRANSPORT);throw new Exception("enrollment unavailable; inspect desktop phone-status, revoke and re-pair if incomplete");}
+        }catch(Exception ignored){close(PairingDiagnostics.Close.TRANSPORT);throw new Exception("enrollment unavailable; inspect desktop 'teamy-broker phone status', revoke and re-pair if incomplete");}
         finally{operation.cancel(false);if(frame!=null)Arrays.fill(frame,(byte)0);if(certificate!=null)Arrays.fill(certificate,(byte)0);}
     }
     boolean live() { return !closed && now() < pairUntil; }

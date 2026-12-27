@@ -24,32 +24,8 @@ pub enum Command {
     SigningProfile(super::signing_profile::SigningProfileArgs),
     /// Authenticode-sign a local artifact inside the broker without exposing raw private keys over IPC.
     Sign(super::sign::SignArgs),
-    /// Save runtime phone settings while the broker is stopped; revoke before changing an enrolled profile.
-    PhoneConfigure(super::phone_configure::PhoneConfigureArgs),
-    /// Show local profile readiness; private values require --show-values.
-    PhoneConfigShow(super::phone_config_show::PhoneConfigShowArgs),
-    /// Validate the local profile and Java executable without connecting or changing trust.
-    PhoneConfigValidate(super::phone_config_validate::PhoneConfigValidateArgs),
-    /// Arm one five-minute phone no-vault enrollment attempt; compare both screens or use exact-ID CLI confirmation.
-    PhonePair(super::phone_pair::PhonePairArgs),
-    /// Scoped ephemeral pairing comparison control; never expands credential permissions.
-    PhonePairCancel(super::phone_pair_cancel::PhonePairCancelArgs),
-    /// Scoped ephemeral pairing comparison control; never expands credential permissions.
-    PhonePairConfirm(super::phone_pair_confirm::PhonePairConfirmArgs),
-    /// Scoped ephemeral pairing comparison control; never expands credential permissions.
-    PhonePairInspect(super::phone_pair_inspect::PhonePairInspectArgs),
-    /// Revoke the enrolled phone identity, close its connection/listener, and cancel any pairing window.
-    PhoneRevoke(super::phone_revoke::PhoneRevokeArgs),
-    /// List the one exact no-vault phone relationship without keys or certificates.
-    PhoneList(super::phone_list::PhoneListArgs),
-    /// Show redacted phone relationship, pairing window, listener and connection status.
-    PhoneStatus(super::phone_status::PhoneStatusArgs),
-    /// Export the paired phone's hardware ECDSA P-256 update co-signer public key (SPKI) and SHA-256 fingerprint.
-    PhoneCosignerExport(super::phone_cosigner_export::PhoneCosignerExportArgs),
-    /// Request a verified Phase 4 phone hardware ECDSA P-256 co-signature over a `SignedUpdateManifest` JSON file.
-    PhoneCosignManifest(super::phone_cosign_manifest::PhoneCosignManifestArgs),
-    /// Authorize one exact phone credential action; supply requires explicit --supply.
-    PhoneAuthorize(super::phone_authorize::PhoneAuthorizeArgs),
+    /// Configure, pair, inspect, authorize, and co-sign with the enrolled Android phone over Tailscale.
+    Phone(super::phone::PhoneArgs),
     /// Show redacted daemon and lease counts. Does not autostart.
     Status(super::status::StatusArgs),
     /// Propose a harmless resident attention check; opening it requires --show-test-dialog.
@@ -68,29 +44,17 @@ impl Command {
             Self::Setup(_)
             | Self::Start(_)
             | Self::Autostart(_)
-            | Self::PhoneConfigure(_)
-            | Self::PhonePair(_)
-            | Self::PhoneRevoke(_)
-            | Self::PhoneAuthorize(_)
-            | Self::PhonePairCancel(_)
-            | Self::PhonePairConfirm(_)
             | Self::Stop(_)
             | Self::Purge(_)
             | Self::Cleanup(_)
             | Self::Sign(_) => CompletionPolicy::ReportConfirmedMutation,
-            Self::Serve(_)
-            | Self::PhoneConfigShow(_)
-            | Self::PhoneConfigValidate(_)
-            | Self::PhoneList(_)
-            | Self::PhoneStatus(_)
-            | Self::PhoneCosignerExport(_)
-            | Self::PhoneCosignManifest(_)
-            | Self::PhonePairInspect(_)
-            | Self::Status(_)
-            | Self::Preview(_) => CompletionPolicy::CancellationWins,
+            Self::Serve(_) | Self::Status(_) | Self::Preview(_) => {
+                CompletionPolicy::CancellationWins
+            }
             Self::Config(args) => args.completion_policy(),
             Self::Grants(args) => args.completion_policy(),
             Self::SigningProfile(args) => args.completion_policy(),
+            Self::Phone(args) => args.completion_policy(),
         }
     }
 
@@ -103,27 +67,13 @@ impl Command {
             | Self::Config(_)
             | Self::Grants(_)
             | Self::SigningProfile(_)
-            | Self::PhoneConfigure(_)
-            | Self::PhoneConfigShow(_)
-            | Self::PhoneConfigValidate(_)
             | Self::Status(_)
             | Self::Stop(_)
             | Self::Purge(_)
             | Self::Cleanup(_) => Some(Duration::from_secs(10)),
             Self::Preview(args) if !args.show_test_dialog => Some(Duration::from_secs(10)),
-            Self::Serve(_)
-            | Self::PhonePair(_)
-            | Self::PhoneRevoke(_)
-            | Self::PhoneAuthorize(_)
-            | Self::PhonePairCancel(_)
-            | Self::PhonePairConfirm(_)
-            | Self::PhoneList(_)
-            | Self::PhoneStatus(_)
-            | Self::PhoneCosignerExport(_)
-            | Self::PhoneCosignManifest(_)
-            | Self::PhonePairInspect(_)
-            | Self::Preview(_)
-            | Self::Sign(_) => None,
+            Self::Phone(args) => args.elapsed_duration_warn_threshold(),
+            Self::Serve(_) | Self::Preview(_) | Self::Sign(_) => None,
         }
     }
 
@@ -141,8 +91,7 @@ impl Command {
         &self,
         requested: Option<OutputFormat>,
     ) -> eyre::Result<Option<OutputFormat>> {
-        let json_flag = matches!(self, Self::PhoneCosignerExport(args) if args.json)
-            || matches!(self, Self::PhoneCosignManifest(args) if args.json);
+        let json_flag = matches!(self, Self::Phone(args) if args.prefers_json());
         let effective = if json_flag {
             match requested {
                 None | Some(OutputFormat::Json) => Some(OutputFormat::Json),
@@ -168,19 +117,7 @@ impl Command {
             Self::Grants(args) => args.name(),
             Self::SigningProfile(args) => args.name(),
             Self::Sign(_) => "sign",
-            Self::PhoneConfigure(_) => "phone-configure",
-            Self::PhoneConfigShow(_) => "phone-config-show",
-            Self::PhoneConfigValidate(_) => "phone-config-validate",
-            Self::PhonePair(_) => "phone-pair",
-            Self::PhonePairCancel(_) => "phone-pair-cancel",
-            Self::PhonePairConfirm(_) => "phone-pair-confirm",
-            Self::PhonePairInspect(_) => "phone-pair-inspect",
-            Self::PhoneRevoke(_) => "phone-revoke",
-            Self::PhoneList(_) => "phone-list",
-            Self::PhoneStatus(_) => "phone-status",
-            Self::PhoneCosignerExport(_) => "phone-cosigner-export",
-            Self::PhoneCosignManifest(_) => "phone-cosign-manifest",
-            Self::PhoneAuthorize(_) => "phone-authorize",
+            Self::Phone(args) => args.name(),
             Self::Status(_) => "status",
             Self::Preview(_) => "preview",
             Self::Purge(_) => "purge",
@@ -201,9 +138,6 @@ impl Command {
         comparison: Option<PairingCode>,
     ) -> eyre::Result<AppRequest> {
         Ok(match self {
-            Self::PhoneConfigure(args) => AppRequest::PhoneConfig(args.into_request()?),
-            Self::PhoneConfigShow(args) => AppRequest::PhoneConfig(args.into_request()?),
-            Self::PhoneConfigValidate(args) => AppRequest::PhoneConfig(args.into_request()?),
             Self::Setup(args) => args.into_request()?,
             Self::Start(args) => args.into_request()?,
             Self::Serve(args) => args.into_request()?,
@@ -212,17 +146,8 @@ impl Command {
             Self::Grants(args) => args.into_request()?,
             Self::SigningProfile(args) => AppRequest::SigningProfile(args.into_request()?),
             Self::Sign(args) => args.into_request()?,
+            Self::Phone(args) => args.into_request_with_comparison(comparison)?,
             Self::Status(_) => AppRequest::Status,
-            Self::PhonePair(_) => AppRequest::PhonePair,
-            Self::PhonePairCancel(args) => args.into_request()?,
-            Self::PhonePairConfirm(args) => args.into_request(comparison)?,
-            Self::PhonePairInspect(args) => args.into_request()?,
-            Self::PhoneRevoke(_) => AppRequest::PhoneRevoke,
-            Self::PhoneList(_) => AppRequest::PhoneList,
-            Self::PhoneStatus(_) => AppRequest::PhoneStatus,
-            Self::PhoneCosignerExport(_) => AppRequest::PhoneCosignerExport,
-            Self::PhoneCosignManifest(args) => args.into_request()?,
-            Self::PhoneAuthorize(args) => AppRequest::PhoneAuthorize(args.into_request()?),
             Self::Preview(args) => args.into_request(),
             Self::Stop(args) => args.into_request(),
             Self::Purge(args) => args.into_request()?,

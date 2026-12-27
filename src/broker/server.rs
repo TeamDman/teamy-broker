@@ -117,7 +117,7 @@ async fn serve_with_listener_factory(
                 if super::phone::run(controller, cancellation, engine).await.is_err() {
                     tracing::error!(
                         phase = "phone-runtime-failed",
-                        "No-vault phone actor stopped; inspect phone-status"
+                        "No-vault phone actor stopped; inspect `teamy-broker phone status`"
                     );
                 }
             });

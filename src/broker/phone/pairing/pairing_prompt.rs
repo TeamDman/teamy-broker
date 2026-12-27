@@ -61,7 +61,7 @@ pub(super) fn show_persistent(state: &PairingPromptState) -> eyre::Result<bool> 
     let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
     let title = wide("teamy-broker · pair phone for no-vault approvals");
     let raw_text = Zeroizing::new(format!(
-        "Compare all four groups on the phone:\n\n{}\n\nPERSISTENT NO-VAULT APPROVAL PAIRING\n\nMatch on BOTH screens only if every group agrees. This saves protected TLS device identities for future no-vault approval previews. It enables an exact Tailscale-only resident listener. Phone keys stay in Android Keystore; desktop keys use current-user DPAPI. No phone vault access or credential lease is enabled. Revoke with phone-revoke. Reject unexpected pairing. This comparison expires within the five-minute enrollment window.",
+        "Compare all four groups on the phone:\n\n{}\n\nPERSISTENT NO-VAULT APPROVAL PAIRING\n\nMatch on BOTH screens only if every group agrees. This saves protected TLS device identities for future no-vault approval previews. It enables an exact Tailscale-only resident listener. Phone keys stay in Android Keystore; desktop keys use current-user DPAPI. No phone vault access or credential lease is enabled. Revoke with `teamy-broker phone revoke`. Reject unexpected pairing. This comparison expires within the five-minute enrollment window.",
         *state.code
     ));
     let message_body = Zeroizing::new(wide(&raw_text));

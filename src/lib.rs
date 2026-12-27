@@ -13,6 +13,9 @@ pub mod elapsed_duration;
 pub mod log_buffer;
 pub mod logging_init;
 pub mod paths;
+pub mod terminal;
+#[cfg(windows)]
+pub mod ui;
 #[cfg(windows)]
 mod windows_startup;
 
@@ -134,7 +137,8 @@ pub(crate) fn run_cli(cli: Cli, client: Option<sdk::Client>) -> eyre::Result<()>
         .start_stop_after_duration_thread(cancellation_token.clone())?;
 
     // Initialize logging
-    logging_init::init_logging(&cli.global_args, cancellation_token.clone())?;
+    let terminal_logging =
+        logging_init::init_logging(&cli.global_args, cancellation_token.clone())?;
 
     #[cfg(windows)]
     {
@@ -160,7 +164,11 @@ pub(crate) fn run_cli(cli: Cli, client: Option<sdk::Client>) -> eyre::Result<()>
             .command
             .effective_output_format(cli.global_args.output_format)?;
         let completion_policy = cli.command.completion_policy();
-        let output = cli.invoke_with_client(cancellation_token.clone(), client)?;
+        let output = cli.invoke_with_client_and_logging(
+            cancellation_token.clone(),
+            client,
+            &terminal_logging,
+        )?;
         let threshold = output.elapsed_duration_warn_threshold;
         let stdout = io::stdout();
         let output_is_terminal = stdout.is_terminal();

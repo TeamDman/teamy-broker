@@ -2,6 +2,8 @@ use crate::cli::global_args::GlobalArgs;
 use crate::cli::log_format::LogFormat;
 use crate::log_buffer::BufferedTeeMakeWriter;
 use crate::log_buffer::LOG_BUFFER;
+use crate::terminal::StderrRouterMakeWriter;
+use crate::terminal::TerminalLoggingHandle;
 use eyre::Context;
 use std::env;
 use std::fs;
@@ -61,31 +63,42 @@ fn tracy_log_filter_directives() -> [&'static str; 7] {
     ]
 }
 
-/// Initialize independently filtered and formatted diagnostic sinks.
+/// Initialize independently filtered and formatted diagnostic sinks, returning a handle that lets
+/// interactive inline Ratatui views capture formatted `stderr` logs for native scrollback replay.
 ///
 /// # Errors
 ///
 /// Returns invalid filters, file-open failures, or subscriber installation failures.
 /// All filters are validated before file effects. Existing files are appended.
-pub fn init_logging(args: &GlobalArgs, cancellation: CancellationToken) -> eyre::Result<()> {
-    build_subscriber(args, cancellation, BoxMakeWriter::new(io::stderr))?
+pub fn init_logging(
+    args: &GlobalArgs,
+    cancellation: CancellationToken,
+) -> eyre::Result<TerminalLoggingHandle> {
+    let handle = TerminalLoggingHandle::inactive(args.log_format.unwrap_or_default());
+    build_subscriber(args, cancellation, BoxMakeWriter::new(io::stderr), &handle)?
         .try_init()
         .wrap_err("cannot install tracing subscriber")?;
     tracing::debug!("Tracing initialized");
-    Ok(())
+    Ok(handle)
 }
 
 fn build_subscriber(
     args: &GlobalArgs,
     cancellation: CancellationToken,
     stderr: BoxMakeWriter,
+    terminal_logging: &TerminalLoggingHandle,
 ) -> eyre::Result<impl tracing::Subscriber + Send + Sync + 'static> {
     let inherited = env::var("RUST_LOG").ok();
     let stderr_filter = parse_filter(stderr_filter_directive(args, inherited.as_deref()))
         .wrap_err("invalid stderr log filter")?;
     let file_filter = parse_filter(args.log_file_filter.as_deref().unwrap_or("debug"))
         .wrap_err("invalid file log filter")?;
-    let stderr_writer = BufferedTeeMakeWriter::new(LOG_BUFFER.clone(), stderr);
+    let routed_stderr = BoxMakeWriter::new(StderrRouterMakeWriter::new(
+        terminal_logging.active_flag(),
+        terminal_logging.buffer(),
+        stderr,
+    ));
+    let stderr_writer = BufferedTeeMakeWriter::new(LOG_BUFFER.clone(), routed_stderr);
     let stderr_layer = match args.log_format.unwrap_or_default() {
         LogFormat::Text => subscriber_fmt::layer()
             .log_internal_errors(false)
@@ -208,10 +221,12 @@ mod tests {
             log_file: Some(path.to_string_lossy().into_owned()),
             ..GlobalArgs::default()
         };
+        let handle = TerminalLoggingHandle::inactive(LogFormat::Text);
         let subscriber = build_subscriber(
             &args,
             CancellationToken::new(),
             BoxMakeWriter::new(io::sink),
+            &handle,
         )
         .unwrap();
         let dispatch = tracing::Dispatch::new(subscriber);
@@ -235,5 +250,62 @@ mod tests {
         }
         drop(dispatch);
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn active_terminal_handle_captures_stderr_logs_until_deactivated() {
+        use std::io::Write;
+        use std::sync::Arc;
+        use tracing_subscriber::fmt::MakeWriter;
+
+        #[derive(Clone, Default)]
+        struct SharedVec(Arc<Mutex<Vec<u8>>>);
+        struct GuardWriter(Arc<Mutex<Vec<u8>>>);
+        impl Write for GuardWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> MakeWriter<'a> for SharedVec {
+            type Writer = GuardWriter;
+            fn make_writer(&'a self) -> Self::Writer {
+                GuardWriter(Arc::clone(&self.0))
+            }
+        }
+
+        let direct = SharedVec::default();
+        let handle = TerminalLoggingHandle::inactive(LogFormat::Text);
+        let args = GlobalArgs {
+            log_filter: Some("info".into()),
+            ..GlobalArgs::default()
+        };
+        let subscriber = build_subscriber(
+            &args,
+            CancellationToken::new(),
+            BoxMakeWriter::new(direct.clone()),
+            &handle,
+        )
+        .unwrap();
+        let dispatch = tracing::Dispatch::new(subscriber);
+        dispatcher::with_default(&dispatch, || {
+            tracing::info!("before-inline");
+            handle.set_active(true);
+            tracing::info!("during-inline");
+            handle.set_active(false);
+            tracing::info!("after-inline");
+        });
+
+        let direct_text = String::from_utf8(direct.0.lock().unwrap().clone()).unwrap();
+        assert!(direct_text.contains("before-inline"));
+        assert!(!direct_text.contains("during-inline"));
+        assert!(direct_text.contains("after-inline"));
+
+        let captured = handle.snapshot(10).unwrap();
+        assert_eq!(captured.entries.len(), 1);
+        assert!(captured.entries[0].text.contains("during-inline"));
     }
 }

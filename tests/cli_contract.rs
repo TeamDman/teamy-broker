@@ -132,7 +132,8 @@ fn maintenance_force_is_an_explicit_typed_stop_operation() {
 fn pairing_request_conversion_does_not_read_process_stdin() {
     let id = uuid::Uuid::new_v4().to_string();
     let error = parse(&[
-        "phone-pair-confirm",
+        "phone",
+        "confirm",
         "--attempt-id",
         &id,
         "--comparison-stdin",
@@ -147,12 +148,11 @@ fn pairing_request_conversion_does_not_read_process_stdin() {
 #[test]
 fn opaque_ids_keep_their_wire_spelling_and_invalid_inputs_fail_before_dispatch() {
     let id = uuid::Uuid::new_v4().to_string().to_uppercase();
-    let AppRequest::PairingInspect(attempt_id) =
-        parse(&["phone-pair-inspect", "--attempt-id", &id])
-            .unwrap()
-            .command
-            .into_request()
-            .unwrap()
+    let AppRequest::PairingInspect(attempt_id) = parse(&["phone", "inspect", "--attempt-id", &id])
+        .unwrap()
+        .command
+        .into_request()
+        .unwrap()
     else {
         panic!("pairing inspection expected")
     };
@@ -167,10 +167,11 @@ fn opaque_ids_keep_their_wire_spelling_and_invalid_inputs_fail_before_dispatch()
     };
     assert_eq!(lease_id.as_str(), id);
     for args in [
-        ["phone-pair-inspect", "--attempt-id", "invalid"].as_slice(),
-        ["phone-pair-cancel", "--attempt-id", "invalid"].as_slice(),
+        ["phone", "inspect", "--attempt-id", "invalid"].as_slice(),
+        ["phone", "cancel", "--attempt-id", "invalid"].as_slice(),
         [
-            "phone-pair-confirm",
+            "phone",
+            "confirm",
             "--attempt-id",
             "invalid",
             "--comparison-stdin",
@@ -192,9 +193,12 @@ fn opaque_ids_keep_their_wire_spelling_and_invalid_inputs_fail_before_dispatch()
 
 #[test]
 fn phone_configuration_flags_build_requests_without_reading_state() {
+    use teamy_broker::cli::output::OutputFormat;
+
     let java = env::temp_dir().join("synthetic-java.exe");
     let args = [
-        "phone-configure",
+        "phone",
+        "configure",
         "--desktop-ip",
         "100.64.0.1",
         "--phone-ip",
@@ -217,11 +221,11 @@ fn phone_configuration_flags_build_requests_without_reading_state() {
         AppRequest::PhoneConfig(_)
     ));
     for (position, invalid) in [
-        (2, "127.0.0.1"),
-        (4, "100.64.0.1"),
-        (6, "bad node"),
-        (10, "0"),
-        (14, "relative-java"),
+        (3, "127.0.0.1"),
+        (5, "100.64.0.1"),
+        (7, "bad node"),
+        (11, "0"),
+        (15, "relative-java"),
     ] {
         let mut invalid_args = args;
         invalid_args[position] = invalid;
@@ -234,15 +238,53 @@ fn phone_configuration_flags_build_requests_without_reading_state() {
         );
     }
     for args in [
-        vec!["phone-config-show"],
-        vec!["phone-config-show", "--show-values"],
-        vec!["phone-config-validate"],
+        vec!["phone", "config", "show"],
+        vec!["phone", "config", "show", "--show-values"],
+        vec!["phone", "config", "show", "--connection-string"],
+        vec!["phone", "config", "show", "--connection-string", "--json"],
+        vec!["phone", "config", "validate"],
+        vec!["phone", "config", "validate", "--json"],
     ] {
+        let parsed = parse(&args).unwrap();
+        if args.contains(&"--json") {
+            assert_eq!(
+                parsed
+                    .command
+                    .effective_output_format(parsed.global_args.output_format)
+                    .unwrap(),
+                Some(OutputFormat::Json)
+            );
+        }
         assert!(matches!(
-            parse(&args).unwrap().command.into_request().unwrap(),
+            parsed.command.into_request().unwrap(),
             AppRequest::PhoneConfig(_)
         ));
     }
+
+    // Legacy flat phone-* top-level commands are cleanly removed.
+    for legacy in [
+        vec!["phone-status"],
+        vec!["phone-pair"],
+        vec!["phone-config-show"],
+        vec!["phone-cosigner-export"],
+    ] {
+        let _ = parse(&legacy).expect_err("legacy flat phone-* command must be rejected");
+    }
+
+    // `phone wizard` validates options cleanly without opening a terminal.
+    assert!(matches!(
+        parse(&["phone", "wizard", "--no-ui"])
+            .unwrap()
+            .command
+            .into_request()
+            .unwrap(),
+        AppRequest::PhoneWizard(_)
+    ));
+    let _ = parse(&["phone", "wizard", "--app-home", "relative-home"])
+        .unwrap()
+        .command
+        .into_request()
+        .expect_err("relative --app-home must fail before dispatch");
 }
 
 #[test]
@@ -529,8 +571,8 @@ fn phone_cosign_cli_schemas_validate_paths_and_json_flag_before_dispatch() {
     let manifest_str = manifest.to_str().unwrap();
     let cosig_str = cosig.to_str().unwrap();
 
-    // `phone-cosigner-export` supports `--json` and rejects conflicting `--output-format text`.
-    let export_cli = parse(&["phone-cosigner-export", "--json"]).unwrap();
+    // `phone cosigner export` supports `--json` and rejects conflicting `--output-format text`.
+    let export_cli = parse(&["phone", "cosigner", "export", "--json"]).unwrap();
     assert_eq!(
         export_cli
             .command
@@ -543,16 +585,25 @@ fn phone_cosign_cli_schemas_validate_paths_and_json_flag_before_dispatch() {
         AppRequest::PhoneCosignerExport
     ));
 
-    let conflicting_export =
-        parse(&["--output-format", "text", "phone-cosigner-export", "--json"]).unwrap();
+    let conflicting_export = parse(&[
+        "--output-format",
+        "text",
+        "phone",
+        "cosigner",
+        "export",
+        "--json",
+    ])
+    .unwrap();
     let _ = conflicting_export
         .command
         .effective_output_format(conflicting_export.global_args.output_format)
         .expect_err("--json must conflict with --output-format text");
 
-    // `phone-cosign-manifest` validates paths and `--json`.
+    // `phone cosigner sign` validates paths and `--json`.
     let cosign_cli = parse(&[
-        "phone-cosign-manifest",
+        "phone",
+        "cosigner",
+        "sign",
         "--manifest",
         manifest_str,
         "--cosignature-out",

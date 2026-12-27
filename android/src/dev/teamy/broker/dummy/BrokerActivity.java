@@ -1,237 +1,1318 @@
 package dev.teamy.broker.dummy;
+
+import android.Manifest;
 import android.app.Activity;
-import android.os.*;
-import android.view.WindowManager;
-import android.widget.*;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
-import java.util.concurrent.*;
+import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PersistableBundle;
+import android.os.SystemClock;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.text.method.PasswordTransformationMethod;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import android.view.autofill.AutofillManager;
+import android.view.inputmethod.EditorInfo;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
 /** Native request decisions/input and separately permissioned persistent relationship management. */
 public final class BrokerActivity extends Activity {
-    private final ExecutorService actor=Executors.newSingleThreadExecutor();
-    private final Handler ui=new Handler(Looper.getMainLooper());
-    private TextView comparison,status,request,durationHint,cosignerInfo;
-    private Button pair,replace,match,reject,start,approve,deny,cancel,send,autofill,copyCosignerSpki;
+    private static final int BG_CANVAS = Color.rgb(243, 246, 250);
+    private static final int CARD_BORDER = Color.rgb(220, 227, 238);
+    private static final int TEXT_PRIMARY = Color.rgb(22, 34, 53);
+    private static final int TEXT_MUTED = Color.rgb(82, 96, 117);
+    private static final int ACCENT_BLUE = Color.rgb(37, 99, 235);
+    private static final int ACCENT_BLUE_SOFT = Color.rgb(219, 234, 254);
+    private static final int ACCENT_BLUE_TEXT = Color.rgb(30, 64, 175);
+    private static final int ACCENT_EMERALD = Color.rgb(5, 150, 105);
+    private static final int ACCENT_EMERALD_SOFT = Color.rgb(220, 252, 231);
+    private static final int ACCENT_EMERALD_TEXT = Color.rgb(22, 101, 52);
+    private static final int ACCENT_AMBER_BG = Color.rgb(254, 243, 199);
+    private static final int ACCENT_AMBER_BORDER = Color.rgb(217, 119, 6);
+    private static final int ACCENT_AMBER_TEXT = Color.rgb(146, 64, 14);
+    private static final int ACCENT_INDIGO_BG = Color.rgb(224, 231, 255);
+    private static final int ACCENT_INDIGO_TEXT = Color.rgb(55, 48, 163);
+    private static final int DANGER_BG = Color.rgb(254, 226, 226);
+    private static final int DANGER_BORDER = Color.rgb(220, 38, 38);
+    private static final int DANGER_TEXT = Color.rgb(153, 27, 27);
+    private static final int NEUTRAL_BG = Color.rgb(232, 238, 247);
+    private static final int COSIGN_CARD_BG = Color.rgb(255, 248, 232);
+
+    private final ExecutorService actor = Executors.newSingleThreadExecutor();
+    private final Handler ui = new Handler(Looper.getMainLooper());
+
+    private float density;
+    private TextView statusPill, statusDetail, requestBadge, requestCountdown, requestIdle, durationHint;
+    private TextView step1Badge, configStatus, pairingHeadline, comparisonCodeView, cosignerInfo;
+    private LinearLayout notificationBanner, approvalCard, requestRowsContainer, durationRow, actionRow;
+    private LinearLayout setupCard, manualFieldsContainer, comparisonCard, comparisonButtonRow;
+    private Button connectionToggle, setupToggle, manualToggle;
+    private Button pair, replace, match, reject, approve, deny, cancel, send, autofill, copyCosignerSpki;
+    private EditText input, connectionStringInput;
+
     private volatile String cachedCosignerSpki;
+    private volatile boolean configPresent;
+    private boolean setupExpandedByUser;
+    private boolean manualExpanded;
+    private String renderedRequestKey = "";
+    private String lastPairingFeedback = "";
+    private boolean lastPairingFeedbackIsError;
+
     private KeyboardViewport viewport;
-    private EditText input;private String inputRequest;private LinearLayout approvalCard,settings,durationRow;
-    private ApprovalDuration selectedDuration=ApprovalDuration.ONCE_15M;
-    private long renderedDurationCap=-1L;
+    private String inputRequest;
+    private ApprovalDuration selectedDuration = ApprovalDuration.ONCE_15M;
+    private long renderedDurationCap = -1L;
     private volatile PairingClient pairing;
-    private boolean foreground,busy;
+    private boolean foreground, busy;
     private int generation;
     private String selected;
     private ApprovalNotifications notifications;
-    private String lastPairingTiming="Pairing timing: unavailable";
-    private long creationCount;private volatile PairingDiagnostics.Stage pairingStage=PairingDiagnostics.Stage.NONE;
-    private volatile PairingDiagnostics.Close lastPairingClose=PairingDiagnostics.Close.NONE;
-    private void stage(PairingDiagnostics.Stage value){pairingStage=value;getSharedPreferences("safe_pairing_diagnostics",MODE_PRIVATE).edit().putBoolean("active",value!=PairingDiagnostics.Stage.NONE&&value!=PairingDiagnostics.Stage.CLOSED).apply();}
-    private void closeReason(PairingDiagnostics.Close reason){lastPairingClose=reason;stage(PairingDiagnostics.Stage.CLOSED);getSharedPreferences("safe_pairing_diagnostics",MODE_PRIVATE).edit().putString("close",reason.name()).apply();}
-    private void lifecycle(){android.util.Log.i("BrokerLifecycle",PairingDiagnostics.format(creationCount,pairingStage,lastPairingClose).replace('\n',' '));}
+    private String lastPairingTiming = "Pairing timing: unavailable";
+    private long creationCount;
+    private volatile PairingDiagnostics.Stage pairingStage = PairingDiagnostics.Stage.NONE;
+    private volatile PairingDiagnostics.Close lastPairingClose = PairingDiagnostics.Close.NONE;
 
-    private final Runnable refresh=new Runnable(){public void run(){render();if(foreground)ui.postDelayed(this,500);}};
-    @Override public void onCreate(Bundle ignored){super.onCreate(null);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);notifications=new ApprovalNotifications(this);
-        android.content.SharedPreferences diagnosticPrefs=getSharedPreferences("safe_pairing_diagnostics",MODE_PRIVATE);
-        long prior=diagnosticPrefs.getLong("creations",0);creationCount=prior==Long.MAX_VALUE?prior:Math.max(0,prior)+1;
-        lastPairingClose=diagnosticPrefs.getBoolean("active",false)?PairingDiagnostics.Close.PROCESS_RECREATED:PairingDiagnostics.parseClose(diagnosticPrefs.getString("close","NONE"));
-        diagnosticPrefs.edit().putLong("creations",creationCount).putBoolean("active",false).putString("close",lastPairingClose.name()).apply();lifecycle();
-        ScrollView scroll=new ScrollView(this);LinearLayout layout=new LinearLayout(this);layout.setOrientation(LinearLayout.VERTICAL);int pad=(int)(24*getResources().getDisplayMetrics().density);layout.setPadding(pad,pad,pad,pad);scroll.addView(layout);viewport=KeyboardViewport.install(this,scroll);
-        layout.setBackgroundColor(android.graphics.Color.rgb(242,245,250));
-        text(layout,"TEAMY",14).setTextColor(android.graphics.Color.rgb(42,91,175));
-        text(layout,"Desktop approvals",30).setTypeface(null,android.graphics.Typeface.BOLD);
-        android.content.pm.PackageInfo installed;
-        try{installed=getPackageManager().getPackageInfo(getPackageName(),0);}catch(android.content.pm.PackageManager.NameNotFoundException impossible){throw new IllegalStateException(impossible);}
-        final String appVersion=installed.versionName;final long appCode=installed.getLongVersionCode();
-        final boolean privateRelease="dev.teamy.broker.release".equals(getPackageName())&&(installed.applicationInfo.flags&android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)==0;
-        text(layout,"Version "+appVersion+" · build "+appCode+(privateRelease?" · PRIVATE RELEASE":" · NO VAULT"),15);
-        button(layout,"Copy debug info",()->{
-            String report=SafeDebugInfo.format(appVersion,appCode,PhoneService.snapshot().status,privateRelease)+"\n"+PairingDiagnostics.format(creationCount,pairingStage,lastPairingClose)+"\n"+(pairing==null?lastPairingTiming:pairing.safeTiming());
-            android.content.ClipboardManager clipboard=getSystemService(android.content.ClipboardManager.class);
-            android.content.ClipData clip=android.content.ClipData.newPlainText("Teamy Broker safe debug info",report);
-            android.os.PersistableBundle extras=new android.os.PersistableBundle();extras.putBoolean("android.content.extra.IS_SENSITIVE",true);clip.getDescription().setExtras(extras);
-            clipboard.setPrimaryClip(clip);android.widget.Toast.makeText(this,"Safe debug info copied",android.widget.Toast.LENGTH_SHORT).show();
-        });
-        status=text(layout,"Checking paired desktop…",16);
-        approvalCard=card(layout);text(approvalCard,"Current request",20).setTypeface(null,android.graphics.Typeface.BOLD);
-        request=text(approvalCard,"No pending request.",17);
-        input=new EditText(this);input.setHint("Credential value · stays on this request");input.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);input.setAutofillHints(android.view.View.AUTOFILL_HINT_PASSWORD);input.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_YES);input.setSaveEnabled(false);input.setSingleLine(true);input.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance());input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(4096)});approvalCard.addView(input);viewport.watch(input);
-        autofill=button(approvalCard,"Choose with password manager",()->getSystemService(android.view.autofill.AutofillManager.class).requestAutofill(input));
-        send=button(approvalCard,"Send to paired desktop",()->send());
-        durationHint=text(approvalCard,"",13);durationHint.setVisibility(android.view.View.GONE);
-        durationRow=new LinearLayout(this);durationRow.setOrientation(LinearLayout.HORIZONTAL);durationRow.setVisibility(android.view.View.GONE);approvalCard.addView(durationRow);
-        approve=button(approvalCard,"Approve desktop read",()->submit("approve",selectedDuration));deny=button(approvalCard,"Deny",()->submit("deny",null));cancel=button(approvalCard,"Cancel request",()->submit("cancel",null));
-        text(approvalCard,"Phone supply is your explicit action. Autofill may support login fields; search your item manually if unavailable. No automatic op:// lookup. Remembered durations apply only to desktop 1Password reads (never manual supply or fixtures). Broker leases do not expire the underlying token.",13);
-        Button settingsToggle=button(layout,"Connection & identity settings",()->settings.setVisibility(settings.getVisibility()==android.view.View.VISIBLE?android.view.View.GONE:android.view.View.VISIBLE));
-        settings=card(layout);settings.setVisibility(android.view.View.GONE);layout=settings;
-        text(layout,"Pair once with this desktop over Tailscale. Compare all four groups and Match on BOTH screens. Saved pairing defaults to harmless previews. Credential actions require one exact, separately enabled request permission. Background connection uses an ongoing service notification. Android sleep/OEM restrictions may delay delivery.",16);
-        text(layout,"Private connection settings are stored only in this app. Stop the approval connection before saving. To change a paired peer, forget the phone identity and run desktop phone-revoke first.",14);
-        EditText desktopAddress=profileInput(layout,"Desktop Tailscale IPv4 address");
-        EditText phoneAddress=profileInput(layout,"Phone Tailscale IPv4 address");
-        EditText desktopNode=profileInput(layout,"Desktop Tailscale node ID");
-        EditText phoneNode=profileInput(layout,"Phone Tailscale node ID");
-        TextView configurationStatus=text(layout,"",14);
-        button(layout,"Save private connection settings",()->{
-            if(busy||pairing!=null||PhoneService.snapshot().service!=null){configurationStatus.setText("Stop pairing and the approval connection before changing settings.");return;}
-            try{
-                PrivatePhoneConfig profile=new PrivatePhoneConfig(desktopAddress.getText().toString(),phoneAddress.getText().toString(),desktopNode.getText().toString(),phoneNode.getText().toString());
-                PhoneConfigStore.save(this,profile);
-                desktopAddress.getText().clear();phoneAddress.getText().clear();desktopNode.getText().clear();phoneNode.getText().clear();
-                configurationStatus.setText("Private connection settings saved.");
-            }catch(Exception unavailable){configurationStatus.setText("Connection settings rejected or unavailable. A paired peer must be forgotten before its settings can change.");}
-        });
-        pair=button(layout,"Pair phone · run desktop phone-pair first",this::pair);
-        replace=button(layout,"Replace phone identity · desktop replacement window",this::pair);
-        text(layout,"Replacement creates a TLS-compatible hardware key after your explicit tap. Compare and Match again. Current key and pairing remain saved until authenticated enrollment completes; the previous identity is retained for coordinated recovery.",14);
-        comparison=text(layout,"No comparison active.",22);
-        comparison.setOnClickListener(view->{
-            PairingClient channel=pairing;
-            String code=channel==null?null:PairingContinuation.copyValue(channel.comparison,foreground,channel.live(),busy);
-            if(code==null)return;
-            android.content.ClipData clip=android.content.ClipData.newPlainText("Teamy Broker pairing comparison",code);
-            android.os.PersistableBundle extras=new android.os.PersistableBundle();extras.putBoolean("android.content.extra.IS_SENSITIVE",true);clip.getDescription().setExtras(extras);
-            getSystemService(android.content.ClipboardManager.class).setPrimaryClip(clip);
-            android.widget.Toast.makeText(this,"Copied",android.widget.Toast.LENGTH_SHORT).show();
-        });
+    private void stage(PairingDiagnostics.Stage value) {
+        pairingStage = value;
+        getSharedPreferences("safe_pairing_diagnostics", MODE_PRIVATE)
+            .edit()
+            .putBoolean("active", value != PairingDiagnostics.Stage.NONE && value != PairingDiagnostics.Stage.CLOSED)
+            .apply();
+    }
 
-        match=button(layout,"Match · all four groups agree",()->match());reject=button(layout,"Reject pairing",()->{closeReason(PairingDiagnostics.Close.EXPLICIT_REJECT);endPair();});
-        button(layout,"Enable notifications",()->notifications.enable());
-        start=button(layout,"Start approval connection",()->{
-            try{PhoneConfigStore.load(this);}catch(Exception unavailable){status.setText("Configure private connection settings first.");return;}
-            android.app.NotificationManager manager=getSystemService(android.app.NotificationManager.class);
-            if(!manager.areNotificationsEnabled()||(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)){notifications.enable();status.setText("Enable notifications, then tap Start again.");return;}
-            android.app.NotificationChannel channel=manager.getNotificationChannel("approval-connection");
-            if(channel!=null&&channel.getImportance()==android.app.NotificationManager.IMPORTANCE_NONE){status.setText("Approval connection channel blocked; enable it in Android notification settings.");return;}
-            try{startForegroundService(new Intent(this,PhoneService.class).setAction("start"));}catch(Exception e){status.setText("Open this screen and enable notifications before starting.");}});
-        button(layout,"Stop approval connection",()->stopService(new Intent(this,PhoneService.class)));
-        cosignerInfo=text(layout,"Update co-signer key: loading…",14);
-        copyCosignerSpki=button(layout,"Copy co-signer SPKI",()->{
-            String spki=cachedCosignerSpki;
-            if(spki==null||spki.isEmpty()){android.widget.Toast.makeText(this,"Co-signer SPKI unavailable",android.widget.Toast.LENGTH_SHORT).show();return;}
-            android.content.ClipData clip=android.content.ClipData.newPlainText("Teamy Broker phone co-signer SPKI",spki);
-            getSystemService(android.content.ClipboardManager.class).setPrimaryClip(clip);
-            android.widget.Toast.makeText(this,"Co-signer SPKI copied",android.widget.Toast.LENGTH_SHORT).show();
-        });
-        copyCosignerSpki.setEnabled(false);
+    private void closeReason(PairingDiagnostics.Close reason) {
+        lastPairingClose = reason;
+        stage(PairingDiagnostics.Stage.CLOSED);
+        getSharedPreferences("safe_pairing_diagnostics", MODE_PRIVATE)
+            .edit()
+            .putString("close", reason.name())
+            .apply();
+    }
+
+    private void lifecycle() {
+        android.util.Log.i(
+            "BrokerLifecycle",
+            PairingDiagnostics.format(creationCount, pairingStage, lastPairingClose).replace('\n', ' ')
+        );
+    }
+
+    private final Runnable refresh = new Runnable() {
+        public void run() {
+            render();
+            if (foreground) ui.postDelayed(this, 500);
+        }
+    };
+
+    @Override
+    public void onCreate(Bundle ignored) {
+        super.onCreate(null);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        notifications = new ApprovalNotifications(this);
+        density = getResources().getDisplayMetrics().density;
+
+        SharedPreferences diagnosticPrefs = getSharedPreferences("safe_pairing_diagnostics", MODE_PRIVATE);
+        long prior = diagnosticPrefs.getLong("creations", 0);
+        creationCount = prior == Long.MAX_VALUE ? prior : Math.max(0, prior) + 1;
+        lastPairingClose = diagnosticPrefs.getBoolean("active", false)
+            ? PairingDiagnostics.Close.PROCESS_RECREATED
+            : PairingDiagnostics.parseClose(diagnosticPrefs.getString("close", "NONE"));
+        diagnosticPrefs.edit()
+            .putLong("creations", creationCount)
+            .putBoolean("active", false)
+            .putString("close", lastPairingClose.name())
+            .apply();
+        lifecycle();
+
+        PackageInfo installed;
+        try {
+            installed = getPackageManager().getPackageInfo(getPackageName(), 0);
+        } catch (PackageManager.NameNotFoundException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+        final String appVersion = installed.versionName;
+        final long appCode = installed.getLongVersionCode();
+        final boolean privateRelease = "dev.teamy.broker.release".equals(getPackageName())
+            && (installed.applicationInfo.flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0;
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG_CANVAS);
+        scroll.setFillViewport(true);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(BG_CANVAS);
+        int outerPad = dp(18);
+        root.setPadding(outerPad, dp(20), outerPad, dp(28));
+        scroll.addView(root);
+        viewport = KeyboardViewport.install(this, scroll);
+
+        buildHeaderCard(root, appVersion, appCode, privateRelease);
+        buildApprovalCard(root);
+        buildSetupToggleAndCard(root, appVersion, appCode, privateRelease);
+
+        setupExpandedByUser = !PhoneIdentity.paired(this);
+        loadInitialConfigState();
         loadCosignerIdentity();
-        button(layout,"Forget phone identity",()->{endPair();stopService(new Intent(this,PhoneService.class));actor.execute(()->{try{PhoneIdentity.forget(this);cachedCosignerSpki=null;runOnUiThread(()->{status.setText("Phone identity forgotten. Also run desktop phone-revoke.");cosignerInfo.setText("Update co-signer key deleted.");copyCosignerSpki.setEnabled(false);});}catch(Exception e){runOnUiThread(()->status.setText("Identity deletion failed."));}});});
         render();
     }
-    private LinearLayout card(LinearLayout parent){LinearLayout view=new LinearLayout(this);view.setOrientation(LinearLayout.VERTICAL);int p=(int)(18*getResources().getDisplayMetrics().density);view.setPadding(p,p,p,p);android.graphics.drawable.GradientDrawable background=new android.graphics.drawable.GradientDrawable();background.setColor(android.graphics.Color.WHITE);background.setCornerRadius(p);view.setBackground(background);LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);params.setMargins(0,p,0,p);parent.addView(view,params);return view;}
-    private void clearInput(){if(input!=null)input.getText().clear();}
-    private void send(){String id=selected;if(id==null)return;try(ApprovalInput value=new ApprovalInput(input.getText())){if(!CredentialInputHandoff.send(value,this::clearInput,()->getSystemService(android.view.autofill.AutofillManager.class).cancel(),bytes->PhoneService.supply(id,bytes)))status.setText("Request unavailable; value cleared.");}catch(Exception ignored){clearInput();status.setText("Unable to send. Value cleared; re-enter only while this request is live.");}}
-    private TextView text(LinearLayout layout,String value,int size){TextView view=new TextView(this);view.setText(value);view.setTextSize(size);view.setTextColor(android.graphics.Color.rgb(24,36,55));view.setPadding(0,12,0,12);view.setSaveEnabled(false);layout.addView(view);return view;}
-    private EditText profileInput(LinearLayout layout,String hint){EditText view=new EditText(this);view.setHint(hint);view.setSingleLine(true);view.setSaveEnabled(false);view.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);view.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);layout.addView(view);return view;}
-    private Button button(LinearLayout layout,String value,Runnable action){Button button=new Button(this);button.setText(value);button.setMinHeight((int)(48*getResources().getDisplayMetrics().density));button.setAllCaps(false);button.setOnClickListener(v->action.run());button.setSaveEnabled(false);layout.addView(button);return button;}
-    private void loadCosignerIdentity(){
-        actor.execute(()->{
-            try{
-                String spki=PhoneCosigner.spkiBase64();
-                String fingerprint=CosignerKeyPolicy.formatFingerprint(PhoneCosigner.spkiFingerprintHex());
-                cachedCosignerSpki=spki;
-                runOnUiThread(()->{
-                    cosignerInfo.setText("Update co-signer key (SHA-256):\n"+fingerprint);
+
+    private void buildHeaderCard(LinearLayout root, String appVersion, long appCode, boolean privateRelease) {
+        LinearLayout card = card(root);
+
+        LinearLayout topRow = horizontalRow();
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView brand = label("TEAMY BROKER", 13, ACCENT_BLUE, true);
+        LinearLayout.LayoutParams brandParams = new LinearLayout.LayoutParams(0, -2, 1f);
+        topRow.addView(brand, brandParams);
+
+        TextView versionBadge = pill(
+            "v" + appVersion + (privateRelease ? " · PRIVATE RELEASE" : " · NO VAULT"),
+            NEUTRAL_BG, CARD_BORDER, TEXT_MUTED
+        );
+        topRow.addView(versionBadge);
+        card.addView(topRow);
+
+        TextView title = label("Desktop Approvals", 26, TEXT_PRIMARY, true);
+        title.setPadding(0, dp(4), 0, dp(8));
+        card.addView(title);
+
+        LinearLayout pillRow = horizontalRow();
+        pillRow.setGravity(Gravity.CENTER_VERTICAL);
+        statusPill = pill("Checking status…", NEUTRAL_BG, CARD_BORDER, TEXT_MUTED);
+        pillRow.addView(statusPill);
+        card.addView(pillRow);
+
+        statusDetail = label("Checking paired desktop…", 14, TEXT_MUTED, false);
+        statusDetail.setPadding(0, dp(8), 0, dp(4));
+        card.addView(statusDetail);
+
+        notificationBanner = new LinearLayout(this);
+        notificationBanner.setOrientation(LinearLayout.VERTICAL);
+        notificationBanner.setPadding(dp(12), dp(10), dp(12), dp(10));
+        notificationBanner.setBackground(roundedBox(ACCENT_AMBER_BG, ACCENT_AMBER_BORDER, 1, 12));
+        LinearLayout.LayoutParams bannerParams = new LinearLayout.LayoutParams(-1, -2);
+        bannerParams.setMargins(0, dp(8), 0, dp(4));
+        TextView bannerText = label(
+            "Notifications are disabled. Enable them so approval requests and the background connection stay active.",
+            13, ACCENT_AMBER_TEXT, false
+        );
+        notificationBanner.addView(bannerText);
+        Button enableBannerBtn = styledButton(
+            "Enable Notifications", ACCENT_AMBER_BORDER, Color.WHITE, 0, () -> notifications.enable()
+        );
+        LinearLayout.LayoutParams bannerBtnParams = new LinearLayout.LayoutParams(-1, -2);
+        bannerBtnParams.setMargins(0, dp(8), 0, 0);
+        notificationBanner.addView(enableBannerBtn, bannerBtnParams);
+        notificationBanner.setVisibility(View.GONE);
+        card.addView(notificationBanner, bannerParams);
+
+        connectionToggle = styledButton(
+            "Start Approval Connection", ACCENT_BLUE, Color.WHITE, 0, this::toggleApprovalConnection
+        );
+        LinearLayout.LayoutParams connParams = new LinearLayout.LayoutParams(-1, -2);
+        connParams.setMargins(0, dp(10), 0, 0);
+        card.addView(connectionToggle, connParams);
+    }
+
+    private void buildApprovalCard(LinearLayout root) {
+        approvalCard = card(root);
+
+        LinearLayout headerRow = horizontalRow();
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        requestBadge = pill("IDLE", NEUTRAL_BG, CARD_BORDER, TEXT_MUTED);
+        headerRow.addView(requestBadge);
+
+        View spacer = new View(this);
+        headerRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        requestCountdown = pill("", ACCENT_BLUE_SOFT, ACCENT_BLUE, ACCENT_BLUE_TEXT);
+        requestCountdown.setVisibility(View.GONE);
+        headerRow.addView(requestCountdown);
+        approvalCard.addView(headerRow);
+
+        requestIdle = label(
+            "All caught up. New desktop approval and update co-sign requests appear here automatically.",
+            15, TEXT_MUTED, false
+        );
+        requestIdle.setPadding(0, dp(12), 0, dp(4));
+        approvalCard.addView(requestIdle);
+
+        requestRowsContainer = new LinearLayout(this);
+        requestRowsContainer.setOrientation(LinearLayout.VERTICAL);
+        requestRowsContainer.setPadding(0, dp(10), 0, dp(4));
+        requestRowsContainer.setVisibility(View.GONE);
+        approvalCard.addView(requestRowsContainer);
+
+        input = new EditText(this);
+        input.setHint("Credential value · stays on this request");
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setAutofillHints(View.AUTOFILL_HINT_PASSWORD);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_YES);
+        input.setSaveEnabled(false);
+        input.setSingleLine(true);
+        input.setTransformationMethod(PasswordTransformationMethod.getInstance());
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(4096)});
+        styleInput(input);
+        LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(-1, -2);
+        inputParams.setMargins(0, dp(8), 0, dp(6));
+        approvalCard.addView(input, inputParams);
+        viewport.watch(input);
+
+        autofill = styledButton(
+            "Choose with Password Manager", NEUTRAL_BG, TEXT_PRIMARY, CARD_BORDER,
+            () -> getSystemService(AutofillManager.class).requestAutofill(input)
+        );
+        approvalCard.addView(autofill, marginTopParams(6));
+
+        send = styledButton("Send to Paired Desktop", ACCENT_BLUE, Color.WHITE, 0, this::send);
+        approvalCard.addView(send, marginTopParams(6));
+
+        durationHint = label("", 13, TEXT_MUTED, false);
+        durationHint.setPadding(0, dp(8), 0, dp(4));
+        durationHint.setVisibility(View.GONE);
+        approvalCard.addView(durationHint);
+
+        durationRow = horizontalRow();
+        durationRow.setVisibility(View.GONE);
+        approvalCard.addView(durationRow);
+
+        approve = styledButton(
+            "Approve Desktop Read", ACCENT_BLUE, Color.WHITE, 0,
+            () -> submit("approve", selectedDuration)
+        );
+        approvalCard.addView(approve, marginTopParams(10));
+
+        actionRow = horizontalRow();
+        deny = styledButton(
+            "Deny", DANGER_BG, DANGER_TEXT, DANGER_BORDER,
+            () -> submit("deny", null)
+        );
+        cancel = styledButton(
+            "Cancel", NEUTRAL_BG, TEXT_PRIMARY, CARD_BORDER,
+            () -> submit("cancel", null)
+        );
+        LinearLayout.LayoutParams halfLeft = new LinearLayout.LayoutParams(0, -2, 1f);
+        halfLeft.setMargins(0, dp(8), dp(4), 0);
+        LinearLayout.LayoutParams halfRight = new LinearLayout.LayoutParams(0, -2, 1f);
+        halfRight.setMargins(dp(4), dp(8), 0, 0);
+        actionRow.addView(deny, halfLeft);
+        actionRow.addView(cancel, halfRight);
+        approvalCard.addView(actionRow);
+
+        TextView footnote = label(
+            "Phone supply is always explicit. No automatic op:// lookup. Remembered durations apply only to eligible desktop 1Password reads.",
+            12, TEXT_MUTED, false
+        );
+        footnote.setPadding(0, dp(10), 0, 0);
+        approvalCard.addView(footnote);
+    }
+
+    private void buildSetupToggleAndCard(
+        LinearLayout root,
+        final String appVersion,
+        final long appCode,
+        final boolean privateRelease
+    ) {
+        setupToggle = styledButton(
+            "Setup, Pairing & Device Settings", Color.WHITE, TEXT_PRIMARY, CARD_BORDER,
+            () -> {
+                setupExpandedByUser = !setupExpandedByUser;
+                render();
+            }
+        );
+        LinearLayout.LayoutParams toggleParams = new LinearLayout.LayoutParams(-1, -2);
+        toggleParams.setMargins(0, dp(6), 0, dp(4));
+        root.addView(setupToggle, toggleParams);
+
+        setupCard = card(root);
+
+        // --- Step 1: Connect to Desktop ---
+        LinearLayout step1Header = horizontalRow();
+        step1Header.setGravity(Gravity.CENTER_VERTICAL);
+        step1Header.addView(pill("STEP 1", ACCENT_BLUE_SOFT, ACCENT_BLUE, ACCENT_BLUE_TEXT));
+        TextView step1Title = label("Connect to Desktop", 18, TEXT_PRIMARY, true);
+        step1Title.setPadding(dp(8), 0, dp(8), 0);
+        step1Header.addView(step1Title, new LinearLayout.LayoutParams(0, -2, 1f));
+        step1Badge = pill("Checking…", NEUTRAL_BG, CARD_BORDER, TEXT_MUTED);
+        step1Header.addView(step1Badge);
+        setupCard.addView(step1Header);
+
+        TextView step1Hint = label(
+            "Copy the one-line setup URI from `teamy-broker phone wizard` or `teamy-broker phone config show --connection-string` on desktop, then tap Paste & Apply.",
+            13, TEXT_MUTED, false
+        );
+        step1Hint.setPadding(0, dp(8), 0, dp(8));
+        setupCard.addView(step1Hint);
+
+        connectionStringInput = profileInput("teamy-broker-connect://v1?desktop=...");
+        setupCard.addView(connectionStringInput);
+
+        Button pasteApply = styledButton(
+            "Paste & Apply Connection String", ACCENT_BLUE, Color.WHITE, 0,
+            this::pasteAndApplyConnectionString
+        );
+        setupCard.addView(pasteApply, marginTopParams(8));
+
+        configStatus = label("", 13, TEXT_MUTED, false);
+        configStatus.setPadding(0, dp(6), 0, dp(2));
+        configStatus.setVisibility(View.GONE);
+        setupCard.addView(configStatus);
+
+        manualToggle = styledButton(
+            "▸ Manual fields (IPs & Node IDs)", NEUTRAL_BG, TEXT_PRIMARY, CARD_BORDER,
+            () -> {
+                manualExpanded = !manualExpanded;
+                manualFieldsContainer.setVisibility(manualExpanded ? View.VISIBLE : View.GONE);
+                manualToggle.setText(manualExpanded ? "▾ Hide manual fields" : "▸ Manual fields (IPs & Node IDs)");
+            }
+        );
+        setupCard.addView(manualToggle, marginTopParams(8));
+
+        manualFieldsContainer = new LinearLayout(this);
+        manualFieldsContainer.setOrientation(LinearLayout.VERTICAL);
+        manualFieldsContainer.setVisibility(View.GONE);
+        manualFieldsContainer.setPadding(0, dp(8), 0, 0);
+
+        final EditText desktopAddress = profileInput("Desktop Tailscale IPv4 address");
+        final EditText phoneAddress = profileInput("Phone Tailscale IPv4 address");
+        final EditText desktopNode = profileInput("Desktop Tailscale node ID");
+        final EditText phoneNode = profileInput("Phone Tailscale node ID");
+        manualFieldsContainer.addView(desktopAddress, marginTopParams(4));
+        manualFieldsContainer.addView(phoneAddress, marginTopParams(6));
+        manualFieldsContainer.addView(desktopNode, marginTopParams(6));
+        manualFieldsContainer.addView(phoneNode, marginTopParams(6));
+
+        Button saveManual = styledButton(
+            "Save Manual Connection Settings", ACCENT_BLUE_SOFT, ACCENT_BLUE_TEXT, ACCENT_BLUE,
+            () -> saveProfile(
+                desktopAddress.getText().toString(),
+                phoneAddress.getText().toString(),
+                desktopNode.getText().toString(),
+                phoneNode.getText().toString(),
+                () -> {
+                    desktopAddress.getText().clear();
+                    phoneAddress.getText().clear();
+                    desktopNode.getText().clear();
+                    phoneNode.getText().clear();
+                }
+            )
+        );
+        manualFieldsContainer.addView(saveManual, marginTopParams(8));
+        setupCard.addView(manualFieldsContainer);
+
+        addDivider(setupCard);
+
+        // --- Step 2: Pair with Desktop ---
+        LinearLayout step2Header = horizontalRow();
+        step2Header.setGravity(Gravity.CENTER_VERTICAL);
+        step2Header.addView(pill("STEP 2", ACCENT_BLUE_SOFT, ACCENT_BLUE, ACCENT_BLUE_TEXT));
+        TextView step2Title = label("Pair with Desktop", 18, TEXT_PRIMARY, true);
+        step2Title.setPadding(dp(8), 0, 0, 0);
+        step2Header.addView(step2Title);
+        setupCard.addView(step2Header);
+
+        TextView step2Hint = label(
+            "Run `teamy-broker phone wizard` or `teamy-broker phone pair` on desktop, then tap Pair Phone below. Compare all four groups and confirm on BOTH screens.",
+            13, TEXT_MUTED, false
+        );
+        step2Hint.setPadding(0, dp(8), 0, dp(8));
+        setupCard.addView(step2Hint);
+
+        pair = styledButton("Pair Phone", ACCENT_BLUE, Color.WHITE, 0, this::pair);
+        setupCard.addView(pair, marginTopParams(4));
+
+        replace = styledButton(
+            "Replace Phone Identity (Stop Connection First)", NEUTRAL_BG, TEXT_PRIMARY, CARD_BORDER,
+            this::pair
+        );
+        setupCard.addView(replace, marginTopParams(6));
+
+        // Dedicated high-contrast Comparison Code Card
+        comparisonCard = new LinearLayout(this);
+        comparisonCard.setOrientation(LinearLayout.VERTICAL);
+        comparisonCard.setPadding(dp(14), dp(14), dp(14), dp(14));
+        comparisonCard.setBackground(roundedBox(ACCENT_INDIGO_BG, ACCENT_BLUE, 2, 14));
+        comparisonCard.setVisibility(View.GONE);
+
+        pairingHeadline = label("UKEY2 Pairing Comparison", 13, ACCENT_INDIGO_TEXT, true);
+        pairingHeadline.setGravity(Gravity.CENTER_HORIZONTAL);
+        comparisonCard.addView(pairingHeadline);
+
+        comparisonCodeView = new TextView(this);
+        comparisonCodeView.setTextSize(24);
+        comparisonCodeView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        comparisonCodeView.setTextColor(TEXT_PRIMARY);
+        comparisonCodeView.setGravity(Gravity.CENTER_HORIZONTAL);
+        comparisonCodeView.setPadding(dp(8), dp(12), dp(8), dp(12));
+        comparisonCodeView.setSaveEnabled(false);
+        comparisonCodeView.setOnClickListener(view -> {
+            PairingClient channel = pairing;
+            String code = channel == null
+                ? null
+                : PairingContinuation.copyValue(channel.comparison, foreground, channel.live(), busy);
+            if (code == null) return;
+            ClipData clip = ClipData.newPlainText("Teamy Broker pairing comparison", code);
+            PersistableBundle extras = new PersistableBundle();
+            extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+            clip.getDescription().setExtras(extras);
+            getSystemService(ClipboardManager.class).setPrimaryClip(clip);
+            Toast.makeText(this, "Comparison code copied", Toast.LENGTH_SHORT).show();
+        });
+        comparisonCard.addView(comparisonCodeView);
+
+        comparisonButtonRow = horizontalRow();
+        match = styledButton("Codes Match", ACCENT_EMERALD, Color.WHITE, 0, this::match);
+        reject = styledButton("Reject", DANGER_BG, DANGER_TEXT, DANGER_BORDER, () -> {
+            closeReason(PairingDiagnostics.Close.EXPLICIT_REJECT);
+            endPair();
+        });
+        LinearLayout.LayoutParams mLeft = new LinearLayout.LayoutParams(0, -2, 1f);
+        mLeft.setMargins(0, dp(4), dp(4), 0);
+        LinearLayout.LayoutParams mRight = new LinearLayout.LayoutParams(0, -2, 1f);
+        mRight.setMargins(dp(4), dp(4), 0, 0);
+        comparisonButtonRow.addView(match, mLeft);
+        comparisonButtonRow.addView(reject, mRight);
+        comparisonCard.addView(comparisonButtonRow);
+
+        setupCard.addView(comparisonCard, marginTopParams(10));
+
+        addDivider(setupCard);
+
+        // --- Step 3: Hardware Co-Signer & Advanced ---
+        LinearLayout step3Header = horizontalRow();
+        step3Header.setGravity(Gravity.CENTER_VERTICAL);
+        step3Header.addView(pill("STEP 3", ACCENT_EMERALD_SOFT, ACCENT_EMERALD, ACCENT_EMERALD_TEXT));
+        TextView step3Title = label("Hardware Co-Signer & Advanced", 18, TEXT_PRIMARY, true);
+        step3Title.setPadding(dp(8), 0, 0, 0);
+        step3Header.addView(step3Title);
+        setupCard.addView(step3Header);
+
+        TextView cosignerLabel = label("Android Keystore ECDSA P-256 SHA-256 Fingerprint", 13, TEXT_MUTED, true);
+        cosignerLabel.setPadding(0, dp(8), 0, dp(4));
+        setupCard.addView(cosignerLabel);
+
+        cosignerInfo = new TextView(this);
+        cosignerInfo.setText("Loading hardware co-signer key…");
+        cosignerInfo.setTextSize(13);
+        cosignerInfo.setTypeface(Typeface.MONOSPACE);
+        cosignerInfo.setTextColor(TEXT_PRIMARY);
+        cosignerInfo.setPadding(dp(12), dp(10), dp(12), dp(10));
+        cosignerInfo.setBackground(roundedBox(BG_CANVAS, CARD_BORDER, 1, 10));
+        cosignerInfo.setSaveEnabled(false);
+        setupCard.addView(cosignerInfo);
+
+        copyCosignerSpki = styledButton("Copy Co-Signer SPKI", NEUTRAL_BG, TEXT_PRIMARY, CARD_BORDER, () -> {
+            String spki = cachedCosignerSpki;
+            if (spki == null || spki.isEmpty()) {
+                Toast.makeText(this, "Co-signer SPKI unavailable", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            ClipData clip = ClipData.newPlainText("Teamy Broker phone co-signer SPKI", spki);
+            getSystemService(ClipboardManager.class).setPrimaryClip(clip);
+            Toast.makeText(this, "Co-signer SPKI copied", Toast.LENGTH_SHORT).show();
+        });
+        copyCosignerSpki.setEnabled(false);
+        setupCard.addView(copyCosignerSpki, marginTopParams(8));
+
+        LinearLayout utilRow = horizontalRow();
+        Button enableNotificationsBtn = styledButton(
+            "Enable Notifications", NEUTRAL_BG, TEXT_PRIMARY, CARD_BORDER,
+            () -> notifications.enable()
+        );
+        Button copyDebugBtn = styledButton("Copy Debug Info", NEUTRAL_BG, TEXT_PRIMARY, CARD_BORDER, () -> {
+            String report = SafeDebugInfo.format(appVersion, appCode, PhoneService.snapshot().status, privateRelease)
+                + "\n" + PairingDiagnostics.format(creationCount, pairingStage, lastPairingClose)
+                + "\n" + (pairing == null ? lastPairingTiming : pairing.safeTiming());
+            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+            ClipData clip = ClipData.newPlainText("Teamy Broker safe debug info", report);
+            PersistableBundle extras = new PersistableBundle();
+            extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+            clip.getDescription().setExtras(extras);
+            clipboard.setPrimaryClip(clip);
+            Toast.makeText(this, "Safe debug info copied", Toast.LENGTH_SHORT).show();
+        });
+        LinearLayout.LayoutParams uLeft = new LinearLayout.LayoutParams(0, -2, 1f);
+        uLeft.setMargins(0, dp(8), dp(4), 0);
+        LinearLayout.LayoutParams uRight = new LinearLayout.LayoutParams(0, -2, 1f);
+        uRight.setMargins(dp(4), dp(8), 0, 0);
+        utilRow.addView(enableNotificationsBtn, uLeft);
+        utilRow.addView(copyDebugBtn, uRight);
+        setupCard.addView(utilRow);
+
+        addDivider(setupCard);
+
+        TextView dangerHint = label(
+            "Replacing a paired desktop requires forgetting this phone identity and running `teamy-broker phone revoke` on desktop.",
+            12, TEXT_MUTED, false
+        );
+        dangerHint.setPadding(0, 0, 0, dp(8));
+        setupCard.addView(dangerHint);
+
+        Button forgetBtn = styledButton("Forget Phone Identity", DANGER_BG, DANGER_TEXT, DANGER_BORDER, () -> {
+            endPair();
+            stopService(new Intent(this, PhoneService.class));
+            actor.execute(() -> {
+                try {
+                    PhoneIdentity.forget(this);
+                    cachedCosignerSpki = null;
+                    runOnUiThread(() -> {
+                        setupExpandedByUser = true;
+                        setPairingFeedback("Phone identity forgotten. Also run `teamy-broker phone revoke` on desktop.", false);
+                        cosignerInfo.setText("Hardware co-signer key deleted.");
+                        copyCosignerSpki.setEnabled(false);
+                        render();
+                    });
+                } catch (Exception e) {
+                    runOnUiThread(() -> setPairingFeedback("Identity deletion failed.", true));
+                }
+            });
+        });
+        setupCard.addView(forgetBtn);
+    }
+
+    private void pasteAndApplyConnectionString() {
+        String candidate = connectionStringInput.getText().toString().trim();
+        if (candidate.isEmpty()) {
+            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+            if (clipboard != null && clipboard.hasPrimaryClip()) {
+                ClipData clip = clipboard.getPrimaryClip();
+                if (clip != null && clip.getItemCount() > 0) {
+                    CharSequence text = clip.getItemAt(0).coerceToText(this);
+                    if (text != null) {
+                        candidate = text.toString().trim();
+                    }
+                }
+            }
+        }
+        if (candidate.isEmpty()) {
+            showConfigFeedback("Clipboard and input box are empty. Copy the `teamy-broker-connect://v1?...` URI from desktop first.", true);
+            return;
+        }
+        if (busy || pairing != null || PhoneService.snapshot().service != null) {
+            showConfigFeedback("Stop active pairing and the approval connection before changing settings.", true);
+            return;
+        }
+        try {
+            PrivatePhoneConfig profile = PhoneConnectionString.parse(candidate);
+            PhoneConfigStore.save(this, profile);
+            connectionStringInput.getText().clear();
+            configPresent = true;
+            showConfigFeedback("Connection settings applied ✓ — proceed to Step 2 to pair.", false);
+            Toast.makeText(this, "Connection settings saved", Toast.LENGTH_SHORT).show();
+            render();
+        } catch (Exception rejected) {
+            showConfigFeedback("Connection string rejected or phone is paired. Forget identity first to replace a paired peer.", true);
+        }
+    }
+
+    private void saveProfile(String desktop, String phone, String desktopNode, String phoneNode, Runnable clearInputs) {
+        if (busy || pairing != null || PhoneService.snapshot().service != null) {
+            showConfigFeedback("Stop active pairing and the approval connection before changing settings.", true);
+            return;
+        }
+        try {
+            PrivatePhoneConfig profile = new PrivatePhoneConfig(desktop, phone, desktopNode, phoneNode);
+            PhoneConfigStore.save(this, profile);
+            clearInputs.run();
+            configPresent = true;
+            showConfigFeedback("Private connection settings saved ✓", false);
+            render();
+        } catch (Exception unavailable) {
+            showConfigFeedback("Connection settings rejected or unavailable. Forget a paired peer before changing settings.", true);
+        }
+    }
+
+    private void showConfigFeedback(String message, boolean error) {
+        configStatus.setText(message);
+        configStatus.setTextColor(error ? DANGER_TEXT : ACCENT_EMERALD_TEXT);
+        configStatus.setVisibility(View.VISIBLE);
+    }
+
+    private void setPairingFeedback(String message, boolean error) {
+        lastPairingFeedback = message;
+        lastPairingFeedbackIsError = error;
+    }
+
+    private void toggleApprovalConnection() {
+        if (PhoneService.snapshot().service != null) {
+            stopService(new Intent(this, PhoneService.class));
+            return;
+        }
+        try {
+            PhoneConfigStore.load(this);
+            configPresent = true;
+        } catch (Exception unavailable) {
+            configPresent = false;
+            setupExpandedByUser = true;
+            showConfigFeedback("Configure connection settings in Step 1 first.", true);
+            render();
+            return;
+        }
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (!manager.areNotificationsEnabled()
+            || (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)) {
+            notifications.enable();
+            statusDetail.setText("Enable notifications, then tap Start Approval Connection again.");
+            return;
+        }
+        NotificationChannel channel = manager.getNotificationChannel("approval-connection");
+        if (channel != null && channel.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+            statusDetail.setText("Approval connection channel is blocked; enable it in Android notification settings.");
+            return;
+        }
+        try {
+            startForegroundService(new Intent(this, PhoneService.class).setAction("start"));
+        } catch (Exception e) {
+            statusDetail.setText("Open this screen and enable notifications before starting.");
+        }
+    }
+
+    private boolean notificationsReady() {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager == null || !manager.areNotificationsEnabled()) return false;
+        if (Build.VERSION.SDK_INT >= 33
+            && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            return false;
+        }
+        NotificationChannel channel = manager.getNotificationChannel("approval-connection");
+        return channel == null || channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
+    }
+
+    private void loadInitialConfigState() {
+        actor.execute(() -> {
+            boolean present;
+            try {
+                PhoneConfigStore.load(this);
+                present = true;
+            } catch (Exception unavailable) {
+                present = false;
+            }
+            configPresent = present;
+            runOnUiThread(this::render);
+        });
+    }
+
+    private void loadCosignerIdentity() {
+        actor.execute(() -> {
+            try {
+                String spki = PhoneCosigner.spkiBase64();
+                String fingerprint = CosignerKeyPolicy.formatFingerprint(PhoneCosigner.spkiFingerprintHex());
+                cachedCosignerSpki = spki;
+                runOnUiThread(() -> {
+                    cosignerInfo.setText(fingerprint);
                     copyCosignerSpki.setEnabled(true);
                 });
-            }catch(Exception unavailable){
-                cachedCosignerSpki=null;
-                runOnUiThread(()->{
-                    cosignerInfo.setText("Update co-signer key: unavailable on this device");
+            } catch (Exception unavailable) {
+                cachedCosignerSpki = null;
+                runOnUiThread(() -> {
+                    cosignerInfo.setText("Unavailable on this device");
                     copyCosignerSpki.setEnabled(false);
                 });
             }
         });
     }
-    private void styleApprovalCard(boolean cosign){
-        float density=getResources().getDisplayMetrics().density;
-        android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();
-        bg.setCornerRadius(18*density);
-        if(cosign){
-            bg.setColor(android.graphics.Color.rgb(255,248,232));
-            bg.setStroke((int)(2*density),android.graphics.Color.rgb(196,108,0));
-        }else{
-            bg.setColor(android.graphics.Color.WHITE);
+
+    private void styleApprovalCard(boolean cosign) {
+        if (cosign) {
+            approvalCard.setBackground(roundedBox(COSIGN_CARD_BG, ACCENT_AMBER_BORDER, 2, 16));
+        } else {
+            approvalCard.setBackground(roundedBox(Color.WHITE, CARD_BORDER, 1, 16));
         }
-        approvalCard.setBackground(bg);
     }
-    private void render(){
-        if(pairing!=null&&!pairing.live()){closeReason(pairing.closeReason()==PairingDiagnostics.Close.NONE?PairingDiagnostics.Close.DEADLINE:pairing.closeReason());endPair();return;}
-        PhoneService.State serviceState=PhoneService.snapshot();PhoneService.Pending pending=serviceState.pending;boolean available=pending!=null&&pending.live()&&PhoneService.snapshot().service!=null;
-        selected=available?pending.id:null;if(!java.util.Objects.equals(inputRequest,selected)){clearInput();inputRequest=selected;selectedDuration=ApprovalDuration.ONCE_15M;renderedDurationCap=-1L;}
-        boolean cosign=available&&pending.cosign&&pending.updateManifest!=null;
-        boolean credential=available&&pending.credential&&!cosign,supply=credential&&pending.supply,waiting=available&&pending.submitted.get();
-        boolean showDurations=credential&&!pending.syntheticFixture&&!waiting&&pending.providerState.equals("idle");
-        renderDurationPills(showDurations,showDurations?pending.maxGrantDurationSeconds:0L);
-        styleApprovalCard(cosign);
-        long seconds=available?Math.max(0,(pending.deadline-SystemClock.elapsedRealtime()+999)/1000):0;
-        String body;
-        if(!available){
-            body="You're up to date. New desktop requests appear here.";
-        }else if(cosign){
-            UpdateManifestPayload m=pending.updateManifest;
-            body="SERVICE UPDATE CO-SIGN (HARDWARE KEY)\n"
-                +(waiting?"Signing with hardware key…\n":seconds+" seconds remaining\n")
-                +"Target service: "+m.targetService+"\n"
-                +"App version: "+m.appVersion+"\n"
-                +"Git revision: "+m.gitRevision+"\n"
-                +"Update sequence: "+m.updateSequence+"\n"
-                +"Build Unix ms: "+m.buildUnixMs+"\n"
-                +"EXE SHA-256: "+m.exeSha256;
-        }else{
-            body=(waiting?"Sending decision…\n":seconds+" seconds remaining\n")+(credential?"App (claimed): "+pending.app+"\nReference: "+pending.reference+"\nPurpose: "+pending.purpose+"\nDestination: "+pending.destination+"\nAccount: "+pending.account+"\n"+(pending.syntheticFixture?"ISOLATED TEST: no vault read. Enter only teamy-fixture-input-v1 or choose Use fixture provider. Provider: "+pending.providerState:supply?"Supply this exact value from your phone, or use desktop 1Password. Provider: "+pending.providerState:"Use desktop 1Password. This does not unlock mobile 1Password. Provider: "+pending.providerState):"Harmless preview · no vault or lease");
+
+    private void render() {
+        if (pairing != null && !pairing.live()) {
+            closeReason(pairing.closeReason() == PairingDiagnostics.Close.NONE
+                ? PairingDiagnostics.Close.DEADLINE
+                : pairing.closeReason());
+            endPair();
+            return;
         }
-        request.setText(body);
-        input.setImportantForAutofill(credential&&pending.syntheticFixture?android.view.View.IMPORTANT_FOR_AUTOFILL_NO:android.view.View.IMPORTANT_FOR_AUTOFILL_YES);
-        input.setVisibility(supply&&!waiting?android.view.View.VISIBLE:android.view.View.GONE);autofill.setVisibility(supply&&!waiting&&!pending.syntheticFixture?android.view.View.VISIBLE:android.view.View.GONE);send.setVisibility(supply?android.view.View.VISIBLE:android.view.View.GONE);send.setEnabled(supply&&!waiting);
-        approve.setVisibility(android.view.View.VISIBLE);approve.setText(cosign?"Co-Sign with Hardware Key":(credential?(pending.syntheticFixture?"Use fixture provider":"Use desktop 1Password"):"Approve harmless preview"));approve.setEnabled(available&&!waiting&&(cosign||!credential||pending.providerState.equals("idle")));deny.setEnabled(available&&!waiting);cancel.setEnabled(available&&!waiting);
-        if(waiting||!available)clearInput();
-        pair.setEnabled(!busy&&pairing==null&&!PhoneIdentity.paired(this)&&PhoneService.snapshot().service==null);replace.setEnabled(!busy&&pairing==null&&PhoneIdentity.paired(this)&&PhoneService.snapshot().service==null);match.setEnabled(!busy&&pairing!=null);reject.setEnabled(pairing!=null);start.setEnabled(!busy&&pairing==null&&PhoneIdentity.paired(this)&&PhoneService.snapshot().service==null);
-        if(!busy&&pairing==null)status.setText((PhoneIdentity.paired(this)?"Paired · ":"Unpaired · ")+PhoneService.snapshot().status);
-    }
-    private void renderDurationPills(boolean visible,long maxGrantSeconds){
-        if(!visible){durationRow.setVisibility(android.view.View.GONE);durationHint.setVisibility(android.view.View.GONE);return;}
-        java.util.List<ApprovalDuration> options=ApprovalDuration.availableForCap(maxGrantSeconds);
-        if(!options.contains(selectedDuration)){selectedDuration=ApprovalDuration.ONCE_15M;}
-        if(renderedDurationCap!=maxGrantSeconds){
-            durationRow.removeAllViews();
-            float density=getResources().getDisplayMetrics().density;
-            int gap=(int)(4*density);
-            for(final ApprovalDuration option:options){
-                Button pill=new Button(this);pill.setText(option.label);pill.setAllCaps(false);pill.setMinHeight((int)(40*density));pill.setMinimumWidth(0);pill.setPadding((int)(8*density),0,(int)(8*density),0);pill.setSaveEnabled(false);pill.setTag(option);
-                pill.setOnClickListener(v->{selectedDuration=option;styleDurationPills();durationHint.setText(selectedDuration.subtitle);});
-                LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(0,-2,1f);params.setMargins(gap,gap,gap,gap);
-                durationRow.addView(pill,params);
+
+        boolean paired = PhoneIdentity.paired(this);
+        PhoneService.State serviceState = PhoneService.snapshot();
+        boolean serviceRunning = serviceState.service != null;
+        boolean connected = serviceRunning && serviceState.status != null && serviceState.status.startsWith("Connected");
+        PhoneService.Pending pending = serviceState.pending;
+        boolean available = pending != null && pending.live() && serviceRunning;
+
+        // Top status pill & connection button
+        if (pairing != null) {
+            stylePill(statusPill, "Pairing active", ACCENT_INDIGO_BG, ACCENT_BLUE, ACCENT_INDIGO_TEXT);
+            statusDetail.setText("Verify the 4-group comparison code in Step 2 below.");
+        } else if (!paired) {
+            if (configPresent) {
+                stylePill(statusPill, "2. Ready to pair", ACCENT_BLUE_SOFT, ACCENT_BLUE, ACCENT_BLUE_TEXT);
+                statusDetail.setText("Run `teamy-broker phone wizard` on desktop, then tap Pair Phone in Step 2.");
+            } else {
+                stylePill(statusPill, "1. Setup needed", ACCENT_AMBER_BG, ACCENT_AMBER_BORDER, ACCENT_AMBER_TEXT);
+                statusDetail.setText("Paste your desktop connection string in Step 1 below.");
             }
-            renderedDurationCap=maxGrantSeconds;
+        } else if (connected) {
+            stylePill(statusPill, "Connected · Listening", ACCENT_EMERALD_SOFT, ACCENT_EMERALD, ACCENT_EMERALD_TEXT);
+            statusDetail.setText(serviceState.status);
+        } else {
+            stylePill(statusPill, "Paired · Disconnected", ACCENT_AMBER_BG, ACCENT_AMBER_BORDER, ACCENT_AMBER_TEXT);
+            statusDetail.setText(serviceState.status);
+        }
+
+        notificationBanner.setVisibility(notificationsReady() ? View.GONE : View.VISIBLE);
+
+        connectionToggle.setVisibility(paired ? View.VISIBLE : View.GONE);
+        if (serviceRunning) {
+            connectionToggle.setText("Stop Connection");
+            connectionToggle.setBackground(roundedBox(DANGER_BG, DANGER_BORDER, 1, 12));
+            connectionToggle.setTextColor(DANGER_TEXT);
+            connectionToggle.setEnabled(true);
+        } else {
+            connectionToggle.setText("Start Approval Connection");
+            connectionToggle.setBackground(roundedBox(ACCENT_BLUE, 0, 0, 12));
+            connectionToggle.setTextColor(Color.WHITE);
+            connectionToggle.setEnabled(!busy && pairing == null && paired);
+        }
+
+        // Step 1 status badge
+        if (configPresent) {
+            stylePill(step1Badge, "Configured ✓", ACCENT_EMERALD_SOFT, ACCENT_EMERALD, ACCENT_EMERALD_TEXT);
+        } else {
+            stylePill(step1Badge, "Required", ACCENT_AMBER_BG, ACCENT_AMBER_BORDER, ACCENT_AMBER_TEXT);
+        }
+
+        // Active Request Card (prominently below header when paired)
+        approvalCard.setVisibility(paired ? View.VISIBLE : View.GONE);
+        selected = available ? pending.id : null;
+        if (!Objects.equals(inputRequest, selected)) {
+            clearInput();
+            inputRequest = selected;
+            selectedDuration = ApprovalDuration.ONCE_15M;
+            renderedDurationCap = -1L;
+        }
+        boolean cosign = available && pending.cosign && pending.updateManifest != null;
+        boolean credential = available && pending.credential && !cosign;
+        boolean supply = credential && pending.supply;
+        boolean waiting = available && pending.submitted.get();
+        boolean showDurations = credential && !pending.syntheticFixture && !waiting && "idle".equals(pending.providerState);
+        renderDurationPills(showDurations, showDurations ? pending.maxGrantDurationSeconds : 0L);
+        styleApprovalCard(cosign);
+
+        long seconds = available ? Math.max(0, (pending.deadline - SystemClock.elapsedRealtime() + 999) / 1000) : 0;
+        if (!available) {
+            stylePill(requestBadge, "IDLE", NEUTRAL_BG, CARD_BORDER, TEXT_MUTED);
+            requestCountdown.setVisibility(View.GONE);
+            requestIdle.setVisibility(View.VISIBLE);
+            requestRowsContainer.setVisibility(View.GONE);
+            renderedRequestKey = "";
+        } else {
+            requestIdle.setVisibility(View.GONE);
+            requestRowsContainer.setVisibility(View.VISIBLE);
+            if (cosign) {
+                stylePill(requestBadge, "SERVICE UPDATE CO-SIGN (HARDWARE KEY)", ACCENT_AMBER_BG, ACCENT_AMBER_BORDER, ACCENT_AMBER_TEXT);
+            } else if (credential) {
+                stylePill(requestBadge, pending.syntheticFixture ? "ISOLATED FIXTURE" : "CREDENTIAL REQUEST", ACCENT_BLUE_SOFT, ACCENT_BLUE, ACCENT_BLUE_TEXT);
+            } else {
+                stylePill(requestBadge, "PREVIEW", ACCENT_EMERALD_SOFT, ACCENT_EMERALD, ACCENT_EMERALD_TEXT);
+            }
+            requestCountdown.setVisibility(View.VISIBLE);
+            requestCountdown.setText(waiting ? (cosign ? "Signing…" : "Sending…") : seconds + "s left");
+
+            String key = pending.id + "|" + pending.providerState + "|" + cosign + "|" + credential + "|" + supply + "|" + pending.syntheticFixture;
+            if (!key.equals(renderedRequestKey)) {
+                rebuildRequestRows(pending, cosign, credential, supply);
+                renderedRequestKey = key;
+            }
+        }
+
+        input.setImportantForAutofill(credential && pending.syntheticFixture
+            ? View.IMPORTANT_FOR_AUTOFILL_NO
+            : View.IMPORTANT_FOR_AUTOFILL_YES);
+        input.setVisibility(supply && !waiting ? View.VISIBLE : View.GONE);
+        autofill.setVisibility(supply && !waiting && !pending.syntheticFixture ? View.VISIBLE : View.GONE);
+        send.setVisibility(supply ? View.VISIBLE : View.GONE);
+        send.setEnabled(supply && !waiting);
+
+        approve.setVisibility(available ? View.VISIBLE : View.GONE);
+        actionRow.setVisibility(available ? View.VISIBLE : View.GONE);
+        if (cosign) {
+            approve.setText("Co-Sign with Hardware Key");
+            approve.setBackground(roundedBox(ACCENT_EMERALD, 0, 0, 12));
+        } else {
+            approve.setText(credential
+                ? (pending.syntheticFixture ? "Use Fixture Provider" : "Use Desktop 1Password")
+                : "Approve Harmless Preview");
+            approve.setBackground(roundedBox(ACCENT_BLUE, 0, 0, 12));
+        }
+        approve.setEnabled(available && !waiting && (cosign || !credential || "idle".equals(pending.providerState)));
+        deny.setEnabled(available && !waiting);
+        cancel.setEnabled(available && !waiting);
+        if (waiting || !available) clearInput();
+
+        // Guided Setup & Pairing Card visibility (always expanded when unpaired; collapsible when paired)
+        boolean showSetup = !paired || pairing != null || setupExpandedByUser;
+        setupToggle.setVisibility(paired ? View.VISIBLE : View.GONE);
+        setupToggle.setText(showSetup
+            ? "▾ Setup, Pairing & Device Settings"
+            : "▸ Setup, Pairing & Device Settings");
+        setupCard.setVisibility(showSetup ? View.VISIBLE : View.GONE);
+
+        // Step 2 pairing buttons & Comparison Card
+        pair.setVisibility(paired ? View.GONE : View.VISIBLE);
+        replace.setVisibility(paired ? View.VISIBLE : View.GONE);
+        pair.setEnabled(!busy && pairing == null && !paired && !serviceRunning);
+        replace.setEnabled(!busy && pairing == null && paired && !serviceRunning);
+        match.setEnabled(!busy && pairing != null && pairing.comparison != null);
+        reject.setEnabled(pairing != null);
+
+        renderComparisonCard();
+    }
+
+    private void renderComparisonCard() {
+        PairingClient active = pairing;
+        if (active != null) {
+            comparisonCard.setVisibility(View.VISIBLE);
+            comparisonButtonRow.setVisibility(View.VISIBLE);
+            if (active.comparison != null && !busy) {
+                comparisonCard.setBackground(roundedBox(ACCENT_INDIGO_BG, ACCENT_BLUE, 2, 14));
+                pairingHeadline.setText("VERIFY ALL FOUR GROUPS ON BOTH SCREENS");
+                pairingHeadline.setTextColor(ACCENT_INDIGO_TEXT);
+                comparisonCodeView.setText(active.comparison);
+                comparisonCodeView.setTextSize(26);
+                comparisonCodeView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            } else {
+                comparisonCard.setBackground(roundedBox(NEUTRAL_BG, CARD_BORDER, 1, 14));
+                pairingHeadline.setText(pairingStage == PairingDiagnostics.Stage.CONFIRMING || pairingStage == PairingDiagnostics.Stage.ENROLLING
+                    ? "COMPLETING ENROLLMENT…"
+                    : "CONNECTING TO DESKTOP…");
+                pairingHeadline.setTextColor(TEXT_MUTED);
+                comparisonCodeView.setText("Waiting for UKEY2 handshake over Tailscale…");
+                comparisonCodeView.setTextSize(15);
+                comparisonCodeView.setTypeface(Typeface.DEFAULT, Typeface.NORMAL);
+            }
+        } else if (!lastPairingFeedback.isEmpty()) {
+            comparisonCard.setVisibility(View.VISIBLE);
+            comparisonButtonRow.setVisibility(View.GONE);
+            comparisonCard.setBackground(roundedBox(
+                lastPairingFeedbackIsError ? DANGER_BG : ACCENT_EMERALD_SOFT,
+                lastPairingFeedbackIsError ? DANGER_BORDER : ACCENT_EMERALD,
+                1, 14
+            ));
+            pairingHeadline.setText(lastPairingFeedbackIsError ? "PAIRING STATUS" : "ENROLLMENT UPDATE");
+            pairingHeadline.setTextColor(lastPairingFeedbackIsError ? DANGER_TEXT : ACCENT_EMERALD_TEXT);
+            comparisonCodeView.setText(lastPairingFeedback);
+            comparisonCodeView.setTextSize(14);
+            comparisonCodeView.setTypeface(Typeface.DEFAULT, Typeface.NORMAL);
+        } else {
+            comparisonCard.setVisibility(View.GONE);
+        }
+    }
+
+    private void rebuildRequestRows(PhoneService.Pending pending, boolean cosign, boolean credential, boolean supply) {
+        requestRowsContainer.removeAllViews();
+        if (cosign) {
+            UpdateManifestPayload m = pending.updateManifest;
+            addDetailRow("Target service", m.targetService, false);
+            addDetailRow("App version", m.appVersion, false);
+            addDetailRow("Git revision", m.gitRevision, true);
+            addDetailRow("Update sequence", String.valueOf(m.updateSequence), false);
+            addDetailRow("Build Unix ms", String.valueOf(m.buildUnixMs), true);
+            addDetailRow("EXE SHA-256", m.exeSha256, true);
+        } else if (credential) {
+            addDetailRow("App (claimed)", pending.app, false);
+            addDetailRow("Reference", pending.reference, true);
+            addDetailRow("Purpose", pending.purpose, false);
+            addDetailRow("Destination", pending.destination, false);
+            addDetailRow("Account", pending.account, false);
+            addDetailRow("Provider state", pending.providerState, false);
+            String note = pending.syntheticFixture
+                ? "ISOLATED TEST: no vault read. Enter only teamy-fixture-input-v1 or choose Use Fixture Provider."
+                : (supply
+                    ? "Supply this exact value from your phone, or use desktop 1Password."
+                    : "Approves desktop 1Password read only. Does not unlock mobile 1Password.");
+            TextView noteView = label(note, 13, ACCENT_BLUE_TEXT, false);
+            noteView.setPadding(dp(10), dp(8), dp(10), dp(8));
+            noteView.setBackground(roundedBox(ACCENT_BLUE_SOFT, ACCENT_BLUE, 1, 10));
+            requestRowsContainer.addView(noteView, marginTopParams(6));
+        } else {
+            addDetailRow("Action", "Harmless preview · no vault or credential lease", false);
+        }
+    }
+
+    private void addDetailRow(String key, String value, boolean monospace) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(dp(10), dp(6), dp(10), dp(6));
+        row.setBackground(roundedBox(BG_CANVAS, CARD_BORDER, 1, 8));
+        TextView k = label(key, 11, TEXT_MUTED, true);
+        TextView v = label(value == null ? "" : value, 14, TEXT_PRIMARY, false);
+        if (monospace) v.setTypeface(Typeface.MONOSPACE);
+        row.addView(k);
+        row.addView(v);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.setMargins(0, dp(4), 0, 0);
+        requestRowsContainer.addView(row, params);
+    }
+
+    private void renderDurationPills(boolean visible, long maxGrantSeconds) {
+        if (!visible) {
+            durationRow.setVisibility(View.GONE);
+            durationHint.setVisibility(View.GONE);
+            return;
+        }
+        List<ApprovalDuration> options = ApprovalDuration.availableForCap(maxGrantSeconds);
+        if (!options.contains(selectedDuration)) {
+            selectedDuration = ApprovalDuration.ONCE_15M;
+        }
+        if (renderedDurationCap != maxGrantSeconds) {
+            durationRow.removeAllViews();
+            int gap = dp(4);
+            for (final ApprovalDuration option : options) {
+                Button pill = new Button(this);
+                pill.setText(option.label);
+                pill.setAllCaps(false);
+                pill.setMinHeight(dp(40));
+                pill.setMinimumWidth(0);
+                pill.setPadding(dp(8), 0, dp(8), 0);
+                pill.setSaveEnabled(false);
+                pill.setTag(option);
+                pill.setOnClickListener(v -> {
+                    selectedDuration = option;
+                    styleDurationPills();
+                    durationHint.setText(selectedDuration.subtitle);
+                });
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1f);
+                params.setMargins(gap, gap, gap, gap);
+                durationRow.addView(pill, params);
+            }
+            renderedDurationCap = maxGrantSeconds;
         }
         styleDurationPills();
         durationHint.setText(selectedDuration.subtitle);
-        durationHint.setVisibility(android.view.View.VISIBLE);
-        durationRow.setVisibility(android.view.View.VISIBLE);
+        durationHint.setVisibility(View.VISIBLE);
+        durationRow.setVisibility(View.VISIBLE);
     }
-    private void styleDurationPills(){
-        float density=getResources().getDisplayMetrics().density;
-        for(int i=0;i<durationRow.getChildCount();i++){
-            Button pill=(Button)durationRow.getChildAt(i);
-            boolean active=selectedDuration.equals(pill.getTag());
-            android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();
-            bg.setCornerRadius(12*density);
-            bg.setColor(active?android.graphics.Color.rgb(42,91,175):android.graphics.Color.rgb(232,238,247));
-            pill.setBackground(bg);
-            pill.setTextColor(active?android.graphics.Color.WHITE:android.graphics.Color.rgb(24,36,55));
+
+    private void styleDurationPills() {
+        for (int i = 0; i < durationRow.getChildCount(); i++) {
+            Button pill = (Button) durationRow.getChildAt(i);
+            boolean active = selectedDuration.equals(pill.getTag());
+            pill.setBackground(roundedBox(active ? ACCENT_BLUE : NEUTRAL_BG, 0, 0, 12));
+            pill.setTextColor(active ? Color.WHITE : TEXT_PRIMARY);
         }
     }
-    private void submit(String decision,ApprovalDuration duration){
-        String id=selected;if(id==null)return;
-        PhoneService.Pending pending=PhoneService.snapshot().pending;
-        boolean ok=(pending!=null&&pending.cosign&&pending.id.equals(id))?PhoneService.submitCosign(id,decision):PhoneService.submit(id,decision,duration);
-        if(!ok)status.setText("Request unavailable; wait for authoritative state.");
+
+    private void clearInput() {
+        if (input != null) input.getText().clear();
     }
-    private void pair(){if(busy||pairing!=null||PhoneService.snapshot().service!=null)return;final PrivatePhoneConfig profile;try{profile=PhoneConfigStore.load(this);}catch(Exception ignored){comparison.setText("Configure private connection settings first.");return;}final String alias=PhoneIdentity.TLS_ALIAS;PairingClient channel=new PairingClient(alias,profile);channel.foreground(foreground);pairing=channel;busy=true;stage(PairingDiagnostics.Stage.CONNECTING);int epoch=generation;comparison.setText("Connecting for persistent no-vault enrollment.");render();
-        PairingForeground.start(this,channel,()->actor.execute(()->{try{ConnectionFailure.at(ConnectionFailure.Phase.PHONE_KEY,()->PhoneIdentity.certificate(alias));channel.connect();runOnUiThread(()->{if(foreground&&epoch==generation){busy=false;stage(PairingDiagnostics.Stage.COMPARISON);comparison.setText("PERSISTENT NO-VAULT PAIRING\n"+channel.comparison+"\nCompare both screens before Match.");render();}});}catch(Exception e){final String failure=e instanceof ConnectionFailure?"Hardware TLS key self-test unavailable · "+((ConnectionFailure)e).phase.name()+"/"+((ConnectionFailure)e).category.name()+". Saved identity retained.":"Pairing unavailable. Check desktop phone-status and arm a fresh window.";runOnUiThread(()->{if(epoch==generation){closeReason(channel.closeReason());endPair();comparison.setText(failure);}});}}),()->{if(pairing==channel&&epoch==generation){closeReason(channel.closeReason());endPair();comparison.setText("Enable notifications, then pair again. Temporary pairing uses the approval connection notification.");}});
+
+    private void send() {
+        String id = selected;
+        if (id == null) return;
+        try (ApprovalInput value = new ApprovalInput(input.getText())) {
+            if (!CredentialInputHandoff.send(
+                value,
+                this::clearInput,
+                () -> getSystemService(AutofillManager.class).cancel(),
+                bytes -> PhoneService.supply(id, bytes)
+            )) {
+                statusDetail.setText("Request unavailable; value cleared.");
+            }
+        } catch (Exception ignored) {
+            clearInput();
+            statusDetail.setText("Unable to send. Value cleared; re-enter only while this request is live.");
+        }
     }
-    private void match(){PairingClient channel=pairing;if(channel==null||busy)return;busy=true;stage(PairingDiagnostics.Stage.CONFIRMING);int epoch=generation;render();actor.execute(()->{try{channel.match();stage(PairingDiagnostics.Stage.ENROLLING);channel.enroll(this);runOnUiThread(()->{if(foreground&&epoch==generation){closeReason(PairingDiagnostics.Close.ENROLLED);endPair();comparison.setText("Persistent no-vault relationship saved. Enable notifications, then Start approval connection.");}});}catch(Exception e){runOnUiThread(()->{if(epoch==generation){closeReason(channel.closeReason());endPair();comparison.setText("Enrollment incomplete. Inspect desktop status; revoke and re-pair if needed.");}});}finally{channel.destroyEngine();}});}
-    private void endPair(){generation++;PairingClient channel=pairing;pairing=null;if(channel!=null){PairingForeground.finish(channel);channel.close();lastPairingTiming=channel.safeTiming();actor.execute(channel::destroyEngine);}busy=false;comparison.setText("No comparison active.");render();}
-    @Override protected void onResume(){super.onResume();foreground=true;if(pairing!=null)pairing.foreground(true);viewport.resume();lifecycle();ui.post(refresh);}
-    @Override protected void onPause(){foreground=false;if(pairing!=null)pairing.foreground(false);viewport.pause();clearInput();if(input!=null)try{getSystemService(android.view.autofill.AutofillManager.class).cancel();}catch(RuntimeException ignored){/* Input is already cleared; finish lifecycle cleanup. */}ui.removeCallbacks(refresh);if(pairing!=null&&!PairingContinuation.retainComparison(pairing.live(),pairing.comparison!=null,busy)){closeReason(pairingStage==PairingDiagnostics.Stage.CONFIRMING||pairingStage==PairingDiagnostics.Stage.ENROLLING?PairingDiagnostics.Close.PAUSE_CONFIRMING:PairingDiagnostics.Close.PAUSE_UNREADY);endPair();}lifecycle();super.onPause();}
-    @Override protected void onDestroy(){ui.removeCallbacks(refresh);if(pairing!=null){closeReason(PairingDiagnostics.Close.ACTIVITY_DESTROYED);endPair();}lifecycle();actor.shutdown();super.onDestroy();}
-    @Override public void onSaveInstanceState(Bundle out){/* No comparison/request/decision restoration. */}
+
+    private void submit(String decision, ApprovalDuration duration) {
+        String id = selected;
+        if (id == null) return;
+        PhoneService.Pending pending = PhoneService.snapshot().pending;
+        boolean ok = (pending != null && pending.cosign && pending.id.equals(id))
+            ? PhoneService.submitCosign(id, decision)
+            : PhoneService.submit(id, decision, duration);
+        if (!ok) statusDetail.setText("Request unavailable; wait for authoritative state.");
+    }
+
+    private void pair() {
+        if (busy || pairing != null || PhoneService.snapshot().service != null) return;
+        final PrivatePhoneConfig profile;
+        try {
+            profile = PhoneConfigStore.load(this);
+            configPresent = true;
+        } catch (Exception ignored) {
+            configPresent = false;
+            showConfigFeedback("Configure connection settings in Step 1 first.", true);
+            render();
+            return;
+        }
+        final String alias = PhoneIdentity.TLS_ALIAS;
+        PairingClient channel = new PairingClient(alias, profile);
+        channel.foreground(foreground);
+        pairing = channel;
+        busy = true;
+        lastPairingFeedback = "";
+        stage(PairingDiagnostics.Stage.CONNECTING);
+        int epoch = generation;
+        render();
+        PairingForeground.start(this, channel, () -> actor.execute(() -> {
+            try {
+                ConnectionFailure.at(ConnectionFailure.Phase.PHONE_KEY, () -> PhoneIdentity.certificate(alias));
+                channel.connect();
+                runOnUiThread(() -> {
+                    if (foreground && epoch == generation) {
+                        busy = false;
+                        stage(PairingDiagnostics.Stage.COMPARISON);
+                        render();
+                    }
+                });
+            } catch (Exception e) {
+                final String failure = e instanceof ConnectionFailure
+                    ? "Hardware TLS key self-test unavailable · " + ((ConnectionFailure) e).phase.name() + "/" + ((ConnectionFailure) e).category.name() + ". Saved identity retained."
+                    : "Pairing unavailable. Run `teamy-broker phone wizard` or `teamy-broker phone pair` on desktop and try again.";
+                runOnUiThread(() -> {
+                    if (epoch == generation) {
+                        closeReason(channel.closeReason());
+                        setPairingFeedback(failure, true);
+                        endPair();
+                    }
+                });
+            }
+        }), () -> {
+            if (pairing == channel && epoch == generation) {
+                closeReason(channel.closeReason());
+                setPairingFeedback("Enable notifications, then pair again. Temporary pairing uses the approval connection notification.", true);
+                endPair();
+            }
+        });
+    }
+
+    private void match() {
+        PairingClient channel = pairing;
+        if (channel == null || busy) return;
+        busy = true;
+        stage(PairingDiagnostics.Stage.CONFIRMING);
+        int epoch = generation;
+        render();
+        actor.execute(() -> {
+            try {
+                channel.match();
+                stage(PairingDiagnostics.Stage.ENROLLING);
+                channel.enroll(this);
+                runOnUiThread(() -> {
+                    if (foreground && epoch == generation) {
+                        closeReason(PairingDiagnostics.Close.ENROLLED);
+                        setupExpandedByUser = false;
+                        setPairingFeedback("Paired successfully ✓ Tap Start Approval Connection above to connect and register your hardware co-signer.", false);
+                        endPair();
+                        loadCosignerIdentity();
+                    }
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    if (epoch == generation) {
+                        closeReason(channel.closeReason());
+                        setPairingFeedback("Enrollment incomplete. Inspect `teamy-broker phone status`; revoke and re-pair if needed.", true);
+                        endPair();
+                    }
+                });
+            } finally {
+                channel.destroyEngine();
+            }
+        });
+    }
+
+    private void endPair() {
+        generation++;
+        PairingClient channel = pairing;
+        pairing = null;
+        if (channel != null) {
+            PairingForeground.finish(channel);
+            channel.close();
+            lastPairingTiming = channel.safeTiming();
+            actor.execute(channel::destroyEngine);
+        }
+        busy = false;
+        render();
+    }
+
+    // --- Pure Android SDK View Builders ---
+
+    private int dp(int value) {
+        return Math.round(value * density);
+    }
+
+    private LinearLayout card(LinearLayout parent) {
+        LinearLayout view = new LinearLayout(this);
+        view.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(18);
+        view.setPadding(pad, pad, pad, pad);
+        view.setBackground(roundedBox(Color.WHITE, CARD_BORDER, 1, 16));
+        view.setElevation(dp(2));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.setMargins(0, dp(6), 0, dp(6));
+        parent.addView(view, params);
+        return view;
+    }
+
+    private LinearLayout horizontalRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        return row;
+    }
+
+    private LinearLayout.LayoutParams marginTopParams(int topDp) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.setMargins(0, dp(topDp), 0, 0);
+        return params;
+    }
+
+    private GradientDrawable roundedBox(int fill, int strokeColor, int strokeDp, int radiusDp) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(fill);
+        bg.setCornerRadius(dp(radiusDp));
+        if (strokeDp > 0 && strokeColor != 0) {
+            bg.setStroke(dp(strokeDp), strokeColor);
+        }
+        return bg;
+    }
+
+    private TextView label(String text, int sizeSp, int color, boolean bold) {
+        TextView view = new TextView(this);
+        view.setText(text);
+        view.setTextSize(sizeSp);
+        view.setTextColor(color);
+        if (bold) view.setTypeface(null, Typeface.BOLD);
+        view.setSaveEnabled(false);
+        return view;
+    }
+
+    private TextView pill(String text, int fill, int border, int textColor) {
+        TextView view = new TextView(this);
+        view.setTextSize(12);
+        view.setTypeface(null, Typeface.BOLD);
+        view.setPadding(dp(10), dp(4), dp(10), dp(4));
+        view.setSaveEnabled(false);
+        stylePill(view, text, fill, border, textColor);
+        return view;
+    }
+
+    private void stylePill(TextView view, String text, int fill, int border, int textColor) {
+        view.setText(text);
+        view.setTextColor(textColor);
+        view.setBackground(roundedBox(fill, border, border == 0 ? 0 : 1, 999));
+    }
+
+    private Button styledButton(String text, int fill, int textColor, int borderColor, Runnable action) {
+        Button button = new Button(this);
+        button.setText(text);
+        button.setTextColor(textColor);
+        button.setTextSize(14);
+        button.setTypeface(null, Typeface.BOLD);
+        button.setAllCaps(false);
+        button.setMinHeight(dp(46));
+        button.setPadding(dp(14), dp(10), dp(14), dp(10));
+        button.setBackground(roundedBox(fill, borderColor, borderColor == 0 ? 0 : 1, 12));
+        button.setOnClickListener(v -> action.run());
+        button.setSaveEnabled(false);
+        return button;
+    }
+
+    private EditText profileInput(String hint) {
+        EditText view = new EditText(this);
+        view.setHint(hint);
+        view.setSingleLine(true);
+        view.setSaveEnabled(false);
+        view.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        view.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        styleInput(view);
+        return view;
+    }
+
+    private void styleInput(EditText view) {
+        view.setTextSize(14);
+        view.setTextColor(TEXT_PRIMARY);
+        view.setHintTextColor(TEXT_MUTED);
+        view.setPadding(dp(12), dp(12), dp(12), dp(12));
+        view.setBackground(roundedBox(BG_CANVAS, CARD_BORDER, 1, 10));
+    }
+
+    private void addDivider(LinearLayout parent) {
+        View divider = new View(this);
+        divider.setBackgroundColor(CARD_BORDER);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(1));
+        params.setMargins(0, dp(16), 0, dp(16));
+        parent.addView(divider, params);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        foreground = true;
+        if (pairing != null) pairing.foreground(true);
+        viewport.resume();
+        lifecycle();
+        ui.post(refresh);
+    }
+
+    @Override
+    protected void onPause() {
+        foreground = false;
+        if (pairing != null) pairing.foreground(false);
+        viewport.pause();
+        clearInput();
+        if (input != null) {
+            try {
+                getSystemService(AutofillManager.class).cancel();
+            } catch (RuntimeException ignored) {
+                /* Input is already cleared; finish lifecycle cleanup. */
+            }
+        }
+        ui.removeCallbacks(refresh);
+        if (pairing != null && !PairingContinuation.retainComparison(pairing.live(), pairing.comparison != null, busy)) {
+            closeReason(pairingStage == PairingDiagnostics.Stage.CONFIRMING || pairingStage == PairingDiagnostics.Stage.ENROLLING
+                ? PairingDiagnostics.Close.PAUSE_CONFIRMING
+                : PairingDiagnostics.Close.PAUSE_UNREADY);
+            endPair();
+        }
+        lifecycle();
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        ui.removeCallbacks(refresh);
+        if (pairing != null) {
+            closeReason(PairingDiagnostics.Close.ACTIVITY_DESTROYED);
+            endPair();
+        }
+        lifecycle();
+        actor.shutdown();
+        super.onDestroy();
+    }
+
+    @Override
+    public void onSaveInstanceState(Bundle out) {
+        /* No comparison/request/decision restoration. */
+    }
 }

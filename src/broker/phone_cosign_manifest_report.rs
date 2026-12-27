@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::Path;
 use uuid::Uuid;
 
-/// Non-secret report emitted by `teamy-broker phone-cosign-manifest`.
+/// Non-secret report emitted by `teamy-broker phone cosigner sign`.
 #[derive(Facet, Debug, Clone, PartialEq, Eq)]
 pub struct PhoneCosignManifestReport {
     pub cosignature_b64: String,

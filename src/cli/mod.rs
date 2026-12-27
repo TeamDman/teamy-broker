@@ -1,5 +1,6 @@
 use crate::broker::dispatch;
 use crate::sdk::Client;
+use crate::terminal::TerminalLoggingHandle;
 use tokio::runtime::Builder;
 pub mod autostart;
 pub mod cleanup;
@@ -11,19 +12,7 @@ pub mod grants;
 pub mod log_format;
 pub mod output;
 pub(crate) mod output_policy;
-pub mod phone_authorize;
-pub mod phone_config_show;
-pub mod phone_config_validate;
-pub mod phone_configure;
-pub mod phone_cosign_manifest;
-pub mod phone_cosigner_export;
-pub mod phone_list;
-pub mod phone_pair;
-pub mod phone_pair_cancel;
-pub mod phone_pair_confirm;
-pub mod phone_pair_inspect;
-pub mod phone_revoke;
-pub mod phone_status;
+pub mod phone;
 pub mod preview;
 pub mod purge;
 pub mod serve;
@@ -70,13 +59,24 @@ impl Cli {
         cancellation: CancellationToken,
         client: Option<Client>,
     ) -> eyre::Result<CliOutput> {
+        let terminal_logging =
+            TerminalLoggingHandle::inactive(self.global_args.log_format.unwrap_or_default());
+        self.invoke_with_client_and_logging(cancellation, client, &terminal_logging)
+    }
+
+    pub(crate) fn invoke_with_client_and_logging(
+        self,
+        cancellation: CancellationToken,
+        client: Option<Client>,
+        terminal_logging: &TerminalLoggingHandle,
+    ) -> eyre::Result<CliOutput> {
         let _ = self
             .command
             .effective_output_format(self.global_args.output_format)?;
         tracing::info!(phase = "request", "Command startup");
         crate::bail_if_cancelled(&cancellation)?;
         let comparison = match &self.command {
-            Command::PhonePairConfirm(args) => Some(args.read_comparison(&cancellation)?),
+            Command::Phone(args) => args.read_comparison(&cancellation)?,
             _ => None,
         };
         let threshold = self.command.elapsed_duration_warn_threshold();
@@ -85,8 +85,12 @@ impl Cli {
         tracing::info!(phase = "runtime-create", "Command startup");
         let runtime = Builder::new_multi_thread().enable_all().build()?;
         tracing::info!(phase = "runtime-ready", "Command startup");
-        let result =
-            runtime.block_on(dispatch::invoke_with_client(request, cancellation, client))?;
+        let result = runtime.block_on(dispatch::invoke_with_client_and_logging(
+            request,
+            cancellation,
+            client,
+            terminal_logging,
+        ))?;
         Ok(CliOutput::from_app_result(result, threshold))
     }
 }

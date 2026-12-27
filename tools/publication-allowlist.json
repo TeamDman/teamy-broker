@@ -36,10 +36,16 @@
     "reason": "Two synthetic peer profiles for persistence and failure-recovery tests."
   },
   {
-    "file": "src/cli/phone_configure/teamy_broker_phone_configure_cli.rs",
+    "file": "src/cli/phone/configure/teamy_broker_phone_configure_cli.rs",
     "rule": "Tailnet address or hostname",
     "matches": ["100.64.0.0"],
     "reason": "CLI help documents the accepted CGNAT network range."
+  },
+  {
+    "file": "src/broker/phone/config/phone_connection_string.rs",
+    "rule": "Tailnet address or hostname",
+    "matches": ["100.64.0.1", "100.64.0.2"],
+    "reason": "Synthetic connection-string parsing and roundtrip unit test fixtures."
   },
   {
     "file": "src/broker/phone/config/phone_config_request_tests.rs",

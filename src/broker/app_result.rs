@@ -1,3 +1,4 @@
+use super::phone::PhonePairReport;
 use super::phone::config::phone_config_report::PhoneConfigReport;
 use super::phone_cosign_manifest_report::PhoneCosignManifestReport;
 use super::preferences::PreferencesReport;
@@ -14,6 +15,7 @@ use crate::protocol::RememberedGrantRevokeResult;
 use crate::protocol::Status;
 use crate::protocol::pairing_comparison::PairingConfirmationResult;
 use crate::protocol::pairing_comparison::PairingInspection;
+use crate::ui::phone_wizard::PhoneWizardReport;
 use facet::Facet;
 
 /// Non-secret report returned by `teamy-broker start`.
@@ -36,6 +38,8 @@ pub enum AppResult {
     RememberedGrant(RememberedGrantDetail),
     RememberedGrantsRevoked(RememberedGrantRevokeResult),
     PhoneStatus(PhoneStatus),
+    PhonePair(PhonePairReport),
+    PhoneWizard(PhoneWizardReport),
     PhoneCosignerInfo(PhoneCosignerInfo),
     PhoneCosignManifest(PhoneCosignManifestReport),
     PhoneConfig(PhoneConfigReport),

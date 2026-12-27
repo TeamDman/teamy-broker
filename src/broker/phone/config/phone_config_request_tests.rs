@@ -61,7 +61,10 @@ async fn runtime_profiles_change_without_rebuild_and_show_is_redacted() {
     assert_eq!(PhoneProfile::load(&fixture.home).unwrap(), second);
     let request = PhoneConfigRequest::new(
         Some(fixture.home.0.clone()),
-        PhoneConfigAction::Show { show_values: false },
+        PhoneConfigAction::Show {
+            show_values: false,
+            connection_string: false,
+        },
     )
     .unwrap();
     let redacted = facet_json::to_string(&request.invoke().unwrap()).unwrap();
@@ -70,17 +73,38 @@ async fn runtime_profiles_change_without_rebuild_and_show_is_redacted() {
         "test-desktop",
         "phone.invalid.",
         "synthetic-java",
+        "teamy-broker-connect://",
     ] {
         assert!(!redacted.contains(private));
     }
     let report = PhoneConfigRequest::new(
         Some(fixture.home.0.clone()),
-        PhoneConfigAction::Show { show_values: true },
+        PhoneConfigAction::Show {
+            show_values: true,
+            connection_string: false,
+        },
     )
     .unwrap()
     .invoke()
     .unwrap();
     assert_eq!(report.values.unwrap().phone_ip, "100.64.0.3");
+    assert!(report.connection_string.is_none());
+
+    let conn_report = PhoneConfigRequest::new(
+        Some(fixture.home.0.clone()),
+        PhoneConfigAction::Show {
+            show_values: false,
+            connection_string: true,
+        },
+    )
+    .unwrap()
+    .invoke()
+    .unwrap();
+    assert!(conn_report.values.is_none());
+    let uri = conn_report.connection_string.as_deref().unwrap();
+    assert!(uri.starts_with(PhoneConnectionString::PREFIX));
+    assert!(uri.contains("phone=100.64.0.3"));
+    assert!(!format!("{conn_report:?}").contains("100.64.0.3"));
 }
 
 #[tokio::test]

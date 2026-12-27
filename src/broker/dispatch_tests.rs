@@ -9,7 +9,9 @@ use super::synthetic_credential_fixture;
 use crate::cli::Command;
 use crate::cli::output::CliOutput;
 use crate::cli::output::OutputFormat;
-use crate::cli::phone_pair_confirm::PhonePairConfirmArgs;
+use crate::cli::phone::PhoneArgs;
+use crate::cli::phone::PhoneCommand;
+use crate::cli::phone::confirm::PhoneConfirmArgs;
 use crate::platform::pipe_security;
 use crate::protocol::CAPABILITIES;
 use crate::protocol::FailureKind;
@@ -148,9 +150,11 @@ async fn read_only_control_cancellation_closes_the_owned_exchange_promptly() {
 async fn confirmed_mutation_is_rendered_when_cancellation_races_its_response() {
     // Uppercase remains byte-for-byte identical at the wire boundary.
     let id = Uuid::new_v4().to_string().to_uppercase();
-    let command = Command::PhonePairConfirm(PhonePairConfirmArgs {
-        attempt_id: id.clone(),
-        comparison_stdin: true,
+    let command = Command::Phone(PhoneArgs {
+        command: PhoneCommand::Confirm(PhoneConfirmArgs {
+            attempt_id: id.clone(),
+            comparison_stdin: true,
+        }),
     });
     let policy = command.completion_policy();
     let request = command
@@ -343,7 +347,10 @@ async fn typed_control_requests_preserve_existing_wire_operations_and_scopes() {
         .unwrap();
         assert!(matches!(
             result,
-            AppResult::Completed | AppResult::PhoneStatus(_) | AppResult::PairingConfirmation(_)
+            AppResult::Completed
+                | AppResult::PhoneStatus(_)
+                | AppResult::PhonePair(_)
+                | AppResult::PairingConfirmation(_)
         ));
         server.await.unwrap();
     }
@@ -632,7 +639,7 @@ async fn sign_with_phone_cosign_writes_manifest_and_cosignature_file() {
 
 #[tokio::test]
 async fn standalone_phone_cosigner_export_and_cosign_manifest_dispatch() {
-    use crate::cli::phone_cosign_manifest::PhoneCosignManifestArgs;
+    use crate::cli::phone::cosigner::sign::PhoneCosignerSignArgs;
     use std::env;
     use std::fs;
 
@@ -712,7 +719,7 @@ async fn standalone_phone_cosigner_export_and_cosign_manifest_dispatch() {
         .await
         .unwrap();
     });
-    let cosign_args = PhoneCosignManifestArgs {
+    let cosign_args = PhoneCosignerSignArgs {
         manifest: manifest_path.to_string_lossy().into_owned(),
         cosignature_out: Some(standalone_out.to_string_lossy().into_owned()),
         json: true,

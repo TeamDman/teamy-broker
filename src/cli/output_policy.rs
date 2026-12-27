@@ -18,25 +18,11 @@ pub(crate) fn validate(command: &Command, format: Option<OutputFormat>) -> eyre:
         | Command::Config(_)
         | Command::Cleanup(_)
         | Command::Purge(_)
-        | Command::Stop(_)
-        | Command::PhonePairCancel(_)
-        | Command::PhonePairConfirm(_)
-        | Command::PhonePairInspect(_) => true,
+        | Command::Stop(_) => true,
         Command::Preview(args) => !args.show_test_dialog,
         Command::Grants(args) => matches!(args.command, GrantsCommand::Revoke(_)),
-        Command::Status(_)
-        | Command::SigningProfile(_)
-        | Command::Sign(_)
-        | Command::PhonePair(_)
-        | Command::PhoneRevoke(_)
-        | Command::PhoneList(_)
-        | Command::PhoneStatus(_)
-        | Command::PhoneCosignerExport(_)
-        | Command::PhoneCosignManifest(_)
-        | Command::PhoneAuthorize(_)
-        | Command::PhoneConfigure(_)
-        | Command::PhoneConfigShow(_)
-        | Command::PhoneConfigValidate(_) => false,
+        Command::Phone(args) => args.supports_csv(),
+        Command::Status(_) | Command::SigningProfile(_) | Command::Sign(_) => false,
     };
     eyre::ensure!(supported, UNSUPPORTED_CSV);
     Ok(())
@@ -82,10 +68,11 @@ mod tests {
             ["purge", "--all"].as_slice(),
             ["cleanup", "--lease-id", "fixture-id"].as_slice(),
             ["preview"].as_slice(),
-            ["phone-pair-inspect", "--attempt-id", "fixture-id"].as_slice(),
-            ["phone-pair-cancel", "--attempt-id", "fixture-id"].as_slice(),
+            ["phone", "inspect", "--attempt-id", "fixture-id"].as_slice(),
+            ["phone", "cancel", "--attempt-id", "fixture-id"].as_slice(),
             [
-                "phone-pair-confirm",
+                "phone",
+                "confirm",
                 "--attempt-id",
                 "fixture-id",
                 "--comparison-stdin",
@@ -139,13 +126,15 @@ mod tests {
             ["status"].as_slice(),
             ["grants", "list"].as_slice(),
             ["grants", "show", &show_id].as_slice(),
-            ["phone-pair"].as_slice(),
-            ["phone-revoke"].as_slice(),
-            ["phone-list"].as_slice(),
-            ["phone-status"].as_slice(),
+            ["phone", "wizard"].as_slice(),
+            ["phone", "pair"].as_slice(),
+            ["phone", "revoke"].as_slice(),
+            ["phone", "list"].as_slice(),
+            ["phone", "status"].as_slice(),
             ["preview", "--show-test-dialog"].as_slice(),
-            ["phone-config-show"].as_slice(),
-            ["phone-config-validate"].as_slice(),
+            ["phone", "config", "show"].as_slice(),
+            ["phone", "config", "validate"].as_slice(),
+            ["phone", "cosigner", "export"].as_slice(),
         ] {
             let command = command(args);
             assert_eq!(

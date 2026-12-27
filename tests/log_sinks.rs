@@ -189,7 +189,7 @@ fn builtins_do_not_validate_filters_or_create_log_directories() {
     for builtin in [
         ["--help"].as_slice(),
         ["--version"].as_slice(),
-        ["phone-pair-confirm", "--help"].as_slice(),
+        ["phone", "confirm", "--help"].as_slice(),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_teamy-broker"))
             .args([

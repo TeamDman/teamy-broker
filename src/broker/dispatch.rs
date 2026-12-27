@@ -4,6 +4,9 @@ use super::app_result::AppResult;
 use super::app_result::StartReport;
 use super::grants::GrantRevokeScope;
 use super::grants::GrantStore;
+use super::phone::PhonePairReport;
+use super::phone::config::PhoneConnectionString;
+use super::phone::config::PhoneProfile;
 use super::phone_authorization_mode::PhoneAuthorizationMode;
 use super::phone_authorization_request::PhoneAuthorizationRequest;
 use super::phone_cosign_manifest_command_request::PhoneCosignManifestCommandRequest;
@@ -15,6 +18,7 @@ use super::sign_command_request::SignCommandRequest;
 use super::signing::SignedUpdateManifest;
 use super::signing::artifact_integrity::verify_regular_file_and_hash;
 use super::signing_profile::SigningProfile;
+use crate::cli::log_format::LogFormat;
 use crate::paths::AppHome;
 use crate::platform::autostart;
 use crate::platform::detached_process;
@@ -27,7 +31,12 @@ use crate::protocol::Request;
 use crate::protocol::SignArtifactRequest;
 use crate::protocol::wire;
 use crate::sdk::Client;
+use crate::terminal::TerminalLoggingHandle;
+use crate::ui::phone_wizard::PhoneWizardRequest;
+use crate::ui::phone_wizard::PhoneWizardRunner;
 use std::env;
+use std::io;
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,6 +57,16 @@ pub(crate) async fn invoke_with_client(
     request: AppRequest,
     cancellation: CancellationToken,
     supplied_client: Option<Client>,
+) -> eyre::Result<AppResult> {
+    let terminal_logging = TerminalLoggingHandle::inactive(LogFormat::Text);
+    invoke_with_client_and_logging(request, cancellation, supplied_client, &terminal_logging).await
+}
+
+pub(crate) async fn invoke_with_client_and_logging(
+    request: AppRequest,
+    cancellation: CancellationToken,
+    supplied_client: Option<Client>,
+    terminal_logging: &TerminalLoggingHandle,
 ) -> eyre::Result<AppResult> {
     crate::bail_if_cancelled(&cancellation)?;
     match request {
@@ -111,8 +130,16 @@ pub(crate) async fn invoke_with_client(
         }
         // Mutations retain their bounded exchange until its response is known. Dropping
         // the future cannot undo a request already written; never retry these controls.
-        AppRequest::PhonePair | AppRequest::PhoneRevoke => {
-            phone_mutate_control(matches!(request, AppRequest::PhonePair), supplied_client).await
+        AppRequest::PhonePair => phone_pair_control(supplied_client).await,
+        AppRequest::PhoneRevoke => phone_revoke_control(supplied_client).await,
+        AppRequest::PhoneWizard(wizard_request) => {
+            phone_wizard(
+                wizard_request,
+                cancellation,
+                supplied_client,
+                terminal_logging,
+            )
+            .await
         }
         AppRequest::PhoneAuthorize(request) => phone_authorize(request, supplied_client).await,
         AppRequest::PairingCancel(attempt_id) => control_client(supplied_client)?
@@ -124,27 +151,36 @@ pub(crate) async fn invoke_with_client(
             .pairing_confirm(attempt_id.as_str(), &code)
             .await
             .map(AppResult::PairingConfirmation),
-        AppRequest::Purge(scope) => {
-            let wire_id = match scope {
-                PurgeScope::All => None,
-                PurgeScope::Lease(id) => Some(id.into_string()),
-            };
-            control_client(supplied_client)?.purge(wire_id).await?;
-            Ok(AppResult::Completed)
-        }
+        AppRequest::Purge(scope) => purge_leases(scope, supplied_client).await,
         AppRequest::GrantsList => grants_list(&cancellation, supplied_client).await,
         AppRequest::GrantsShow(id) => grants_show(id, &cancellation, supplied_client).await,
         AppRequest::GrantsRevoke(scope) => grants_revoke(scope, supplied_client).await,
         AppRequest::StopWhenIdle | AppRequest::StopForce => {
-            let client = control_client(supplied_client)?;
-            if matches!(request, AppRequest::StopForce) {
-                client.stop_force().await?;
-            } else {
-                client.stop().await?;
-            }
-            Ok(AppResult::Completed)
+            stop_broker(matches!(request, AppRequest::StopForce), supplied_client).await
         }
     }
+}
+
+async fn purge_leases(
+    scope: PurgeScope,
+    supplied_client: Option<Client>,
+) -> eyre::Result<AppResult> {
+    let wire_id = match scope {
+        PurgeScope::All => None,
+        PurgeScope::Lease(id) => Some(id.into_string()),
+    };
+    control_client(supplied_client)?.purge(wire_id).await?;
+    Ok(AppResult::Completed)
+}
+
+async fn stop_broker(force: bool, supplied_client: Option<Client>) -> eyre::Result<AppResult> {
+    let client = control_client(supplied_client)?;
+    if force {
+        client.stop_force().await?;
+    } else {
+        client.stop().await?;
+    }
+    Ok(AppResult::Completed)
 }
 
 async fn phone_read_control(
@@ -163,19 +199,40 @@ async fn phone_read_control(
         .map(AppResult::PhoneStatus)
 }
 
-async fn phone_mutate_control(
-    is_pair: bool,
-    supplied_client: Option<Client>,
-) -> eyre::Result<AppResult> {
-    let operation = if is_pair {
-        "phone-pair"
-    } else {
-        "phone-revoke"
-    };
+async fn phone_pair_control(supplied_client: Option<Client>) -> eyre::Result<AppResult> {
+    let status = control_client(supplied_client)?
+        .phone_control("phone-pair")
+        .await?;
+    let connection_string = AppHome::resolve()
+        .ok()
+        .and_then(|home| PhoneProfile::load(&home).ok())
+        .map(|profile| PhoneConnectionString::from_profile(&profile).to_uri_string());
+    Ok(AppResult::PhonePair(PhonePairReport::from_status(
+        status,
+        connection_string,
+    )))
+}
+
+async fn phone_revoke_control(supplied_client: Option<Client>) -> eyre::Result<AppResult> {
     control_client(supplied_client)?
-        .phone_control(operation)
+        .phone_control("phone-revoke")
         .await
         .map(AppResult::PhoneStatus)
+}
+
+async fn phone_wizard(
+    request: PhoneWizardRequest,
+    cancellation: CancellationToken,
+    supplied_client: Option<Client>,
+    terminal_logging: &TerminalLoggingHandle,
+) -> eyre::Result<AppResult> {
+    let (report, ran_interactive) =
+        PhoneWizardRunner::run(request, cancellation, supplied_client, terminal_logging).await?;
+    if ran_interactive && io::stdout().is_terminal() {
+        Ok(AppResult::Completed)
+    } else {
+        Ok(AppResult::PhoneWizard(report))
+    }
 }
 
 fn build_sign_wire_request(request: &SignCommandRequest) -> eyre::Result<SignArtifactRequest> {

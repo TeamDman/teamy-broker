@@ -1,3 +1,4 @@
+use super::PhoneConnectionString;
 use super::phone_config_action::PhoneConfigAction;
 use super::phone_config_error::PhoneConfigError;
 use super::phone_config_report::PhoneConfigReport;
@@ -48,9 +49,17 @@ impl PhoneConfigRequest {
                 let store = Store::current_user()?;
                 Self::configure(&home, &store, &endpoint, &profile)
             }
-            PhoneConfigAction::Show { show_values } => {
+            PhoneConfigAction::Show {
+                show_values,
+                connection_string,
+            } => {
                 let profile = Self::load(&home)?;
-                Ok(Self::report(&profile, false, show_values))
+                Ok(Self::report(
+                    &profile,
+                    false,
+                    show_values,
+                    connection_string,
+                ))
             }
             PhoneConfigAction::Validate => {
                 let profile = Self::load(&home)?;
@@ -58,7 +67,7 @@ impl PhoneConfigRequest {
                     .java
                     .require_available()
                     .map_err(|_redacted| PhoneConfigError::JavaUnavailable)?;
-                Ok(Self::report(&profile, false, false))
+                Ok(Self::report(&profile, false, false, false))
             }
         }
     }
@@ -68,12 +77,19 @@ impl PhoneConfigRequest {
             .map_err(|_redacted| PhoneConfigError::MissingOrInvalidProfile.into())
     }
 
-    fn report(profile: &PhoneProfile, changed: bool, show_values: bool) -> PhoneConfigReport {
+    fn report(
+        profile: &PhoneProfile,
+        changed: bool,
+        show_values: bool,
+        include_connection_string: bool,
+    ) -> PhoneConfigReport {
         PhoneConfigReport {
             schema_version: 1,
             changed,
             java_available: profile.java.as_path().is_file(),
             values: show_values.then(|| PhoneConfigValues::from(profile)),
+            connection_string: include_connection_string
+                .then(|| PhoneConnectionString::from_profile(profile).to_uri_string()),
         }
     }
 
@@ -101,15 +117,15 @@ impl PhoneConfigRequest {
                 Self::load(home)? == *profile,
                 PhoneConfigError::PairedProfileChange
             );
-            return Ok(Self::report(profile, false, false));
+            return Ok(Self::report(profile, false, false, false));
         }
         let path = home.file_path("phone-profile.json");
         if fs::read(&path).is_ok_and(|bytes| bytes == encoded.as_bytes()) {
-            return Ok(Self::report(profile, false, false));
+            return Ok(Self::report(profile, false, false, false));
         }
         Self::publish(home, encoded.as_bytes())
             .map_err(|_redacted| PhoneConfigError::PublicationFailed)?;
-        Ok(Self::report(profile, true, false))
+        Ok(Self::report(profile, true, false, false))
     }
 
     fn publish(home: &AppHome, bytes: &[u8]) -> eyre::Result<()> {

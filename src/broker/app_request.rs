@@ -10,6 +10,7 @@ use super::signing_profile::SigningProfileRequest;
 use crate::broker::phone::config::phone_config_request::PhoneConfigRequest;
 use crate::broker::preferences::PreferencesRequest;
 use crate::protocol::pairing_comparison::PairingCode;
+use crate::ui::phone_wizard::PhoneWizardRequest;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +52,7 @@ pub enum AppRequest {
     PhoneRevoke,
     PhoneList,
     PhoneStatus,
+    PhoneWizard(PhoneWizardRequest),
     PhoneCosignerExport,
     PhoneCosignManifest(PhoneCosignManifestCommandRequest),
     PhoneAuthorize(PhoneAuthorizationRequest),

@@ -19,7 +19,7 @@ impl PhoneConfigError {
         match self {
             Self::RelativeHome => "Application home must be an absolute path",
             Self::MissingOrInvalidProfile => {
-                "Phone profile is missing or invalid; run phone-configure"
+                "Phone profile is missing or invalid; run teamy-broker phone configure"
             }
             Self::JavaUnavailable => "Configured Java executable is unavailable",
             Self::BrokerActive => "Stop the broker before changing phone configuration",
