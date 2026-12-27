@@ -22,6 +22,8 @@ pub struct PhonePairReport {
     pub scope: String,
     pub peer: String,
     #[facet(default, skip_serializing_if = Option::is_none)]
+    pub pairing_runtime_available: Option<bool>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
     pub connection_string: Option<String>,
 }
 
@@ -38,6 +40,7 @@ impl PhonePairReport {
             diagnostic: status.diagnostic,
             scope: status.scope,
             peer: status.peer,
+            pairing_runtime_available: status.pairing_runtime_available,
             connection_string,
         }
     }
@@ -55,6 +58,7 @@ impl fmt::Debug for PhonePairReport {
             .field("diagnostic", &self.diagnostic)
             .field("scope", &self.scope)
             .field("peer", &self.peer)
+            .field("pairing_runtime_available", &self.pairing_runtime_available)
             .field(
                 "connection_string",
                 &self.connection_string.as_ref().map(|_| "[redacted]"),
@@ -79,6 +83,7 @@ mod tests {
             diagnostic: PhoneDiagnostic::default(),
             scope: "persistent-no-vault-preview-v1".into(),
             peer: "redacted".into(),
+            pairing_runtime_available: Some(true),
         };
         let uri = "teamy-broker-connect://v1?desktop=SYNTHETIC_DESKTOP&phone=SYNTHETIC_PHONE&desktop_node=n1&phone_node=n2";
         let report = PhonePairReport::from_status(status, Some(uri.to_owned()));

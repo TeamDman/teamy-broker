@@ -143,6 +143,9 @@ fn sample_sign_request(
         purpose: "Sign synthetic daemon build".into(),
         requesting_app: "teamy-broker-cli".into(),
         timestamp_url: None,
+        apk_signing_alias: None,
+        apk_expected_signer_sha256: None,
+        apk_output_path: None,
     }
 }
 
@@ -547,6 +550,9 @@ async fn signing_profile_cli_and_sign_command_resolve_profile_and_emit_manifest(
             purpose: "Sign synthetic service update".into(),
             requesting_app: "teamy-broker-cli".into(),
             timestamp_url: loaded_profile.timestamp_url.clone(),
+            apk_signing_alias: None,
+            apk_expected_signer_sha256: None,
+            apk_output_path: None,
         })
         .await
         .unwrap();
@@ -582,6 +588,111 @@ async fn signing_profile_cli_and_sign_command_resolve_profile_and_emit_manifest(
     assert_eq!(cleared.source, PreferencesSource::Default);
     assert!(cleared.changed);
     assert!(!home.file_path(SIGNING_PROFILE_FILE_NAME).exists());
+
+    client.stop_force().await.unwrap();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn broker_mediated_apk_signing_uses_tier2_grants_and_blocks_keystore_exfiltration() {
+    let temp = TempDirGuard::new("apk");
+    let home_dir = temp.path().join("app-home");
+    let cert_sha = "c".repeat(64);
+    let set_report = run_signing_profile_cli(
+        &home_dir,
+        &[
+            "set",
+            "--account",
+            "synthetic-account",
+            "--android-signing-keystore-ref",
+            "op://Synthetic/AndroidSigning/keystore_base64",
+            "--android-signing-passphrase-ref",
+            "op://Synthetic/AndroidSigning/keystore_passphrase",
+            "--android-signing-alias",
+            "teamy-broker-release",
+            "--android-signing-cert-sha256",
+            &cert_sha,
+            "--android-sdk-root",
+            r"C:\Tools\Android\Sdk",
+            "--java-bin",
+            r"C:\Tools\Jdk\bin",
+        ],
+    );
+    assert_eq!(
+        set_report.android_signing_alias.as_deref(),
+        Some("teamy-broker-release")
+    );
+    assert_eq!(
+        set_report.android_signing_cert_sha256.as_deref(),
+        Some("C".repeat(64).as_str())
+    );
+
+    let store_path = temp.path().join("grants-apk.dpapi");
+    let approval = Arc::new(FakeApproval {
+        duration: ApprovalDuration::ThirtyMinutes,
+        ..Default::default()
+    });
+    let (client, adapter, signer, server) = start_signing_server(
+        &store_path,
+        Arc::clone(&approval),
+        UserPreferences::default(),
+    )
+    .await;
+
+    let (apk1, hash1) = write_artifact(temp.path(), "aligned-1.apk", b"unsigned-apk-v1");
+    let req1 = SignArtifactRequest {
+        account: "synthetic-account".into(),
+        pfx_secret_ref: "op://Synthetic/AndroidSigning/keystore_base64".into(),
+        passphrase_secret_ref: "op://Synthetic/AndroidSigning/keystore_passphrase".into(),
+        tier: SensitivityTier::AppCodeSigning,
+        artifact_path: apk1.to_string_lossy().into_owned(),
+        expected_sha256: hash1,
+        target_app: "teamy-broker-android".into(),
+        purpose: "Sign Android release APK".into(),
+        requesting_app: "teamy-broker-android-release".into(),
+        timestamp_url: None,
+        apk_signing_alias: Some("teamy-broker-release".into()),
+        apk_expected_signer_sha256: Some("C".repeat(64)),
+        apk_output_path: Some(temp.path().join("out-1.apk").to_string_lossy().into_owned()),
+    };
+    let scope = req1.signing_scope_request();
+    let signed1 = client.sign_artifact(req1).await.unwrap();
+    assert_eq!(signed1.tier, SensitivityTier::AppCodeSigning);
+    assert!(!signed1.used_remembered_grant);
+    assert!(signed1.grant_expires_unix_ms.is_some());
+    assert_eq!(approval.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(adapter.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(signer.calls.load(Ordering::SeqCst), 1);
+
+    // Raw keystore bytes cannot be exfiltrated via `acquire` even with an active signing grant.
+    let exfil = client.acquire(scope).await.unwrap_err();
+    assert_eq!(
+        exfil.downcast_ref::<FailureKind>(),
+        Some(&FailureKind::RequestFailed)
+    );
+
+    // Second APK build reuses the remembered Tier 2 signing grant without re-prompting or re-calling 1Password.
+    let (apk2, hash2) = write_artifact(temp.path(), "aligned-2.apk", b"unsigned-apk-v2");
+    let req2 = SignArtifactRequest {
+        account: "synthetic-account".into(),
+        pfx_secret_ref: "op://Synthetic/AndroidSigning/keystore_base64".into(),
+        passphrase_secret_ref: "op://Synthetic/AndroidSigning/keystore_passphrase".into(),
+        tier: SensitivityTier::AppCodeSigning,
+        artifact_path: apk2.to_string_lossy().into_owned(),
+        expected_sha256: hash2,
+        target_app: "teamy-broker-android".into(),
+        purpose: "Sign Android release APK".into(),
+        requesting_app: "teamy-broker-android-release".into(),
+        timestamp_url: None,
+        apk_signing_alias: Some("teamy-broker-release".into()),
+        apk_expected_signer_sha256: Some("C".repeat(64)),
+        apk_output_path: Some(temp.path().join("out-2.apk").to_string_lossy().into_owned()),
+    };
+    let signed2 = client.sign_artifact(req2).await.unwrap();
+    assert!(signed2.used_remembered_grant);
+    assert_eq!(approval.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(adapter.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(signer.calls.load(Ordering::SeqCst), 2);
 
     client.stop_force().await.unwrap();
     server.await.unwrap().unwrap();

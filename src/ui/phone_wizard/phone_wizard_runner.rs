@@ -6,6 +6,7 @@ use super::PhoneWizardState;
 use super::PhoneWizardView;
 use crate::broker::phone::config::PhoneConnectionString;
 use crate::broker::phone::config::PhoneProfile;
+use crate::broker::phone::pairing::pairing_runtime::PairingRuntime;
 use crate::cli::log_format::LogFormat;
 use crate::paths::AppHome;
 use crate::platform::clipboard;
@@ -465,6 +466,7 @@ async fn collect_snapshot(client: &Client, home: Option<&AppHome>) -> PhoneWizar
     let java_available = profile
         .as_ref()
         .is_some_and(|loaded| loaded.java.as_path().is_file());
+    let local_runtime_available = PairingRuntime::installed_available();
     let connection_string = profile.as_ref().map(PhoneConnectionString::from_profile);
 
     let (broker_running, broker_error) = match client.status().await {
@@ -478,6 +480,7 @@ async fn collect_snapshot(client: &Client, home: Option<&AppHome>) -> PhoneWizar
             broker_error,
             profile_configured,
             java_available,
+            pairing_runtime_available: local_runtime_available,
             connection_string,
             phone_status: None,
             pairing_inspection: None,
@@ -486,6 +489,10 @@ async fn collect_snapshot(client: &Client, home: Option<&AppHome>) -> PhoneWizar
     }
 
     let phone_status = client.phone_control("phone-status").await.ok();
+    let pairing_runtime_available = phone_status
+        .as_ref()
+        .and_then(|status| status.pairing_runtime_available)
+        .unwrap_or(local_runtime_available);
     let pairing_inspection = match phone_status
         .as_ref()
         .filter(|status| status.pairing_window_open)
@@ -505,6 +512,7 @@ async fn collect_snapshot(client: &Client, home: Option<&AppHome>) -> PhoneWizar
         broker_error: None,
         profile_configured,
         java_available,
+        pairing_runtime_available,
         connection_string,
         phone_status,
         pairing_inspection,

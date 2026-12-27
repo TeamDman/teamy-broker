@@ -27,6 +27,18 @@ pub struct SigningProfileReport {
     pub timestamp_url: Option<String>,
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub signtool_path: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub android_signing_keystore_ref: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub android_signing_passphrase_ref: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub android_signing_alias: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub android_signing_cert_sha256: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub android_sdk_root: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub java_bin: Option<String>,
 }
 
 impl SigningProfileReport {
@@ -49,6 +61,12 @@ impl SigningProfileReport {
             app_signing_thumbprint_sha256: profile.app_signing_thumbprint_sha256,
             timestamp_url: profile.timestamp_url,
             signtool_path: profile.signtool_path,
+            android_signing_keystore_ref: profile.android_signing_keystore_ref,
+            android_signing_passphrase_ref: profile.android_signing_passphrase_ref,
+            android_signing_alias: profile.android_signing_alias,
+            android_signing_cert_sha256: profile.android_signing_cert_sha256,
+            android_sdk_root: profile.android_sdk_root,
+            java_bin: profile.java_bin,
         }
     }
 }

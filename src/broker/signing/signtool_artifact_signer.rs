@@ -1,3 +1,4 @@
+use super::ApkSignerArtifactSigner;
 use super::ArtifactSigner;
 use super::PrivateTempPfx;
 use super::SignedArtifactOutput;
@@ -67,6 +68,13 @@ impl ArtifactSigner for SignToolArtifactSigner {
     ) -> Pin<Box<dyn Future<Output = eyre::Result<SignedArtifactOutput>> + Send + 'a>> {
         Box::pin(async move {
             request.validate()?;
+            if request.is_apk() {
+                let mut apk_signer = ApkSignerArtifactSigner::default();
+                if let Some(dir) = &self.temp_root {
+                    apk_signer = apk_signer.with_temp_root(dir.clone());
+                }
+                return apk_signer.sign(request, pfx_base64, passphrase).await;
+            }
             let artifact_path = Path::new(&request.artifact_path);
             let _verified_pre_hash =
                 assert_expected_sha256(artifact_path, &request.expected_sha256)?;
@@ -160,6 +168,9 @@ mod tests {
             purpose: "synthetic hash mismatch test".into(),
             requesting_app: "teamy-broker-test".into(),
             timestamp_url: None,
+            apk_signing_alias: None,
+            apk_expected_signer_sha256: None,
+            apk_output_path: None,
         };
         let err = signer
             .sign(&wrong_hash, b"AQID", b"pass")

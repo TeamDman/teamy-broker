@@ -187,3 +187,35 @@ fn request_conversion_rejects_relative_homes_without_io() {
             .unwrap_err(),
     );
 }
+
+#[tokio::test]
+async fn validate_preflights_pairing_runtime_availability() {
+    let fixture = Fixture::new();
+    fixture.save(&fixture.profile).unwrap();
+
+    let install_dir = fixture.home.0.join("synthetic-install");
+    fs::create_dir_all(&install_dir).unwrap();
+    let runtime = PairingRuntime::beside(&install_dir.join("teamy-broker.exe")).unwrap();
+    let err = PhoneConfigRequest::validate_with_runtime(&fixture.home, Some(&runtime)).unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<PhoneConfigError>(),
+        Some(&PhoneConfigError::PairingRuntimeUnavailable)
+    );
+
+    for relative in [
+        "build/ukey2-worker.jar",
+        "deps/protobuf-java-3.25.9.jar",
+        "deps/guava-33.7.2-android.jar",
+        "deps/jsr305-3.0.2.jar",
+        "deps/failureaccess-1.0.3.jar",
+    ] {
+        let target = runtime.as_path().join(relative);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, b"synthetic jar").unwrap();
+    }
+    let report = PhoneConfigRequest::validate_with_runtime(&fixture.home, Some(&runtime)).unwrap();
+    assert!(report.java_available);
+    assert!(report.pairing_runtime_available);
+
+    fs::remove_dir_all(&install_dir).unwrap();
+}

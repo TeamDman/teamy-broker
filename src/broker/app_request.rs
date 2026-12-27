@@ -5,6 +5,7 @@ use super::pairing_attempt_id::PairingAttemptId;
 use super::phone_authorization_request::PhoneAuthorizationRequest;
 use super::phone_cosign_manifest_command_request::PhoneCosignManifestCommandRequest;
 use super::purge_scope::PurgeScope;
+use super::sign_apk_command_request::SignApkCommandRequest;
 use super::sign_command_request::SignCommandRequest;
 use super::signing_profile::SigningProfileRequest;
 use crate::broker::phone::config::phone_config_request::PhoneConfigRequest;
@@ -26,6 +27,7 @@ pub enum AppRequest {
     Preferences(PreferencesRequest),
     SigningProfile(SigningProfileRequest),
     SignArtifact(Box<SignCommandRequest>),
+    SignApk(Box<SignApkCommandRequest>),
     Setup {
         op_executable: PathBuf,
     },

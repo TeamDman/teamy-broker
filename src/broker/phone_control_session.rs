@@ -1,3 +1,4 @@
+use super::phone::config::phone_config_error::PhoneConfigError;
 use crate::protocol::Hello;
 use crate::protocol::Request;
 use crate::protocol::Response;
@@ -77,15 +78,23 @@ pub(crate) async fn execute_with(
         "phone-revoke" => controller.revoke(),
         _ => Ok(()),
     };
-    protocol::wire::write(
-        pipe,
-        &Response::code(if result.is_ok() {
-            "phone-status"
-        } else {
-            "phone-control-rejected"
-        }),
-    )
-    .await?;
+    let code = match &result {
+        Ok(()) => "phone-status",
+        Err(error)
+            if error.downcast_ref::<PhoneConfigError>()
+                == Some(&PhoneConfigError::PairingRuntimeUnavailable) =>
+        {
+            "phone-pairing-runtime-missing"
+        }
+        Err(error)
+            if error.downcast_ref::<PhoneConfigError>()
+                == Some(&PhoneConfigError::JavaUnavailable) =>
+        {
+            "phone-java-unavailable"
+        }
+        Err(_) => "phone-control-rejected",
+    };
+    protocol::wire::write(pipe, &Response::code(code)).await?;
     if result.is_ok() {
         protocol::wire::write(pipe, &controller.status()?).await?;
     }

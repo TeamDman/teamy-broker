@@ -44,6 +44,8 @@ pub fn classify(error: &eyre::Report) -> &'static str {
         "incompatible broker; refusing autostart" => {
             "Existing broker is incompatible; update it explicitly"
         }
+        "phone pairing runtime missing" => PhoneConfigError::PairingRuntimeUnavailable.message(),
+        "configured java executable unavailable" => PhoneConfigError::JavaUnavailable.message(),
         _ => "Command failed; check configuration and diagnostic events",
     }
 }
@@ -93,5 +95,31 @@ mod tests {
                 "Command failed; check configuration and diagnostic events"
             );
         }
+    }
+
+    #[test]
+    fn phone_config_errors_classify_to_actionable_static_messages() {
+        for variant in [
+            PhoneConfigError::RelativeHome,
+            PhoneConfigError::MissingOrInvalidProfile,
+            PhoneConfigError::JavaUnavailable,
+            PhoneConfigError::PairingRuntimeUnavailable,
+            PhoneConfigError::BrokerActive,
+            PhoneConfigError::ProtectedIdentityUnavailable,
+            PhoneConfigError::PairedProfileChange,
+            PhoneConfigError::PublicationFailed,
+        ] {
+            let report = eyre::Report::new(variant);
+            assert_eq!(classify(&report), variant.message());
+            assert_ne!(
+                classify(&report),
+                "Command failed; check configuration and diagnostic events"
+            );
+        }
+        let runtime_msg = classify(&eyre::Report::new(
+            PhoneConfigError::PairingRuntimeUnavailable,
+        ));
+        assert!(runtime_msg.contains("install.ps1"), "{runtime_msg}");
+        assert!(runtime_msg.contains("package-broker.ps1"), "{runtime_msg}");
     }
 }

@@ -195,10 +195,27 @@ fn render_status_bar(frame: &mut Frame<'_>, area: Rect, state: &PhoneWizardState
         ),
     };
 
+    let runtime_span = if state.snapshot.pairing_runtime_available {
+        Span::styled(
+            " Runtime: Ready ",
+            Style::default().fg(Color::Black).bg(Color::Green),
+        )
+    } else {
+        Span::styled(
+            " Runtime: Missing ",
+            Style::default()
+                .fg(Color::White)
+                .bg(Color::Red)
+                .add_modifier(Modifier::BOLD),
+        )
+    };
+
     let mut spans = vec![
         broker_span,
         Span::raw(" "),
         profile_span,
+        Span::raw(" "),
+        runtime_span,
         Span::raw(" "),
         phone_span,
     ];
@@ -221,7 +238,7 @@ fn render_step_body(
 ) {
     match state.step() {
         PhoneWizardStep::BrokerStopped => render_broker_stopped(frame, area, state),
-        PhoneWizardStep::ProfileMissing => render_profile_missing(frame, area),
+        PhoneWizardStep::ProfileMissing => render_profile_missing(frame, area, state),
         PhoneWizardStep::UnpairedIdle => render_unpaired_idle(frame, area, state),
         PhoneWizardStep::PairingArmed => render_pairing_armed(frame, area, state, now, now_unix_ms),
         PhoneWizardStep::ComparisonActive => {
@@ -246,6 +263,12 @@ fn render_broker_stopped(frame: &mut Frame<'_>, area: Rect, state: &PhoneWizardS
             "If this is your first time on this Windows account, run `teamy-broker setup` first.",
         ),
     ];
+    if !state.snapshot.pairing_runtime_available {
+        lines.push(Line::from(Span::styled(
+            "Warning: Pairing runtime missing beside teamy-broker.exe; run `.\\install.ps1` or `.\\package-broker.ps1`.",
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        )));
+    }
     if let Some(error) = &state.snapshot.broker_error {
         lines.push(Line::from(Span::styled(
             format!("Broker check: {error}"),
@@ -255,8 +278,8 @@ fn render_broker_stopped(frame: &mut Frame<'_>, area: Rect, state: &PhoneWizardS
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), area);
 }
 
-fn render_profile_missing(frame: &mut Frame<'_>, area: Rect) {
-    let lines = vec![
+fn render_profile_missing(frame: &mut Frame<'_>, area: Rect, state: &PhoneWizardState) {
+    let mut lines = vec![
         Line::raw(""),
         Line::from(Span::styled(
             "No valid phone-profile.json was found in AppHome.",
@@ -281,6 +304,12 @@ fn render_profile_missing(frame: &mut Frame<'_>, area: Rect) {
         )),
         Line::raw("Once configured, restart the broker and press [g] to refresh."),
     ];
+    if !state.snapshot.pairing_runtime_available {
+        lines.push(Line::from(Span::styled(
+            "Warning: Pairing runtime missing beside teamy-broker.exe; run `.\\install.ps1` or `.\\package-broker.ps1`.",
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        )));
+    }
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), area);
 }
 
@@ -288,10 +317,27 @@ fn render_unpaired_idle(frame: &mut Frame<'_>, area: Rect, state: &PhoneWizardSt
     let uri = state
         .connection_uri_string()
         .unwrap_or_else(|| "<unavailable>".to_owned());
+    let check_span = |ok: bool, label: &'static str| {
+        if ok {
+            Span::styled(format!("[OK] {label}"), Style::default().fg(Color::Green))
+        } else {
+            Span::styled(
+                format!("[MISSING] {label}"),
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            )
+        }
+    };
     let mut lines = vec![
-        Line::raw(""),
+        Line::from(vec![
+            Span::styled("Readiness: ", Style::default().add_modifier(Modifier::BOLD)),
+            check_span(state.snapshot.profile_configured, "Profile"),
+            Span::raw("  "),
+            check_span(state.snapshot.java_available, "Java"),
+            Span::raw("  "),
+            check_span(state.snapshot.pairing_runtime_available, "Pairing runtime"),
+        ]),
         Line::from(Span::styled(
-            "Phone profile is ready. Pair your Android phone in two quick steps:",
+            "Pair your Android phone in two quick steps:",
             Style::default().add_modifier(Modifier::BOLD),
         )),
         Line::from(vec![
@@ -311,6 +357,12 @@ fn render_unpaired_idle(frame: &mut Frame<'_>, area: Rect, state: &PhoneWizardSt
             ),
         ]),
     ];
+    if !state.snapshot.pairing_runtime_available {
+        lines.push(Line::from(Span::styled(
+            "Warning: Pairing runtime missing beside teamy-broker.exe; run `.\\install.ps1` or `.\\package-broker.ps1` and restart broker.",
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        )));
+    }
     if !state.snapshot.java_available {
         lines.push(Line::from(Span::styled(
             "Warning: Configured Java executable is missing; validate with `teamy-broker phone config validate`.",
@@ -609,6 +661,7 @@ mod tests {
             diagnostic: PhoneDiagnostic::default(),
             scope: "persistent-no-vault-preview-v1".into(),
             peer: "redacted".into(),
+            pairing_runtime_available: Some(true),
         }
     }
 
@@ -625,6 +678,7 @@ mod tests {
         let state = PhoneWizardState::new(PhoneWizardSnapshot {
             broker_running: true,
             profile_configured: false,
+            pairing_runtime_available: true,
             phone_status: Some(base_status(false, false, false)),
             ..PhoneWizardSnapshot::default()
         });
@@ -634,12 +688,30 @@ mod tests {
     }
 
     #[test]
+    fn renders_missing_pairing_runtime_readiness_checklist() {
+        let state = PhoneWizardState::new(PhoneWizardSnapshot {
+            broker_running: true,
+            profile_configured: true,
+            java_available: true,
+            pairing_runtime_available: false,
+            connection_string: Some(PhoneConnectionString::from_profile(&synthetic())),
+            phone_status: Some(base_status(false, false, false)),
+            ..PhoneWizardSnapshot::default()
+        });
+        let screen = render_to_string(&state, 120, 15);
+        assert!(screen.contains("Runtime: Missing"), "{screen}");
+        assert!(screen.contains("[MISSING] Pairing runtime"), "{screen}");
+        assert!(screen.contains("install.ps1"), "{screen}");
+    }
+
+    #[test]
     fn renders_armed_pairing_state_with_connection_string() {
         let connection = PhoneConnectionString::from_profile(&synthetic());
         let mut state = PhoneWizardState::new(PhoneWizardSnapshot {
             broker_running: true,
             profile_configured: true,
             java_available: true,
+            pairing_runtime_available: true,
             connection_string: Some(connection),
             phone_status: Some(base_status(false, true, false)),
             ..PhoneWizardSnapshot::default()
@@ -657,6 +729,7 @@ mod tests {
             broker_running: true,
             profile_configured: true,
             java_available: true,
+            pairing_runtime_available: true,
             connection_string: Some(PhoneConnectionString::from_profile(&synthetic())),
             phone_status: Some(base_status(false, true, false)),
             pairing_inspection: Some(PairingInspection {
@@ -679,6 +752,7 @@ mod tests {
             broker_running: true,
             profile_configured: true,
             java_available: true,
+            pairing_runtime_available: true,
             phone_status: Some(base_status(true, false, false)),
             cosigner_info: Some(PhoneCosignerInfo {
                 paired: true,
@@ -699,6 +773,7 @@ mod tests {
             broker_running: true,
             profile_configured: true,
             java_available: true,
+            pairing_runtime_available: true,
             phone_status: Some(base_status(true, false, true)),
             cosigner_info: Some(PhoneCosignerInfo {
                 paired: true,
@@ -720,6 +795,7 @@ mod tests {
             broker_running: true,
             profile_configured: true,
             java_available: true,
+            pairing_runtime_available: true,
             phone_status: Some(base_status(false, true, false)),
             pairing_inspection: Some(PairingInspection {
                 attempt_id: "00000000-0000-4000-8000-000000000001".into(),

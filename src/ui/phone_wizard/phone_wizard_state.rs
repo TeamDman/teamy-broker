@@ -222,20 +222,8 @@ impl PhoneWizardState {
             KeyCode::Char('c' | 'C') if self.snapshot.connection_string.is_some() => {
                 Some(PhoneWizardAction::CopyConnectionString)
             }
-            KeyCode::Char('p' | 'P')
-                if self.step() == PhoneWizardStep::UnpairedIdle && self.snapshot.java_available =>
-            {
-                Some(PhoneWizardAction::ArmPairing)
-            }
-            KeyCode::Char('p' | 'P')
-                if self.step() == PhoneWizardStep::UnpairedIdle
-                    && !self.snapshot.java_available =>
-            {
-                self.set_notice(
-                    "Configured Java executable is unavailable; fix phone profile before pairing.",
-                    true,
-                );
-                None
+            KeyCode::Char('p' | 'P') if self.step() == PhoneWizardStep::UnpairedIdle => {
+                self.handle_arm_pairing_key()
             }
             KeyCode::Char('t' | 'T') if self.step() == PhoneWizardStep::ComparisonActive => {
                 self.comparison_input.zeroize();
@@ -284,6 +272,24 @@ impl PhoneWizardState {
             KeyCode::Char('g' | 'G') => Some(PhoneWizardAction::Refresh),
             _ => None,
         }
+    }
+
+    fn handle_arm_pairing_key(&mut self) -> Option<PhoneWizardAction> {
+        if !self.snapshot.pairing_runtime_available {
+            self.set_notice(
+                "Pairing runtime files are missing beside teamy-broker.exe; run .\\install.ps1 or .\\package-broker.ps1 and restart the broker.",
+                true,
+            );
+            return None;
+        }
+        if !self.snapshot.java_available {
+            self.set_notice(
+                "Configured Java executable is unavailable; fix phone profile before pairing.",
+                true,
+            );
+            return None;
+        }
+        Some(PhoneWizardAction::ArmPairing)
     }
 
     fn handle_revoke_confirmation_key(&mut self, code: KeyCode) -> Option<PhoneWizardAction> {
@@ -423,7 +429,7 @@ impl PhoneWizardState {
             .as_ref()
             .and_then(|info| info.spki_sha256.clone());
 
-        let next_steps = match step {
+        let mut next_steps = match step {
             PhoneWizardStep::BrokerStopped => vec![
                 "Start the broker daemon: `teamy-broker start` (or run `teamy-broker setup` first if this user is not set up yet).".to_owned(),
                 "Re-run `teamy-broker phone wizard` in an interactive terminal.".to_owned(),
@@ -456,12 +462,26 @@ impl PhoneWizardState {
                 "Run elevated `teamy-mft service upgrade --pin-phone-cosigner-spki <SPKI>` to pin the hardware co-signer.".to_owned(),
             ],
         };
+        if !self.snapshot.pairing_runtime_available
+            && matches!(
+                step,
+                PhoneWizardStep::BrokerStopped
+                    | PhoneWizardStep::ProfileMissing
+                    | PhoneWizardStep::UnpairedIdle
+            )
+        {
+            next_steps.insert(
+                0,
+                "Install teamy-broker.exe together with its verified pairing/ runtime via `.\\install.ps1` (or `.\\package-broker.ps1`), then restart the broker.".to_owned(),
+            );
+        }
 
         PhoneWizardReport {
             step: step.slug().to_owned(),
             broker_running: self.snapshot.broker_running,
             profile_configured: self.snapshot.profile_configured,
             java_available: self.snapshot.java_available,
+            pairing_runtime_available: self.snapshot.pairing_runtime_available,
             paired,
             pairing_window_open,
             pairing_attempt_id,
@@ -493,6 +513,7 @@ mod tests {
             broker_running: true,
             profile_configured: true,
             java_available: true,
+            pairing_runtime_available: true,
             phone_status: Some(PhoneStatus {
                 paired: false,
                 pairing_window_open: true,
@@ -503,6 +524,7 @@ mod tests {
                 diagnostic: PhoneDiagnostic::default(),
                 scope: "persistent-no-vault-preview-v1".into(),
                 peer: "redacted".into(),
+                pairing_runtime_available: Some(true),
             }),
             pairing_inspection: Some(PairingInspection {
                 attempt_id: "00000000-0000-4000-8000-000000000001".into(),
@@ -542,6 +564,7 @@ mod tests {
             broker_running: true,
             profile_configured: true,
             java_available: true,
+            pairing_runtime_available: true,
             phone_status: Some(PhoneStatus {
                 paired: true,
                 pairing_window_open: false,
@@ -552,6 +575,7 @@ mod tests {
                 diagnostic: PhoneDiagnostic::default(),
                 scope: "persistent-no-vault-preview-v1".into(),
                 peer: "redacted".into(),
+                pairing_runtime_available: Some(true),
             }),
             ..PhoneWizardSnapshot::default()
         });
@@ -573,5 +597,28 @@ mod tests {
         let formatted = PhoneWizardState::format_spki_fingerprint(&"a1b2".repeat(16));
         assert_eq!(formatted.lines().count(), 2);
         assert!(formatted.starts_with("A1B2 A1B2 A1B2 A1B2"));
+    }
+
+    #[test]
+    fn missing_pairing_runtime_blocks_arming_and_guides_installation() {
+        let mut state = PhoneWizardState::new(PhoneWizardSnapshot {
+            broker_running: true,
+            profile_configured: true,
+            java_available: true,
+            pairing_runtime_available: false,
+            ..PhoneWizardSnapshot::default()
+        });
+        assert_eq!(state.step(), PhoneWizardStep::UnpairedIdle);
+        assert!(state.handle_key(key(KeyCode::Char('p'))).is_none());
+        assert!(state.notice_is_error);
+        let notice = state.notice.as_deref().unwrap();
+        assert!(notice.contains("install.ps1"), "{notice}");
+        assert!(notice.contains("package-broker.ps1"), "{notice}");
+
+        let report = state.to_report();
+        assert!(!report.pairing_runtime_available);
+        assert!(report.next_steps.first().is_some_and(
+            |step| step.contains("install.ps1") && step.contains("package-broker.ps1")
+        ));
     }
 }

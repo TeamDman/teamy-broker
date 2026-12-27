@@ -24,6 +24,10 @@ if ($LASTEXITCODE) { throw 'Service lifecycle contract failed' }
 if ($LASTEXITCODE) { throw 'Connection phase compile failed' }
 & java -cp $out dev.teamy.broker.dummy.ConnectionFailureTest
 if ($LASTEXITCODE) { throw 'Connection phase redaction failed' }
+& javac -d $out (Join-Path $root 'src/dev/teamy/broker/dummy/PairingFailureException.java') (Join-Path $root 'tests/PairingFailureExceptionTest.java')
+if ($LASTEXITCODE) { throw 'Pairing failure compile failed' }
+& java -cp $out dev.teamy.broker.dummy.PairingFailureExceptionTest
+if ($LASTEXITCODE) { throw 'Pairing failure classification/redaction failed' }
 & javac -d $out (Join-Path $root 'src/dev/teamy/broker/dummy/PhoneKeyPolicy.java') (Join-Path $root 'src/dev/teamy/broker/dummy/EnrollmentPublication.java') (Join-Path $root 'tests/PhoneKeyPolicyTest.java')
 if ($LASTEXITCODE) { throw 'Key policy compile failed' }
 & java -cp $out dev.teamy.broker.dummy.PhoneKeyPolicyTest

@@ -5,14 +5,14 @@ use facet::Facet;
 use std::fmt;
 use std::path::Path;
 
-const SUPPORTED_ARTIFACT_EXTENSIONS: &[&str] =
+const SUPPORTED_AUTHENTICODE_EXTENSIONS: &[&str] =
     &["exe", "dll", "ps1", "psm1", "psd1", "cat", "msi", "msix"];
 
-/// Request for broker-internal Authenticode signing of a local artifact.
+/// Request for broker-internal Authenticode or Android APK signing of a local artifact.
 ///
 /// Raw private key bytes never cross the IPC pipe; the broker resolves the referenced
-/// PFX and passphrase internally, verifies `expected_sha256`, signs the file, shreds
-/// ephemeral key buffers, and returns only non-secret signature verification metadata.
+/// PFX/PKCS#12 keystore and passphrase internally, verifies `expected_sha256`, signs the file,
+/// shreds ephemeral key buffers, and returns only non-secret signature verification metadata.
 #[derive(Facet, Clone, PartialEq, Eq)]
 pub struct SignArtifactRequest {
     pub account: String,
@@ -26,6 +26,12 @@ pub struct SignArtifactRequest {
     pub requesting_app: String,
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub timestamp_url: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub apk_signing_alias: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub apk_expected_signer_sha256: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub apk_output_path: Option<String>,
 }
 
 impl fmt::Debug for SignArtifactRequest {
@@ -35,11 +41,20 @@ impl fmt::Debug for SignArtifactRequest {
 }
 
 impl SignArtifactRequest {
+    /// Returns `true` when this request targets an Android `.apk` artifact.
+    #[must_use]
+    pub fn is_apk(&self) -> bool {
+        Path::new(&self.artifact_path)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("apk"))
+    }
+
     /// Validate every wire boundary invariant before approval or filesystem access.
     ///
     /// # Errors
     /// Rejects `StandardSecret`, invalid `op://` references, relative paths, unsupported extensions,
-    /// malformed SHA-256 digests, control characters, or non-HTTPS timestamp URLs.
+    /// malformed SHA-256 digests, control characters, non-HTTPS timestamp URLs, or invalid APK fields.
     pub fn validate(&self) -> eyre::Result<()> {
         eyre::ensure!(
             self.tier.is_signing(),
@@ -78,10 +93,12 @@ impl SignArtifactRequest {
             .extension()
             .and_then(|ext| ext.to_str())
             .map(str::to_ascii_lowercase);
+        let is_apk = extension.as_deref() == Some("apk");
         eyre::ensure!(
-            extension
-                .as_deref()
-                .is_some_and(|ext| SUPPORTED_ARTIFACT_EXTENSIONS.contains(&ext)),
+            is_apk
+                || extension
+                    .as_deref()
+                    .is_some_and(|ext| SUPPORTED_AUTHENTICODE_EXTENSIONS.contains(&ext)),
             "unsupported signing artifact extension"
         );
 
@@ -91,6 +108,66 @@ impl SignArtifactRequest {
             "expected SHA-256 must be 64 hexadecimal characters"
         );
 
+        if is_apk {
+            self.validate_apk_fields()?;
+        } else {
+            self.validate_authenticode_fields()?;
+        }
+        Ok(())
+    }
+
+    fn validate_apk_fields(&self) -> eyre::Result<()> {
+        eyre::ensure!(
+            self.tier == SensitivityTier::AppCodeSigning,
+            "Android APK signing requires app-code-signing tier"
+        );
+        eyre::ensure!(
+            self.timestamp_url.is_none(),
+            "timestamp_url is not supported for Android APK signing"
+        );
+        let alias = self
+            .apk_signing_alias
+            .as_deref()
+            .ok_or_else(|| eyre::eyre!("Android APK signing requires apk_signing_alias"))?;
+        eyre::ensure!(
+            !alias.is_empty()
+                && alias.len() <= 256
+                && !alias.chars().any(char::is_control)
+                && !alias.starts_with('-'),
+            "invalid Android APK signing alias"
+        );
+        let expected_cert = self.apk_expected_signer_sha256.as_deref().ok_or_else(|| {
+            eyre::eyre!("Android APK signing requires apk_expected_signer_sha256")
+        })?;
+        eyre::ensure!(
+            expected_cert.len() == 64 && expected_cert.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Android APK expected signer SHA-256 must be 64 hexadecimal characters"
+        );
+        if let Some(output) = &self.apk_output_path {
+            eyre::ensure!(
+                !output.is_empty() && output.len() <= 1024 && !output.chars().any(char::is_control),
+                "invalid Android APK output path"
+            );
+            let out_path = Path::new(output);
+            eyre::ensure!(
+                out_path.is_absolute()
+                    && out_path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("apk")),
+                "Android APK output path must be an absolute .apk path"
+            );
+        }
+        Ok(())
+    }
+
+    fn validate_authenticode_fields(&self) -> eyre::Result<()> {
+        eyre::ensure!(
+            self.apk_signing_alias.is_none()
+                && self.apk_expected_signer_sha256.is_none()
+                && self.apk_output_path.is_none(),
+            "APK signing fields are only permitted for .apk artifacts"
+        );
         if let Some(url) = &self.timestamp_url {
             eyre::ensure!(
                 !url.is_empty()
@@ -165,16 +242,46 @@ mod tests {
             purpose: "Sign synthetic daemon build".into(),
             requesting_app: "teamy-broker-cli".into(),
             timestamp_url: Some("https://timestamp.example.invalid/rfc3161".into()),
+            apk_signing_alias: None,
+            apk_expected_signer_sha256: None,
+            apk_output_path: None,
+        }
+    }
+
+    fn valid_apk_request() -> SignArtifactRequest {
+        SignArtifactRequest {
+            account: "synthetic-account".into(),
+            pfx_secret_ref: "op://Synthetic/AndroidSigning/keystore_base64".into(),
+            passphrase_secret_ref: "op://Synthetic/AndroidSigning/keystore_passphrase".into(),
+            tier: SensitivityTier::AppCodeSigning,
+            artifact_path: r"C:\Temp\aligned.apk".into(),
+            expected_sha256: "b".repeat(64),
+            target_app: "teamy-broker-android".into(),
+            purpose: "Sign synthetic release APK".into(),
+            requesting_app: "teamy-broker-cli".into(),
+            timestamp_url: None,
+            apk_signing_alias: Some("teamy-broker-release".into()),
+            apk_expected_signer_sha256: Some("c".repeat(64)),
+            apk_output_path: Some(r"C:\Temp\release.apk".into()),
         }
     }
 
     #[test]
     fn accepts_valid_signing_requests_and_supported_extensions() {
-        for ext in SUPPORTED_ARTIFACT_EXTENSIONS {
+        for ext in SUPPORTED_AUTHENTICODE_EXTENSIONS {
             let mut req = valid_request();
             req.artifact_path = format!(r"C:\Temp\artifact.{}", ext.to_ascii_uppercase());
             req.validate().unwrap();
+            assert!(!req.is_apk());
         }
+        let apk = valid_apk_request();
+        apk.validate().unwrap();
+        assert!(apk.is_apk());
+        assert_eq!(
+            apk.signing_scope_request().destination,
+            "sign:app-code-signing:teamy-broker-android"
+        );
+
         let req = valid_request();
         let scope = req.signing_scope_request();
         scope.validate().unwrap();
@@ -185,6 +292,37 @@ mod tests {
         assert_eq!(scope.backend, Backend::Memory);
         assert!(!format!("{req:?}").contains("synthetic-account"));
         assert!(!format!("{req:?}").contains("ServiceSigning"));
+    }
+
+    #[test]
+    fn rejects_invalid_apk_fields_and_tier_combinations() {
+        let mut wrong_tier = valid_apk_request();
+        wrong_tier.tier = SensitivityTier::PrivilegedServiceUpdate;
+        drop(wrong_tier.validate().unwrap_err());
+
+        let mut missing_alias = valid_apk_request();
+        missing_alias.apk_signing_alias = None;
+        drop(missing_alias.validate().unwrap_err());
+
+        let mut dash_alias = valid_apk_request();
+        dash_alias.apk_signing_alias = Some("--bad".into());
+        drop(dash_alias.validate().unwrap_err());
+
+        let mut missing_sha = valid_apk_request();
+        missing_sha.apk_expected_signer_sha256 = None;
+        drop(missing_sha.validate().unwrap_err());
+
+        let mut bad_out = valid_apk_request();
+        bad_out.apk_output_path = Some(r"relative\out.apk".into());
+        drop(bad_out.validate().unwrap_err());
+
+        let mut bad_out_ext = valid_apk_request();
+        bad_out_ext.apk_output_path = Some(r"C:\Temp\out.exe".into());
+        drop(bad_out_ext.validate().unwrap_err());
+
+        let mut exe_with_apk_field = valid_request();
+        exe_with_apk_field.apk_signing_alias = Some("alias".into());
+        drop(exe_with_apk_field.validate().unwrap_err());
     }
 
     #[test]

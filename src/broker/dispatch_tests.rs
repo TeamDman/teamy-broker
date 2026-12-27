@@ -92,6 +92,7 @@ fn phone_status() -> PhoneStatus {
         diagnostic: PhoneDiagnostic::default(),
         scope: "synthetic".into(),
         peer: "synthetic".into(),
+        pairing_runtime_available: Some(true),
     }
 }
 
@@ -255,6 +256,31 @@ async fn failed_mutation_response_is_not_promoted_to_success_after_cancellation(
     assert_eq!(
         result.unwrap_err().to_string(),
         "phone control rejected; inspect status and revoke before replacing"
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn phone_pair_maps_missing_pairing_runtime_reply_to_actionable_error() {
+    use crate::broker::phone::config::phone_config_error::PhoneConfigError;
+
+    let (mut pipe, client) = endpoint();
+    let server = tokio::spawn(async move {
+        assert_eq!(receive(&mut pipe).await.operation, "phone-pair");
+        wire::write(&mut pipe, &Response::code("phone-pairing-runtime-missing"))
+            .await
+            .unwrap();
+    });
+    let err = invoke_with_client(
+        AppRequest::PhonePair,
+        CancellationToken::new(),
+        Some(client),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<PhoneConfigError>(),
+        Some(&PhoneConfigError::PairingRuntimeUnavailable)
     );
     server.await.unwrap();
 }
@@ -737,5 +763,133 @@ async fn standalone_phone_cosigner_export_and_cosign_manifest_dispatch() {
     };
     assert_eq!(cosign_report.cosignature_b64, expected_cosig);
     assert_eq!(fs::read_to_string(&standalone_out).unwrap(), expected_cosig);
+    let _ = fs::remove_dir_all(&temp_dir);
+}
+
+async fn run_mock_sign_apk_server(
+    mut pipe: NamedPipeServer,
+    expected_pre_hash: String,
+    signed_hash: String,
+    cert_sha: String,
+    expected_output: String,
+) {
+    let header = receive(&mut pipe).await;
+    assert_eq!(header.operation, "sign-artifact");
+    let payload: SignArtifactRequest = wire::read(&mut pipe).await.unwrap();
+    assert!(payload.is_apk());
+    assert_eq!(payload.tier, SensitivityTier::AppCodeSigning);
+    assert_eq!(payload.account, "synthetic-account");
+    assert_eq!(
+        payload.pfx_secret_ref,
+        "op://Synthetic/AndroidSigning/keystore_base64"
+    );
+    assert_eq!(
+        payload.passphrase_secret_ref,
+        "op://Synthetic/AndroidSigning/keystore_passphrase"
+    );
+    assert_eq!(
+        payload.apk_signing_alias.as_deref(),
+        Some("teamy-broker-release")
+    );
+    assert_eq!(
+        payload.apk_expected_signer_sha256.as_deref(),
+        Some(cert_sha.as_str())
+    );
+    assert_eq!(
+        payload.apk_output_path.as_deref(),
+        Some(expected_output.as_str())
+    );
+    assert_eq!(payload.expected_sha256, expected_pre_hash);
+    wire::write(&mut pipe, &Response::code("signed"))
+        .await
+        .unwrap();
+    wire::write(
+        &mut pipe,
+        &SignArtifactResult {
+            signed_sha256: signed_hash,
+            signer_thumbprint_sha256: cert_sha,
+            signer_subject: "CN=Synthetic Android Release".into(),
+            tier: SensitivityTier::AppCodeSigning,
+            used_remembered_grant: false,
+            grant_expires_unix_ms: None,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn sign_apk_command_dispatch_resolves_profile_and_sends_sign_artifact() {
+    use super::signing::artifact_integrity::verify_regular_file_and_hash;
+    use super::signing_profile::SigningProfile;
+    use crate::cli::sign_apk::SignApkArgs;
+    use crate::paths::AppHome;
+    use std::env;
+    use std::fs;
+
+    let temp_dir = env::temp_dir().join(format!("teamy-dispatch-sign-apk-{}", Uuid::new_v4()));
+    fs::create_dir_all(&temp_dir).unwrap();
+    let home = AppHome(temp_dir.join("home"));
+    let expected_cert_sha = "E".repeat(64);
+    SigningProfile {
+        account: Some("synthetic-account".into()),
+        android_signing_keystore_ref: Some("op://Synthetic/AndroidSigning/keystore_base64".into()),
+        android_signing_passphrase_ref: Some(
+            "op://Synthetic/AndroidSigning/keystore_passphrase".into(),
+        ),
+        android_signing_alias: Some("teamy-broker-release".into()),
+        android_signing_cert_sha256: Some(expected_cert_sha.clone()),
+        ..SigningProfile::default()
+    }
+    .save(&home)
+    .unwrap();
+
+    let input_apk = temp_dir.join("aligned.apk");
+    let output_apk = temp_dir.join("teamy-broker-release.apk");
+    fs::write(&input_apk, b"synthetic aligned apk bytes").unwrap();
+    let expected_pre_hash = verify_regular_file_and_hash(&input_apk).unwrap();
+    let expected_signed_hash = "F".repeat(64);
+
+    let (pipe, client) = endpoint();
+    let server = tokio::spawn(run_mock_sign_apk_server(
+        pipe,
+        expected_pre_hash,
+        expected_signed_hash.clone(),
+        expected_cert_sha.clone(),
+        output_apk.to_string_lossy().into_owned(),
+    ));
+
+    let args = SignApkArgs {
+        artifact_path: input_apk.to_string_lossy().into_owned(),
+        out: Some(output_apk.to_string_lossy().into_owned()),
+        target_app: "teamy-broker-android".into(),
+        purpose: "Sign Android release APK".into(),
+        requesting_app: None,
+        account: None,
+        keystore_ref: None,
+        passphrase_ref: None,
+        alias: None,
+        expected_signer_sha256: None,
+        app_home: Some(home.0.to_string_lossy().into_owned()),
+    };
+    let result = time::timeout(
+        Duration::from_secs(2),
+        invoke_with_client(
+            args.into_request().unwrap(),
+            CancellationToken::new(),
+            Some(client),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    server.await.unwrap();
+
+    let AppResult::SignArtifact(report) = result else {
+        panic!("expected AppResult::SignArtifact");
+    };
+    assert_eq!(report.signed_sha256, expected_signed_hash);
+    assert_eq!(report.signer_thumbprint_sha256, expected_cert_sha);
+    assert_eq!(report.tier, SensitivityTier::AppCodeSigning);
     let _ = fs::remove_dir_all(&temp_dir);
 }

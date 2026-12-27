@@ -24,6 +24,8 @@ pub enum Command {
     SigningProfile(super::signing_profile::SigningProfileArgs),
     /// Authenticode-sign a local artifact inside the broker without exposing raw private keys over IPC.
     Sign(super::sign::SignArgs),
+    /// Sign a local Android `.apk` inside the broker via `apksigner` without exposing raw keystore bytes over IPC.
+    SignApk(super::sign_apk::SignApkArgs),
     /// Configure, pair, inspect, authorize, and co-sign with the enrolled Android phone over Tailscale.
     Phone(super::phone::PhoneArgs),
     /// Show redacted daemon and lease counts. Does not autostart.
@@ -47,7 +49,8 @@ impl Command {
             | Self::Stop(_)
             | Self::Purge(_)
             | Self::Cleanup(_)
-            | Self::Sign(_) => CompletionPolicy::ReportConfirmedMutation,
+            | Self::Sign(_)
+            | Self::SignApk(_) => CompletionPolicy::ReportConfirmedMutation,
             Self::Serve(_) | Self::Status(_) | Self::Preview(_) => {
                 CompletionPolicy::CancellationWins
             }
@@ -73,7 +76,7 @@ impl Command {
             | Self::Cleanup(_) => Some(Duration::from_secs(10)),
             Self::Preview(args) if !args.show_test_dialog => Some(Duration::from_secs(10)),
             Self::Phone(args) => args.elapsed_duration_warn_threshold(),
-            Self::Serve(_) | Self::Preview(_) | Self::Sign(_) => None,
+            Self::Serve(_) | Self::Preview(_) | Self::Sign(_) | Self::SignApk(_) => None,
         }
     }
 
@@ -117,6 +120,7 @@ impl Command {
             Self::Grants(args) => args.name(),
             Self::SigningProfile(args) => args.name(),
             Self::Sign(_) => "sign",
+            Self::SignApk(_) => "sign-apk",
             Self::Phone(args) => args.name(),
             Self::Status(_) => "status",
             Self::Preview(_) => "preview",
@@ -146,6 +150,7 @@ impl Command {
             Self::Grants(args) => args.into_request()?,
             Self::SigningProfile(args) => AppRequest::SigningProfile(args.into_request()?),
             Self::Sign(args) => args.into_request()?,
+            Self::SignApk(args) => args.into_request()?,
             Self::Phone(args) => args.into_request_with_comparison(comparison)?,
             Self::Status(_) => AppRequest::Status,
             Self::Preview(args) => args.into_request(),

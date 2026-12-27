@@ -43,6 +43,7 @@ pub mod server;
 pub mod setup;
 pub mod shared_preview;
 mod shared_preview_session;
+pub mod sign_apk_command_request;
 pub mod sign_command_report;
 pub mod sign_command_request;
 pub mod sign_manifest_spec;

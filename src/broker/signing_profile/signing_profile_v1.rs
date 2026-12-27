@@ -23,6 +23,18 @@ pub(super) struct SigningProfileV1 {
     pub timestamp_url: Option<String>,
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub signtool_path: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub android_signing_keystore_ref: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub android_signing_passphrase_ref: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub android_signing_alias: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub android_signing_cert_sha256: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub android_sdk_root: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub java_bin: Option<String>,
 }
 
 impl SigningProfileV1 {
@@ -43,6 +55,14 @@ impl SigningProfileV1 {
                 .map(|value| value.to_ascii_uppercase()),
             timestamp_url: self.timestamp_url,
             signtool_path: self.signtool_path,
+            android_signing_keystore_ref: self.android_signing_keystore_ref,
+            android_signing_passphrase_ref: self.android_signing_passphrase_ref,
+            android_signing_alias: self.android_signing_alias,
+            android_signing_cert_sha256: self
+                .android_signing_cert_sha256
+                .map(|value| value.to_ascii_uppercase()),
+            android_sdk_root: self.android_sdk_root,
+            java_bin: self.java_bin,
         };
         profile.validate()?;
         Ok(profile)
@@ -62,6 +82,12 @@ impl From<&SigningProfile> for SigningProfileV1 {
             app_signing_thumbprint_sha256: profile.app_signing_thumbprint_sha256.clone(),
             timestamp_url: profile.timestamp_url.clone(),
             signtool_path: profile.signtool_path.clone(),
+            android_signing_keystore_ref: profile.android_signing_keystore_ref.clone(),
+            android_signing_passphrase_ref: profile.android_signing_passphrase_ref.clone(),
+            android_signing_alias: profile.android_signing_alias.clone(),
+            android_signing_cert_sha256: profile.android_signing_cert_sha256.clone(),
+            android_sdk_root: profile.android_sdk_root.clone(),
+            java_bin: profile.java_bin.clone(),
         }
     }
 }

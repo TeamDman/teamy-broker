@@ -7,12 +7,14 @@ use super::grants::GrantStore;
 use super::phone::PhonePairReport;
 use super::phone::config::PhoneConnectionString;
 use super::phone::config::PhoneProfile;
+use super::phone::config::phone_config_error::PhoneConfigError;
 use super::phone_authorization_mode::PhoneAuthorizationMode;
 use super::phone_authorization_request::PhoneAuthorizationRequest;
 use super::phone_cosign_manifest_command_request::PhoneCosignManifestCommandRequest;
 use super::phone_cosign_manifest_report::PhoneCosignManifestReport;
 use super::phone_cosign_manifest_report::write_cosignature_b64;
 use super::purge_scope::PurgeScope;
+use super::sign_apk_command_request::SignApkCommandRequest;
 use super::sign_command_report::SignCommandReport;
 use super::sign_command_request::SignCommandRequest;
 use super::signing::SignedUpdateManifest;
@@ -28,6 +30,7 @@ use crate::platform::user_setup;
 use crate::platform::user_setup::SetupError;
 use crate::protocol::FailureKind;
 use crate::protocol::Request;
+use crate::protocol::SensitivityTier;
 use crate::protocol::SignArtifactRequest;
 use crate::protocol::wire;
 use crate::sdk::Client;
@@ -74,6 +77,7 @@ pub(crate) async fn invoke_with_client_and_logging(
         AppRequest::Preferences(request) => Ok(AppResult::Preferences(request.invoke()?)),
         AppRequest::SigningProfile(request) => Ok(AppResult::SigningProfile(request.invoke()?)),
         AppRequest::SignArtifact(request) => sign_artifact(*request, supplied_client).await,
+        AppRequest::SignApk(request) => sign_apk(*request, supplied_client).await,
         AppRequest::Setup { op_executable } => {
             super::setup::run(op_executable).await.map(AppResult::Setup)
         }
@@ -202,7 +206,16 @@ async fn phone_read_control(
 async fn phone_pair_control(supplied_client: Option<Client>) -> eyre::Result<AppResult> {
     let status = control_client(supplied_client)?
         .phone_control("phone-pair")
-        .await?;
+        .await
+        .map_err(|error| match error.to_string().as_str() {
+            "phone pairing runtime missing" => {
+                eyre::Report::new(PhoneConfigError::PairingRuntimeUnavailable)
+            }
+            "configured java executable unavailable" => {
+                eyre::Report::new(PhoneConfigError::JavaUnavailable)
+            }
+            _ => error,
+        })?;
     let connection_string = AppHome::resolve()
         .ok()
         .and_then(|home| PhoneProfile::load(&home).ok())
@@ -296,9 +309,136 @@ fn build_sign_wire_request(request: &SignCommandRequest) -> eyre::Result<SignArt
         purpose: request.purpose.clone(),
         requesting_app: request.requesting_app.clone(),
         timestamp_url,
+        apk_signing_alias: None,
+        apk_expected_signer_sha256: None,
+        apk_output_path: None,
     };
     wire_request.validate()?;
     Ok(wire_request)
+}
+
+fn build_sign_apk_wire_request(
+    request: &SignApkCommandRequest,
+) -> eyre::Result<SignArtifactRequest> {
+    let profile = match &request.app_home {
+        Some(home) => SigningProfile::load_optional(home)?,
+        None => AppHome::resolve()
+            .ok()
+            .and_then(|home| SigningProfile::load_optional(&home).ok().flatten()),
+    };
+
+    let account = request
+        .account
+        .clone()
+        .or_else(|| profile.as_ref().and_then(|p| p.account.clone()))
+        .ok_or_else(|| {
+            eyre::eyre!(
+                "signing account required: pass --account or configure `teamy-broker signing-profile set --account ...`"
+            )
+        })?;
+    let pfx_secret_ref = request
+        .keystore_secret_ref
+        .clone()
+        .or_else(|| {
+            profile
+                .as_ref()
+                .and_then(|p| p.android_signing_keystore_ref.clone())
+        })
+        .ok_or_else(|| {
+            eyre::eyre!(
+                "Android keystore secret reference required: pass --keystore-ref or configure `teamy-broker signing-profile set --android-signing-keystore-ref ...`"
+            )
+        })?;
+    let passphrase_secret_ref = request
+        .passphrase_secret_ref
+        .clone()
+        .or_else(|| {
+            profile
+                .as_ref()
+                .and_then(|p| p.android_signing_passphrase_ref.clone())
+        })
+        .ok_or_else(|| {
+            eyre::eyre!(
+                "Android keystore passphrase reference required: pass --passphrase-ref or configure `teamy-broker signing-profile set --android-signing-passphrase-ref ...`"
+            )
+        })?;
+    let apk_signing_alias = request
+        .alias
+        .clone()
+        .or_else(|| {
+            profile
+                .as_ref()
+                .and_then(|p| p.android_signing_alias.clone())
+        })
+        .ok_or_else(|| {
+            eyre::eyre!(
+                "Android signing alias required: pass --alias or configure `teamy-broker signing-profile set --android-signing-alias ...`"
+            )
+        })?;
+    let apk_expected_signer_sha256 = request
+        .expected_signer_sha256
+        .clone()
+        .or_else(|| {
+            profile
+                .as_ref()
+                .and_then(|p| p.android_signing_cert_sha256.clone())
+        })
+        .ok_or_else(|| {
+            eyre::eyre!(
+                "Expected Android signer SHA-256 required: pass --expected-signer-sha256 or configure `teamy-broker signing-profile set --android-signing-cert-sha256 ...`"
+            )
+        })?;
+
+    let expected_sha256 = verify_regular_file_and_hash(&request.artifact_path)?;
+    let artifact_path_str = request
+        .artifact_path
+        .to_str()
+        .ok_or_else(|| eyre::eyre!("APK artifact path must be valid UTF-8"))?
+        .to_owned();
+    let apk_output_path = request
+        .output_path
+        .as_ref()
+        .map(|path| {
+            path.to_str()
+                .ok_or_else(|| eyre::eyre!("APK output path must be valid UTF-8"))
+                .map(str::to_owned)
+        })
+        .transpose()?;
+
+    let wire_request = SignArtifactRequest {
+        account,
+        pfx_secret_ref,
+        passphrase_secret_ref,
+        tier: SensitivityTier::AppCodeSigning,
+        artifact_path: artifact_path_str,
+        expected_sha256,
+        target_app: request.target_app.clone(),
+        purpose: request.purpose.clone(),
+        requesting_app: request.requesting_app.clone(),
+        timestamp_url: None,
+        apk_signing_alias: Some(apk_signing_alias),
+        apk_expected_signer_sha256: Some(apk_expected_signer_sha256.to_ascii_uppercase()),
+        apk_output_path,
+    };
+    wire_request.validate()?;
+    Ok(wire_request)
+}
+
+async fn sign_apk(
+    request: SignApkCommandRequest,
+    supplied_client: Option<Client>,
+) -> eyre::Result<AppResult> {
+    let wire_request = build_sign_apk_wire_request(&request)?;
+    let client = match supplied_client {
+        Some(client) => client,
+        None => {
+            Client::autostart()?.with_deadlines(Duration::from_secs(10), Duration::from_secs(190))
+        }
+    };
+    let result = client.sign_artifact(wire_request).await?;
+    Ok(AppResult::SignArtifact(SignCommandReport::from_result(
+        result, None, None, None,
+    )))
 }
 
 async fn sign_artifact(

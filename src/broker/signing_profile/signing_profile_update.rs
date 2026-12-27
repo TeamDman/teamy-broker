@@ -10,6 +10,12 @@ pub struct SigningProfileUpdate {
     pub app_signing_thumbprint_sha256: Option<String>,
     pub timestamp_url: Option<String>,
     pub signtool_path: Option<String>,
+    pub android_signing_keystore_ref: Option<String>,
+    pub android_signing_passphrase_ref: Option<String>,
+    pub android_signing_alias: Option<String>,
+    pub android_signing_cert_sha256: Option<String>,
+    pub android_sdk_root: Option<String>,
+    pub java_bin: Option<String>,
 }
 
 impl SigningProfileUpdate {
@@ -24,5 +30,11 @@ impl SigningProfileUpdate {
             && self.app_signing_thumbprint_sha256.is_none()
             && self.timestamp_url.is_none()
             && self.signtool_path.is_none()
+            && self.android_signing_keystore_ref.is_none()
+            && self.android_signing_passphrase_ref.is_none()
+            && self.android_signing_alias.is_none()
+            && self.android_signing_cert_sha256.is_none()
+            && self.android_sdk_root.is_none()
+            && self.java_bin.is_none()
     }
 }

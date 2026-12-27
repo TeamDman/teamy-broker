@@ -1,3 +1,6 @@
+pub mod apk_signer_certificate;
+mod apksigner_artifact_signer;
+pub mod apksigner_locator;
 pub mod artifact_integrity;
 mod artifact_signer;
 pub mod base64_decode;
@@ -13,7 +16,11 @@ mod signed_update_manifest;
 mod signer_certificate_info;
 mod signtool_artifact_signer;
 pub mod signtool_locator;
+mod temp_output_guard;
 
+pub use apk_signer_certificate::ApkSignerCertificate;
+pub use apksigner_artifact_signer::ApkSignerArtifactSigner;
+pub use apksigner_locator::ApkSignerTools;
 pub use artifact_signer::ArtifactSigner;
 pub use private_temp_pfx::PrivateTempPfx;
 pub use signed_artifact_output::SignedArtifactOutput;

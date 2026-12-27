@@ -13,6 +13,7 @@ pub struct PhoneWizardReport {
     pub broker_running: bool,
     pub profile_configured: bool,
     pub java_available: bool,
+    pub pairing_runtime_available: bool,
     pub paired: bool,
     pub pairing_window_open: bool,
     #[facet(default, skip_serializing_if = Option::is_none)]
@@ -36,6 +37,7 @@ impl fmt::Debug for PhoneWizardReport {
             .field("broker_running", &self.broker_running)
             .field("profile_configured", &self.profile_configured)
             .field("java_available", &self.java_available)
+            .field("pairing_runtime_available", &self.pairing_runtime_available)
             .field("paired", &self.paired)
             .field("pairing_window_open", &self.pairing_window_open)
             .field("pairing_attempt_id", &self.pairing_attempt_id)

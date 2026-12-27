@@ -98,5 +98,23 @@ fn apply_update(mut profile: SigningProfile, update: SigningProfileUpdate) -> Si
     if let Some(value) = update.signtool_path {
         profile.signtool_path = Some(value);
     }
+    if let Some(value) = update.android_signing_keystore_ref {
+        profile.android_signing_keystore_ref = Some(value);
+    }
+    if let Some(value) = update.android_signing_passphrase_ref {
+        profile.android_signing_passphrase_ref = Some(value);
+    }
+    if let Some(value) = update.android_signing_alias {
+        profile.android_signing_alias = Some(value);
+    }
+    if let Some(value) = update.android_signing_cert_sha256 {
+        profile.android_signing_cert_sha256 = Some(value.to_ascii_uppercase());
+    }
+    if let Some(value) = update.android_sdk_root {
+        profile.android_sdk_root = Some(value);
+    }
+    if let Some(value) = update.java_bin {
+        profile.java_bin = Some(value);
+    }
     profile
 }

@@ -807,6 +807,9 @@ mod tests {
                 purpose: "Sign synthetic test build".into(),
                 requesting_app: "teamy-broker-cli".into(),
                 timestamp_url: Some("https://timestamp.example.invalid/rfc3161".into()),
+                apk_signing_alias: None,
+                apk_expected_signer_sha256: None,
+                apk_output_path: None,
             };
             let spec = build_signing_spec(&req, 4242).with_tier_preferences(prefs);
             let state = DialogUiState::new(&spec, false);

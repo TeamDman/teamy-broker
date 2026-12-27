@@ -435,6 +435,22 @@ fn signing_profile_cli_schemas_validate_inputs_before_dispatch() {
             "--app-signing-pfx-ref",
             "op://Synthetic/AppSigning/pfx_base64",
         ],
+        vec![
+            "signing-profile",
+            "set",
+            "--android-signing-keystore-ref",
+            "op://Synthetic/AndroidSigning/keystore_base64",
+            "--android-signing-passphrase-ref",
+            "op://Synthetic/AndroidSigning/keystore_passphrase",
+            "--android-signing-alias",
+            "teamy-broker-release",
+            "--android-signing-cert-sha256",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "--android-sdk-root",
+            r"C:\Tools\Android\Sdk",
+            "--java-bin",
+            r"C:\Tools\Jdk\bin",
+        ],
     ] {
         assert!(matches!(
             parse(&valid).unwrap().command.into_request().unwrap(),
@@ -445,12 +461,111 @@ fn signing_profile_cli_schemas_validate_inputs_before_dispatch() {
     for invalid in [
         vec!["signing-profile", "set"],
         vec!["signing-profile", "set", "--timestamp-url", "http://bad"],
+        vec![
+            "signing-profile",
+            "set",
+            "--android-signing-cert-sha256",
+            "not-hex",
+        ],
+        vec![
+            "signing-profile",
+            "set",
+            "--android-sdk-root",
+            r"relative\sdk",
+        ],
     ] {
         let _ = parse(&invalid)
             .unwrap()
             .command
             .into_request()
             .expect_err("invalid signing-profile input must fail before dispatch");
+    }
+}
+
+#[test]
+fn sign_apk_cli_schemas_validate_apk_paths_and_flags_before_dispatch() {
+    let input = env::temp_dir().join("synthetic-aligned.apk");
+    let output = env::temp_dir().join("synthetic-release.apk");
+    let input_str = input.to_str().unwrap();
+    let output_str = output.to_str().unwrap();
+    let sha = "a".repeat(64);
+
+    for valid in [
+        vec![
+            "sign-apk",
+            input_str,
+            "--target-app",
+            "teamy-broker-android",
+            "--purpose",
+            "Sign Android release APK",
+        ],
+        vec![
+            "sign-apk",
+            input_str,
+            "--out",
+            output_str,
+            "--target-app",
+            "teamy-broker-android",
+            "--purpose",
+            "Sign Android release APK",
+            "--alias",
+            "teamy-broker-release",
+            "--expected-signer-sha256",
+            &sha,
+        ],
+    ] {
+        assert!(matches!(
+            parse(&valid).unwrap().command.into_request().unwrap(),
+            AppRequest::SignApk(_)
+        ));
+    }
+
+    let wrong_ext = env::temp_dir().join("not-an-apk.exe");
+    for invalid in [
+        vec![
+            "sign-apk",
+            wrong_ext.to_str().unwrap(),
+            "--target-app",
+            "teamy-broker-android",
+            "--purpose",
+            "Wrong extension",
+        ],
+        vec![
+            "sign-apk",
+            input_str,
+            "--out",
+            wrong_ext.to_str().unwrap(),
+            "--target-app",
+            "teamy-broker-android",
+            "--purpose",
+            "Wrong output extension",
+        ],
+        vec![
+            "sign-apk",
+            input_str,
+            "--target-app",
+            "teamy-broker-android",
+            "--purpose",
+            "Bad signer sha",
+            "--expected-signer-sha256",
+            "short",
+        ],
+        vec![
+            "sign-apk",
+            input_str,
+            "--target-app",
+            "teamy-broker-android",
+            "--purpose",
+            "Dash alias",
+            "--alias",
+            "-bad",
+        ],
+    ] {
+        let _ = parse(&invalid)
+            .unwrap()
+            .command
+            .into_request()
+            .expect_err("invalid sign-apk input must fail before dispatch");
     }
 }
 

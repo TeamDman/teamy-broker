@@ -10,6 +10,8 @@ pub struct PhoneStatus {
     pub diagnostic: PhoneDiagnostic,
     pub scope: String,
     pub peer: String,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub pairing_runtime_available: Option<bool>,
 }
 
 #[derive(facet::Facet, Debug, PartialEq)]

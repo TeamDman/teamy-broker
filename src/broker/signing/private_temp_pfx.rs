@@ -34,12 +34,24 @@ impl PrivateTempPfx {
     /// # Errors
     /// Fails if the user data directory is unavailable, contains reparse points, or Win32 file creation fails.
     pub fn create_default(pfx_bytes: &[u8]) -> eyre::Result<Self> {
+        Self::create_default_with_extension(pfx_bytes, "pfx")
+    }
+
+    /// Create a freshly generated DACL-protected `.p12` keystore in `%LOCALAPPDATA%\teamy-broker\tmp-sign\`.
+    ///
+    /// # Errors
+    /// Fails if the user data directory is unavailable, contains reparse points, or Win32 file creation fails.
+    pub fn create_default_p12(p12_bytes: &[u8]) -> eyre::Result<Self> {
+        Self::create_default_with_extension(p12_bytes, "p12")
+    }
+
+    fn create_default_with_extension(bytes: &[u8], extension: &str) -> eyre::Result<Self> {
         let dir = directories_next::BaseDirs::new()
             .ok_or_else(|| eyre::eyre!("local data directory unavailable"))?
             .data_local_dir()
             .join("teamy-broker")
             .join("tmp-sign");
-        Self::create_in(&dir, pfx_bytes)
+        Self::create_in_with_extension(&dir, bytes, extension)
     }
 
     /// Create a freshly generated DACL-protected `.pfx` file inside `dir`.
@@ -47,6 +59,22 @@ impl PrivateTempPfx {
     /// # Errors
     /// Fails if `dir` is relative, contains reparse points, or Win32 private file creation/writing fails.
     pub fn create_in(dir: &Path, pfx_bytes: &[u8]) -> eyre::Result<Self> {
+        Self::create_in_with_extension(dir, pfx_bytes, "pfx")
+    }
+
+    /// Create a freshly generated DACL-protected temporary keystore file with `extension` inside `dir`.
+    ///
+    /// # Errors
+    /// Fails if `dir` is relative, `extension` is invalid, contains reparse points, or Win32 private file creation fails.
+    pub fn create_in_with_extension(
+        dir: &Path,
+        pfx_bytes: &[u8],
+        extension: &str,
+    ) -> eyre::Result<Self> {
+        eyre::ensure!(
+            matches!(extension, "pfx" | "p12"),
+            "unsupported temporary keystore extension"
+        );
         eyre::ensure!(!pfx_bytes.is_empty(), "PFX payload must not be empty");
         eyre::ensure!(
             dir.is_absolute(),
@@ -74,7 +102,7 @@ impl PrivateTempPfx {
         }
         verify_no_reparse_points(dir)?;
 
-        let path = dir.join(format!("sign-{}.pfx", Uuid::new_v4()));
+        let path = dir.join(format!("sign-{}.{extension}", Uuid::new_v4()));
         let wide_path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         // SAFETY: `wide_path` and `attributes` stay live across synchronous `CreateFileW`;
         // `CREATE_NEW` fails if the filename exists and applies our user-private protected DACL atomically.

@@ -1,9 +1,11 @@
 use super::ENROLLMENT_WINDOW;
 use super::SCOPE;
 use super::config::PhoneProfile;
+use super::config::phone_config_error::PhoneConfigError;
 use super::cosign_hub::CosignHub;
 use super::cosign_outcome::CosignOutcome;
 use super::identity;
+use super::pairing::pairing_runtime::PairingRuntime;
 use super::pairing_confirmation;
 use super::pending_cosign::PendingCosign;
 use super::preview_hub::PreviewHub;
@@ -120,6 +122,11 @@ impl Controller {
                 .map_err(|_redacted| eyre::eyre!("phone diagnostics unavailable"))?,
             scope: SCOPE.into(),
             peer: "redacted".into(),
+            pairing_runtime_available: Some(match &self.hub {
+                PreviewHub::Resident => PairingRuntime::installed_available(),
+                #[cfg(test)]
+                PreviewHub::Isolated(_) => true,
+            }),
         })
     }
     /// # Errors
@@ -141,7 +148,28 @@ impl Controller {
             "phone already paired or pairing active; revoke before replacing"
         );
         let address = match &self.hub {
-            PreviewHub::Resident => PhoneProfile::load(&AppHome::resolve()?)?.desktop.get(),
+            PreviewHub::Resident => {
+                let missing = PairingRuntime::installed_missing_files();
+                if !missing.is_empty() {
+                    tracing::warn!(
+                        phase = "phone-pair-preflight",
+                        reason = "pairing_runtime_missing",
+                        missing = %missing.join(", "),
+                        "Refusing to arm phone pairing because pairing runtime files are missing beside teamy-broker.exe"
+                    );
+                    return Err(PhoneConfigError::PairingRuntimeUnavailable.into());
+                }
+                let profile = PhoneProfile::load(&AppHome::resolve()?)?;
+                if profile.java.require_available().is_err() {
+                    tracing::warn!(
+                        phase = "phone-pair-preflight",
+                        reason = "java_unavailable",
+                        "Refusing to arm phone pairing because configured Java executable is unavailable"
+                    );
+                    return Err(PhoneConfigError::JavaUnavailable.into());
+                }
+                profile.desktop.get()
+            }
             #[cfg(test)]
             PreviewHub::Isolated(_) => Ipv4Addr::LOCALHOST,
         };

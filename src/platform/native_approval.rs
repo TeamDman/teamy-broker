@@ -108,7 +108,66 @@ pub(crate) fn build_signing_spec(request: &SignArtifactRequest, pid: u32) -> App
             ApprovalDialogMode::AppSigning
         }
     };
-    let mut rows = vec![
+    let mut rows = base_signing_rows(request, pid);
+    if request.is_apk() {
+        append_apk_signing_rows(&mut rows, request);
+    }
+    if let Some(url) = &request.timestamp_url {
+        rows.push(ApprovalMetadataRow {
+            label: "Timestamp".into(),
+            value: url.clone(),
+            monospace: true,
+            emphasize: false,
+        });
+    }
+    let window_title = match request.tier {
+        SensitivityTier::PrivilegedServiceUpdate => {
+            "teamy-broker Tier 1 privileged service update signing"
+        }
+        SensitivityTier::AppCodeSigning | SensitivityTier::StandardSecret => {
+            "teamy-broker Tier 2 code signing approval"
+        }
+    };
+    let headline = match request.tier {
+        SensitivityTier::PrivilegedServiceUpdate => {
+            format!("Sign privileged service update for {}?", request.target_app)
+        }
+        SensitivityTier::AppCodeSigning | SensitivityTier::StandardSecret => {
+            if request.is_apk() {
+                format!("Sign Android APK for {}?", request.target_app)
+            } else {
+                format!("Sign artifact for {}?", request.target_app)
+            }
+        }
+    };
+    let mode_notice = Some(request.tier.display_label().to_owned());
+    ApprovalDialogSpec {
+        mode,
+        window_title: window_title.into(),
+        mode_notice,
+        headline,
+        subtitle: ApprovalDuration::Once15m
+            .subtitle_for_tier(request.tier)
+            .into(),
+        rows,
+        initial_banner: None,
+        approve_label: "Sign artifact".into(),
+        deny_label: "Deny".into(),
+        supply_label: "Send credential".into(),
+        supply_hint: None,
+        footer_note: "Raw signing keys stay inside teamy-broker. Closing, Esc, or timeout denies."
+            .into(),
+        show_supply_section: false,
+        cooldowns: ApprovalCooldowns::default(),
+        duration_options: ApprovalDuration::available_for_tier(
+            request.tier,
+            request.tier.hard_cap_secs(),
+        ),
+    }
+}
+
+fn base_signing_rows(request: &SignArtifactRequest, pid: u32) -> Vec<ApprovalMetadataRow> {
+    vec![
         ApprovalMetadataRow {
             label: "Target".into(),
             value: request.target_app.clone(),
@@ -151,54 +210,39 @@ pub(crate) fn build_signing_spec(request: &SignArtifactRequest, pid: u32) -> App
             monospace: false,
             emphasize: false,
         },
-    ];
-    if let Some(url) = &request.timestamp_url {
+    ]
+}
+
+fn append_apk_signing_rows(rows: &mut Vec<ApprovalMetadataRow>, request: &SignArtifactRequest) {
+    rows.push(ApprovalMetadataRow {
+        label: "Format".into(),
+        value: "Android APK (apksigner)".into(),
+        monospace: false,
+        emphasize: false,
+    });
+    if let Some(alias) = &request.apk_signing_alias {
         rows.push(ApprovalMetadataRow {
-            label: "Timestamp".into(),
-            value: url.clone(),
+            label: "Key alias".into(),
+            value: alias.clone(),
             monospace: true,
             emphasize: false,
         });
     }
-    let window_title = match request.tier {
-        SensitivityTier::PrivilegedServiceUpdate => {
-            "teamy-broker Tier 1 privileged service update signing"
-        }
-        SensitivityTier::AppCodeSigning | SensitivityTier::StandardSecret => {
-            "teamy-broker Tier 2 code signing approval"
-        }
-    };
-    let headline = match request.tier {
-        SensitivityTier::PrivilegedServiceUpdate => {
-            format!("Sign privileged service update for {}?", request.target_app)
-        }
-        SensitivityTier::AppCodeSigning | SensitivityTier::StandardSecret => {
-            format!("Sign artifact for {}?", request.target_app)
-        }
-    };
-    let mode_notice = Some(request.tier.display_label().to_owned());
-    ApprovalDialogSpec {
-        mode,
-        window_title: window_title.into(),
-        mode_notice,
-        headline,
-        subtitle: ApprovalDuration::Once15m
-            .subtitle_for_tier(request.tier)
-            .into(),
-        rows,
-        initial_banner: None,
-        approve_label: "Sign artifact".into(),
-        deny_label: "Deny".into(),
-        supply_label: "Send credential".into(),
-        supply_hint: None,
-        footer_note: "Raw signing keys stay inside teamy-broker. Closing, Esc, or timeout denies."
-            .into(),
-        show_supply_section: false,
-        cooldowns: ApprovalCooldowns::default(),
-        duration_options: ApprovalDuration::available_for_tier(
-            request.tier,
-            request.tier.hard_cap_secs(),
-        ),
+    if let Some(expected_cert) = &request.apk_expected_signer_sha256 {
+        rows.push(ApprovalMetadataRow {
+            label: "Signer cert".into(),
+            value: expected_cert.to_ascii_uppercase(),
+            monospace: true,
+            emphasize: false,
+        });
+    }
+    if let Some(output) = &request.apk_output_path {
+        rows.push(ApprovalMetadataRow {
+            label: "Output APK".into(),
+            value: output.clone(),
+            monospace: true,
+            emphasize: false,
+        });
     }
 }
 

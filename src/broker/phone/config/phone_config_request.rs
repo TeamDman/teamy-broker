@@ -4,6 +4,7 @@ use super::phone_config_error::PhoneConfigError;
 use super::phone_config_report::PhoneConfigReport;
 use super::phone_config_values::PhoneConfigValues;
 use crate::broker::phone::config::PhoneProfile;
+use crate::broker::phone::pairing::pairing_runtime::PairingRuntime;
 use crate::broker::phone::store;
 use crate::broker::phone::store::Store;
 use crate::paths::AppHome;
@@ -62,14 +63,36 @@ impl PhoneConfigRequest {
                 ))
             }
             PhoneConfigAction::Validate => {
-                let profile = Self::load(&home)?;
-                profile
-                    .java
-                    .require_available()
-                    .map_err(|_redacted| PhoneConfigError::JavaUnavailable)?;
-                Ok(Self::report(&profile, false, false, false))
+                Self::validate_with_runtime(&home, PairingRuntime::installed().ok().as_ref())
             }
         }
+    }
+
+    fn validate_with_runtime(
+        home: &AppHome,
+        runtime: Option<&PairingRuntime>,
+    ) -> eyre::Result<PhoneConfigReport> {
+        let profile = Self::load(home)?;
+        profile
+            .java
+            .require_available()
+            .map_err(|_redacted| PhoneConfigError::JavaUnavailable)?;
+        let missing = runtime.map_or_else(
+            PairingRuntime::installed_missing_files,
+            PairingRuntime::missing_files,
+        );
+        if !missing.is_empty() {
+            tracing::warn!(
+                phase = "phone-config-validate",
+                reason = "pairing_runtime_missing",
+                missing = %missing.join(", "),
+                "Phone config validation failed because pairing runtime files are missing beside teamy-broker.exe"
+            );
+            return Err(PhoneConfigError::PairingRuntimeUnavailable.into());
+        }
+        let mut report = Self::report(&profile, false, false, false);
+        report.pairing_runtime_available = true;
+        Ok(report)
     }
 
     fn load(home: &AppHome) -> eyre::Result<PhoneProfile> {
@@ -87,6 +110,7 @@ impl PhoneConfigRequest {
             schema_version: 1,
             changed,
             java_available: profile.java.as_path().is_file(),
+            pairing_runtime_available: PairingRuntime::installed_available(),
             values: show_values.then(|| PhoneConfigValues::from(profile)),
             connection_string: include_connection_string
                 .then(|| PhoneConnectionString::from_profile(profile).to_uri_string()),

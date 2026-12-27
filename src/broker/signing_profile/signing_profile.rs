@@ -20,7 +20,8 @@ const MAX_SIGNING_PROFILE_BYTES: usize = 8192;
 /// Non-secret code-signing profile stored in `AppHome\signing-profile.json`.
 ///
 /// Stores only 1Password `op://` item references, public SHA-256 thumbprints, timestamp URL,
-/// and optional local `signtool.exe` override — never raw private keys or passphrases.
+/// Android APK signing references/alias/fingerprint, and optional local tool path overrides —
+/// never raw private keys or passphrases.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SigningProfile {
     pub account: Option<String>,
@@ -32,6 +33,12 @@ pub struct SigningProfile {
     pub app_signing_thumbprint_sha256: Option<String>,
     pub timestamp_url: Option<String>,
     pub signtool_path: Option<String>,
+    pub android_signing_keystore_ref: Option<String>,
+    pub android_signing_passphrase_ref: Option<String>,
+    pub android_signing_alias: Option<String>,
+    pub android_signing_cert_sha256: Option<String>,
+    pub android_sdk_root: Option<String>,
+    pub java_bin: Option<String>,
 }
 
 impl SigningProfile {
@@ -55,6 +62,8 @@ impl SigningProfile {
             self.service_update_passphrase_ref.as_deref(),
             self.app_signing_pfx_ref.as_deref(),
             self.app_signing_passphrase_ref.as_deref(),
+            self.android_signing_keystore_ref.as_deref(),
+            self.android_signing_passphrase_ref.as_deref(),
         ]
         .into_iter()
         .flatten()
@@ -64,6 +73,7 @@ impl SigningProfile {
         for thumbprint in [
             self.service_update_thumbprint_sha256.as_deref(),
             self.app_signing_thumbprint_sha256.as_deref(),
+            self.android_signing_cert_sha256.as_deref(),
         ]
         .into_iter()
         .flatten()
@@ -71,6 +81,15 @@ impl SigningProfile {
             eyre::ensure!(
                 thumbprint.len() == 64 && thumbprint.bytes().all(|b| b.is_ascii_hexdigit()),
                 "signing profile thumbprint must be 64 hexadecimal characters"
+            );
+        }
+        if let Some(alias) = &self.android_signing_alias {
+            eyre::ensure!(
+                !alias.is_empty()
+                    && alias.len() <= 256
+                    && !alias.chars().any(char::is_control)
+                    && !alias.starts_with('-'),
+                "signing profile android_signing_alias is invalid"
             );
         }
         if let Some(url) = &self.timestamp_url {
@@ -82,14 +101,20 @@ impl SigningProfile {
                 "signing profile timestamp_url must start with https://"
             );
         }
-        if let Some(signtool) = &self.signtool_path {
-            eyre::ensure!(
-                !signtool.is_empty()
-                    && signtool.len() <= 1024
-                    && !signtool.chars().any(char::is_control)
-                    && Path::new(signtool).is_absolute(),
-                "signing profile signtool_path must be an absolute path"
-            );
+        for (label, path_value) in [
+            ("signtool_path", self.signtool_path.as_deref()),
+            ("android_sdk_root", self.android_sdk_root.as_deref()),
+            ("java_bin", self.java_bin.as_deref()),
+        ] {
+            if let Some(raw_path) = path_value {
+                eyre::ensure!(
+                    !raw_path.is_empty()
+                        && raw_path.len() <= 1024
+                        && !raw_path.chars().any(char::is_control)
+                        && Path::new(raw_path).is_absolute(),
+                    "signing profile {label} must be an absolute path"
+                );
+            }
         }
         Ok(())
     }
@@ -243,6 +268,16 @@ mod tests {
             app_signing_thumbprint_sha256: Some("B".repeat(64)),
             timestamp_url: Some("https://timestamp.example.invalid/rfc3161".into()),
             signtool_path: Some(r"C:\Program Files (x86)\Windows Kits\10\bin\signtool.exe".into()),
+            android_signing_keystore_ref: Some(
+                "op://Synthetic/AndroidSigning/keystore_base64".into(),
+            ),
+            android_signing_passphrase_ref: Some(
+                "op://Synthetic/AndroidSigning/keystore_passphrase".into(),
+            ),
+            android_signing_alias: Some("teamy-broker-release".into()),
+            android_signing_cert_sha256: Some("C".repeat(64)),
+            android_sdk_root: Some(r"C:\Tools\Android\Sdk".into()),
+            java_bin: Some(r"C:\Tools\Jdk\bin".into()),
         };
 
         assert!(profile.save(&home).unwrap());
@@ -251,6 +286,13 @@ mod tests {
             SigningProfile::load_optional(&home).unwrap(),
             Some(profile.clone())
         );
+
+        // Existing v1 profiles without Android fields still deserialize cleanly.
+        let legacy_v1 = r#"{"schema_version":1,"account":"synthetic-account","app_signing_pfx_ref":"op://Synthetic/AppSigning/pfx_base64"}"#;
+        let parsed_legacy = SigningProfile::parse_json(legacy_v1).unwrap();
+        assert_eq!(parsed_legacy.account.as_deref(), Some("synthetic-account"));
+        assert_eq!(parsed_legacy.android_signing_keystore_ref, None);
+        assert_eq!(parsed_legacy.android_signing_alias, None);
 
         let (t1_pfx, t1_pass) = profile.refs_for_tier(SensitivityTier::PrivilegedServiceUpdate);
         assert_eq!(t1_pfx, Some("op://Synthetic/ServiceUpdate/pfx_base64"));
@@ -265,6 +307,12 @@ mod tests {
             r#"{"schema_version":1,"service_update_thumbprint_sha256":"short"}"#,
             r#"{"schema_version":1,"timestamp_url":"http://insecure.example.invalid"}"#,
             r#"{"schema_version":1,"signtool_path":"relative\\signtool.exe"}"#,
+            r#"{"schema_version":1,"android_signing_keystore_ref":"not-op"}"#,
+            r#"{"schema_version":1,"android_signing_passphrase_ref":"op://Synthetic/only_two"}"#,
+            r#"{"schema_version":1,"android_signing_alias":"-bad-alias"}"#,
+            r#"{"schema_version":1,"android_signing_cert_sha256":"short"}"#,
+            r#"{"schema_version":1,"android_sdk_root":"relative\\sdk"}"#,
+            r#"{"schema_version":1,"java_bin":"relative\\bin"}"#,
         ] {
             let _ = SigningProfile::parse_json(invalid).unwrap_err();
         }

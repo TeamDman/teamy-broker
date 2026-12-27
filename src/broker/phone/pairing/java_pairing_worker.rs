@@ -1,3 +1,4 @@
+use super::pairing_runtime::PairingRuntime;
 use crate::broker::phone::ENROLLMENT_WINDOW;
 use crate::broker::phone::SCOPE;
 use crate::broker::phone::config::PhoneProfile;
@@ -67,10 +68,24 @@ impl JavaPairingWorker {
         until: Instant,
         phone: bool,
     ) -> eyre::Result<Self> {
-        eyre::ensure!(
-            java.is_file() && artifacts.join("build/ukey2-worker.jar").is_file(),
-            "pairing runtime unavailable"
-        );
+        if !java.is_file() {
+            tracing::warn!(
+                phase = "pairing-worker-start",
+                reason = "java_unavailable",
+                "Java executable is unavailable for phone pairing worker"
+            );
+            eyre::bail!("pairing runtime unavailable");
+        }
+        let missing = PairingRuntime::missing_files_in(artifacts);
+        if !missing.is_empty() {
+            tracing::warn!(
+                phase = "pairing-worker-start",
+                reason = "pairing_runtime_missing",
+                missing = %missing.join(", "),
+                "Required pairing runtime files are missing for phone pairing worker"
+            );
+            eyre::bail!("pairing runtime unavailable");
+        }
         eyre::ensure!(
             until > Instant::now()
                 && until
@@ -103,24 +118,44 @@ impl JavaPairingWorker {
         }
         #[cfg(windows)]
         command.creation_flags(0x0800_0000); // Hidden, same user token; no native toolchain or elevation.
-        let mut child = command
-            .spawn()
-            .map_err(|_redacted_error| eyre::eyre!("pairing runtime unavailable"))?;
-        let input = child
-            .stdin
-            .take()
-            .ok_or_else(|| eyre::eyre!("pairing runtime unavailable"))?;
-        let output = child
-            .stdout
-            .take()
-            .ok_or_else(|| eyre::eyre!("pairing runtime unavailable"))?;
+        let mut child = command.spawn().map_err(|_redacted_error| {
+            tracing::warn!(
+                phase = "pairing-worker-start",
+                reason = "worker_failed",
+                "Failed to spawn Java pairing worker process"
+            );
+            eyre::eyre!("pairing runtime unavailable")
+        })?;
+        let input = child.stdin.take().ok_or_else(|| {
+            tracing::warn!(
+                phase = "pairing-worker-start",
+                reason = "worker_failed",
+                "Java pairing worker stdin handle unavailable"
+            );
+            eyre::eyre!("pairing runtime unavailable")
+        })?;
+        let output = child.stdout.take().ok_or_else(|| {
+            tracing::warn!(
+                phase = "pairing-worker-start",
+                reason = "worker_failed",
+                "Java pairing worker stdout handle unavailable"
+            );
+            eyre::eyre!("pairing runtime unavailable")
+        })?;
         let mut worker = Self {
             child,
             input,
             output,
             until,
         };
-        worker.call(0, binding.encode()?.as_bytes()).await?;
+        if let Err(error) = worker.call(0, binding.encode()?.as_bytes()).await {
+            tracing::warn!(
+                phase = "pairing-worker-init",
+                reason = "worker_failed",
+                "Java pairing worker initialization frame failed"
+            );
+            return Err(error);
+        }
         Ok(worker)
     }
     /// Private anonymous pipe request. Payload/result buffers clear on drop best effort.
@@ -153,11 +188,28 @@ impl JavaPairingWorker {
             },
         )
         .await;
-        if let Ok(Ok(bytes)) = result {
-            Ok(bytes)
-        } else {
-            let _ = self.child.start_kill();
-            Err(eyre::eyre!("pairing unavailable"))
+        match result {
+            Ok(Ok(bytes)) => Ok(bytes),
+            Err(_elapsed) => {
+                tracing::warn!(
+                    phase = "pairing-worker-call",
+                    operation,
+                    reason = "worker_failed",
+                    "Java pairing worker operation timed out"
+                );
+                let _ = self.child.start_kill();
+                Err(eyre::eyre!("pairing unavailable"))
+            }
+            Ok(Err(_redacted)) => {
+                tracing::warn!(
+                    phase = "pairing-worker-call",
+                    operation,
+                    reason = "worker_failed",
+                    "Java pairing worker operation failed"
+                );
+                let _ = self.child.start_kill();
+                Err(eyre::eyre!("pairing unavailable"))
+            }
         }
     }
     /// # Errors
@@ -185,7 +237,6 @@ impl JavaPairingWorker {
 mod package_validation_tests {
     use super::*;
     use crate::broker::phone::config::JavaExecutablePath;
-    use crate::broker::phone::pairing::pairing_runtime::PairingRuntime;
     use crate::protocol::wire;
 
     #[tokio::test]

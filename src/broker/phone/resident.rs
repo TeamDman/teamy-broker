@@ -151,27 +151,23 @@ async fn dispatch(
     policy.attach(&attempt);
     let _guard = PairWindow(Arc::clone(&controller), Arc::clone(&attempt));
     controller.phase(PhonePhase::PeerVerification);
-    policy.verify_peer(peer, profile.as_ref()).await?;
+    if let Err(error) = policy.verify_peer(peer, profile.as_ref()).await {
+        tracing::warn!(
+            phase = "peer-verification",
+            reason = "peer_rejected",
+            "Incoming phone pairing connection rejected during peer verification"
+        );
+        return Err(error);
+    }
     eyre::ensure!(
         controller.pairing_is_current(&record.generation, &attempt),
         "pairing attempt unavailable"
     );
     let _work = engine.control_work()?;
-    let mut binding = PairingBinding::dummy(wire::unix_ms()?)?;
-    if let Some(profile) = &profile {
-        binding.desktop_node = profile.desktop_node.as_str().to_owned();
-        binding.phone_node = profile.phone_node.as_str().to_owned();
-        binding.endpoint = format!("{}:{}", profile.desktop.get(), PORT);
-    }
-    binding.scope = super::SCOPE.into();
-    let remaining = pair_until.saturating_duration_since(StdInstant::now());
-    binding.pairing_expires_unix_ms = wire::unix_ms()? + u64::try_from(remaining.as_millis())?;
-    binding.session_expires_unix_ms = binding.pairing_expires_unix_ms;
-    let until = Instant::now() + remaining;
-    let java = policy.java_executable(profile.as_ref())?;
-    let artifacts = policy.pairing_runtime()?;
+    let (binding, until) = build_pairing_binding(profile.as_ref(), pair_until)?;
+    let (java, artifacts) = resolve_pairing_runtime(&policy, profile.as_ref())?;
     controller.phase(PhonePhase::Pairing);
-    let paired = policy
+    let paired = match policy
         .accept(
             socket,
             (&java, artifacts.as_path()),
@@ -180,8 +176,26 @@ async fn dispatch(
             attempt,
             profile.as_ref(),
         )
-        .await?;
-    policy.verify_peer(peer, profile.as_ref()).await?;
+        .await
+    {
+        Ok(paired) => paired,
+        Err(error) => {
+            tracing::warn!(
+                phase = "pairing-handshake",
+                reason = "handshake_failed",
+                "Phone UKEY2 pairing handshake failed"
+            );
+            return Err(error);
+        }
+    };
+    if let Err(error) = policy.verify_peer(peer, profile.as_ref()).await {
+        tracing::warn!(
+            phase = "peer-reverification",
+            reason = "peer_rejected",
+            "Phone pairing peer rejected after UKEY2 handshake"
+        );
+        return Err(error);
+    }
     #[cfg(test)]
     if policy.test_only() {
         policy.event("before_enrollment");
@@ -192,9 +206,82 @@ async fn dispatch(
     controller.phase(PhonePhase::IdentityEnrollment);
     let generation = record.generation.clone();
     let certificate = record.certificate.clone();
-    paired
+    if let Err(error) = paired
         .enroll_preview_identity(&certificate, |phone| controller.enroll(&generation, phone))
         .await
+    {
+        tracing::warn!(
+            phase = "identity-enrollment",
+            reason = "enrollment_failed",
+            "Phone pairing certificate enrollment failed"
+        );
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn build_pairing_binding(
+    profile: Option<&PhoneProfile>,
+    pair_until: StdInstant,
+) -> eyre::Result<(PairingBinding, Instant)> {
+    let mut binding = PairingBinding::dummy(wire::unix_ms()?)?;
+    if let Some(profile) = profile {
+        profile
+            .desktop_node
+            .as_str()
+            .clone_into(&mut binding.desktop_node);
+        profile
+            .phone_node
+            .as_str()
+            .clone_into(&mut binding.phone_node);
+        binding.endpoint = format!("{}:{}", profile.desktop.get(), PORT);
+    }
+    binding.scope = super::SCOPE.into();
+    let remaining = pair_until.saturating_duration_since(StdInstant::now());
+    binding.pairing_expires_unix_ms = wire::unix_ms()? + u64::try_from(remaining.as_millis())?;
+    binding.session_expires_unix_ms = binding.pairing_expires_unix_ms;
+    Ok((binding, Instant::now() + remaining))
+}
+
+fn resolve_pairing_runtime(
+    policy: &NetworkPolicy,
+    profile: Option<&PhoneProfile>,
+) -> eyre::Result<(PathBuf, PairingRuntime)> {
+    let java = match policy.java_executable(profile) {
+        Ok(java) => java,
+        Err(error) => {
+            tracing::warn!(
+                phase = "pairing-preflight",
+                reason = "java_unavailable",
+                "Phone pairing attempt aborted because configured Java executable is unavailable"
+            );
+            return Err(error);
+        }
+    };
+    let artifacts = match policy.pairing_runtime() {
+        Ok(artifacts) => {
+            let missing = artifacts.missing_files();
+            if !missing.is_empty() {
+                tracing::warn!(
+                    phase = "pairing-preflight",
+                    reason = "pairing_runtime_missing",
+                    missing = %missing.join(", "),
+                    "Phone pairing attempt aborted because pairing runtime files are missing beside teamy-broker.exe"
+                );
+                eyre::bail!("pairing runtime unavailable");
+            }
+            artifacts
+        }
+        Err(error) => {
+            tracing::warn!(
+                phase = "pairing-preflight",
+                reason = "pairing_runtime_missing",
+                "Phone pairing attempt aborted because pairing runtime location could not be resolved"
+            );
+            return Err(error);
+        }
+    };
+    Ok((java, artifacts))
 }
 #[derive(Debug)]
 struct PairWindow(Arc<Controller>, Arc<super::pairing_confirmation::Attempt>);

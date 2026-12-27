@@ -22,7 +22,10 @@ pub(crate) fn validate(command: &Command, format: Option<OutputFormat>) -> eyre:
         Command::Preview(args) => !args.show_test_dialog,
         Command::Grants(args) => matches!(args.command, GrantsCommand::Revoke(_)),
         Command::Phone(args) => args.supports_csv(),
-        Command::Status(_) | Command::SigningProfile(_) | Command::Sign(_) => false,
+        Command::Status(_)
+        | Command::SigningProfile(_)
+        | Command::Sign(_)
+        | Command::SignApk(_) => false,
     };
     eyre::ensure!(supported, UNSUPPORTED_CSV);
     Ok(())

@@ -1087,9 +1087,25 @@ public final class BrokerActivity extends Activity {
                     }
                 });
             } catch (Exception e) {
-                final String failure = e instanceof ConnectionFailure
-                    ? "Hardware TLS key self-test unavailable · " + ((ConnectionFailure) e).phase.name() + "/" + ((ConnectionFailure) e).category.name() + ". Saved identity retained."
-                    : "Pairing unavailable. Run `teamy-broker phone wizard` or `teamy-broker phone pair` on desktop and try again.";
+                final String failure;
+                if (e instanceof ConnectionFailure) {
+                    ConnectionFailure cf = (ConnectionFailure) e;
+                    android.util.Log.w(
+                        "TeamyBroker",
+                        "Pairing preflight failed: phase=" + cf.phase.name() + " category=" + cf.category.name()
+                    );
+                    failure = "Hardware TLS key self-test unavailable · "
+                        + cf.phase.name() + "/" + cf.category.name() + ". Saved identity retained.";
+                } else if (e instanceof PairingFailureException) {
+                    failure = ((PairingFailureException) e).userMessage();
+                } else {
+                    PairingFailureException classified = PairingFailureException.from(
+                        PairingFailureException.Stage.CONNECT,
+                        e
+                    );
+                    android.util.Log.w("TeamyBroker", classified.logLine());
+                    failure = classified.userMessage();
+                }
                 runOnUiThread(() -> {
                     if (epoch == generation) {
                         closeReason(channel.closeReason());
@@ -1129,10 +1145,21 @@ public final class BrokerActivity extends Activity {
                     }
                 });
             } catch (Exception e) {
+                final String failure;
+                if (e instanceof PairingFailureException) {
+                    failure = ((PairingFailureException) e).userMessage();
+                } else {
+                    PairingFailureException classified = PairingFailureException.from(
+                        PairingFailureException.Stage.ENROLL,
+                        e
+                    );
+                    android.util.Log.w("TeamyBroker", classified.logLine());
+                    failure = classified.userMessage();
+                }
                 runOnUiThread(() -> {
                     if (epoch == generation) {
                         closeReason(channel.closeReason());
-                        setPairingFeedback("Enrollment incomplete. Inspect `teamy-broker phone status`; revoke and re-pair if needed.", true);
+                        setPairingFeedback(failure, true);
                         endPair();
                     }
                 });

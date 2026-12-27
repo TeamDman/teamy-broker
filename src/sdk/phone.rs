@@ -61,6 +61,14 @@ impl Client {
             wire::write(&mut pipe, &request).await?;
             let reply: Response = wire::read(&mut pipe).await?;
             eyre::ensure!(
+                reply.code != "phone-pairing-runtime-missing",
+                "phone pairing runtime missing"
+            );
+            eyre::ensure!(
+                reply.code != "phone-java-unavailable",
+                "configured java executable unavailable"
+            );
+            eyre::ensure!(
                 reply.code == "phone-status",
                 "phone control rejected; inspect status and revoke before replacing"
             );

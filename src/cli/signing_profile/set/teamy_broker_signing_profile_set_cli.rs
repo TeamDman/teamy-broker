@@ -36,6 +36,24 @@ pub struct SigningProfileSetArgs {
     /// Optional explicit absolute path to Windows SDK `signtool.exe`.
     #[facet(args::named)]
     pub signtool_path: Option<String>,
+    /// Android APK PKCS#12 keystore base64 `op://...` reference (non-secret).
+    #[facet(args::named)]
+    pub android_signing_keystore_ref: Option<String>,
+    /// Android APK keystore passphrase `op://...` reference (non-secret).
+    #[facet(args::named)]
+    pub android_signing_passphrase_ref: Option<String>,
+    /// Android APK keystore entry alias (e.g. `teamy-broker-release`).
+    #[facet(args::named)]
+    pub android_signing_alias: Option<String>,
+    /// Expected Android APK signer certificate SHA-256 fingerprint (64 hex chars).
+    #[facet(args::named)]
+    pub android_signing_cert_sha256: Option<String>,
+    /// Optional explicit absolute path to the Android SDK root directory.
+    #[facet(args::named)]
+    pub android_sdk_root: Option<String>,
+    /// Optional explicit absolute path to the JDK `bin` directory or `java.exe`.
+    #[facet(args::named)]
+    pub java_bin: Option<String>,
     /// Explicit absolute configuration directory; defaults to the application home.
     #[facet(args::named)]
     pub app_home: Option<String>,
@@ -57,6 +75,12 @@ impl SigningProfileSetArgs {
                 app_signing_thumbprint_sha256: self.app_signing_thumbprint_sha256,
                 timestamp_url: self.timestamp_url,
                 signtool_path: self.signtool_path,
+                android_signing_keystore_ref: self.android_signing_keystore_ref,
+                android_signing_passphrase_ref: self.android_signing_passphrase_ref,
+                android_signing_alias: self.android_signing_alias,
+                android_signing_cert_sha256: self.android_signing_cert_sha256,
+                android_sdk_root: self.android_sdk_root,
+                java_bin: self.java_bin,
             })),
         )
     }

@@ -1,13 +1,14 @@
 param(
     [Parameter(Mandatory)][string]$SdkRoot,
-    [Parameter(Mandatory)][string]$DebugKeystore,
+    [string]$DebugKeystore,
     [string]$JavaBin = (Split-Path (Get-Command javac -ErrorAction Stop).Source),
     [string]$ManifestPath = (Join-Path $PSScriptRoot 'AndroidManifest.xml'),
     [string]$OutputDirectory = (Join-Path $PSScriptRoot 'build/debug'),
     [string]$SigningAlias = 'androiddebugkey',
     [string]$SigningPasswordEnvironment,
     [string]$KeyPasswordEnvironment,
-    [string]$ExpectedSignerSha256
+    [string]$ExpectedSignerSha256,
+    [switch]$UnsignedOnly
 )
 $ErrorActionPreference = 'Stop'
 # Remove signing passwords from the parent environment before compilation/tools.
@@ -34,7 +35,11 @@ function Run-SigningTool([string]$Executable, [string[]]$Arguments) {
 
 # This script never downloads tools, accepts licenses, creates keys, or installs on a device.
 $sdk = (Resolve-Path -LiteralPath $SdkRoot).Path
-$key = (Resolve-Path -LiteralPath $DebugKeystore).Path
+$key = $null
+if (!$UnsignedOnly) {
+    if ([string]::IsNullOrWhiteSpace($DebugKeystore)) { throw 'DebugKeystore is required unless -UnsignedOnly is specified.' }
+    $key = (Resolve-Path -LiteralPath $DebugKeystore).Path
+}
 $platform = Get-ChildItem -LiteralPath (Join-Path $sdk 'platforms') -Directory |
     Where-Object { $_.Name -match '^android-(35|36)$' } | Sort-Object Name -Descending | Select-Object -First 1
 $tools = Get-ChildItem -LiteralPath (Join-Path $sdk 'build-tools') -Directory |
@@ -76,6 +81,12 @@ try { [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Join
     } } finally { $zip.Dispose() }
 $aligned = Join-Path $work 'aligned.apk'
 Run-Tool (Join-Path $tools.FullName 'zipalign.exe') @('-f','4',$unsigned,$aligned)
+if ($UnsignedOnly) {
+    $published = Join-Path $out 'teamy-broker-unsigned-aligned.apk'
+    Move-Item -LiteralPath $aligned -Destination $published -Force
+    Get-FileHash -LiteralPath $published -Algorithm SHA256
+    Write-Output "Prepared unsigned aligned APK: $published"
+} else {
 $apk = Join-Path $work 'teamy-broker-DUMMY-ONLY-debug.apk'
 # Public Makepad debug identity only. Never reuse this for real-token deployment.
 $storePassword = 'pass:android'
@@ -99,6 +110,7 @@ Move-Item -LiteralPath $apk -Destination $published -Force
 $apk = $published
 Get-FileHash -LiteralPath $apk -Algorithm SHA256
 Write-Output "Dummy-only debug APK: $apk"
+}
 } finally {
     # Delete only this invocation's generated workspace, never prior output or caller files.
     $outPath=[IO.Path]::GetFullPath($out).TrimEnd([IO.Path]::DirectorySeparatorChar)+[IO.Path]::DirectorySeparatorChar
