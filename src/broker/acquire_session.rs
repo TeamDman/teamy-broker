@@ -1,3 +1,4 @@
+use crate::platform::caller_process_tree::CallerProcessTree;
 use crate::protocol::Hello;
 use crate::protocol::Request;
 use crate::protocol::Response;
@@ -24,6 +25,7 @@ pub(super) async fn execute(
         );
     }
     let pid = super::server::peer_pid(pipe)?;
+    let caller_tree = CallerProcessTree::capture(pid);
     let cancel = Arc::new(AtomicBool::new(false));
     let _guard = super::cancel_guard::CancelGuard(Arc::clone(&cancel));
     let acquire = async {
@@ -31,9 +33,13 @@ pub(super) async fn execute(
             .acquire
             .ok_or_else(|| eyre::eyre!("missing acquire"))?;
         if fixture {
-            engine.acquire_fixture(metadata, pid, cancel).await
+            engine
+                .acquire_fixture_with_caller(metadata, pid, caller_tree, cancel)
+                .await
         } else {
-            engine.acquire(metadata, pid, cancel).await
+            engine
+                .acquire_with_caller(metadata, pid, caller_tree, cancel)
+                .await
         }
     };
     // EOF/extra input, request timeout and shutdown drop the future and cancel this request.

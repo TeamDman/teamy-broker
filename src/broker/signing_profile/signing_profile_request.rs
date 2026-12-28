@@ -83,6 +83,9 @@ fn apply_update(mut profile: SigningProfile, update: SigningProfileUpdate) -> Si
     if let Some(value) = update.service_update_thumbprint_sha256 {
         profile.service_update_thumbprint_sha256 = Some(value.to_ascii_uppercase());
     }
+    if let Some(value) = update.service_update_label {
+        profile.service_update_label = Some(value);
+    }
     if let Some(value) = update.app_signing_pfx_ref {
         profile.app_signing_pfx_ref = Some(value);
     }
@@ -91,6 +94,9 @@ fn apply_update(mut profile: SigningProfile, update: SigningProfileUpdate) -> Si
     }
     if let Some(value) = update.app_signing_thumbprint_sha256 {
         profile.app_signing_thumbprint_sha256 = Some(value.to_ascii_uppercase());
+    }
+    if let Some(value) = update.app_signing_label {
+        profile.app_signing_label = Some(value);
     }
     if let Some(value) = update.timestamp_url {
         profile.timestamp_url = Some(value);
@@ -109,6 +115,9 @@ fn apply_update(mut profile: SigningProfile, update: SigningProfileUpdate) -> Si
     }
     if let Some(value) = update.android_signing_cert_sha256 {
         profile.android_signing_cert_sha256 = Some(value.to_ascii_uppercase());
+    }
+    if let Some(value) = update.android_signing_label {
+        profile.android_signing_label = Some(value);
     }
     if let Some(value) = update.android_sdk_root {
         profile.android_sdk_root = Some(value);

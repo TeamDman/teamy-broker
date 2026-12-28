@@ -2,6 +2,7 @@ use super::APPROVE;
 use super::DENY;
 use super::VK_RETURN;
 use super::VK_RIGHT;
+use super::VK_SPACE;
 use super::VK_TAB;
 use super::WINDOW_CLASS_NAME;
 use super::WM_KEYDOWN;
@@ -254,7 +255,16 @@ fn credential_dialog_keyboard_selects_duration_blocks_enter_on_selector_and_retu
             // SAFETY: IsWindow accepts a potentially destroyed window handle.
             let open = || unsafe { IsWindow(hwnd) != 0 };
 
-            // Tab from initial Deny focus -> DurationSelector, step Right twice -> 4h.
+            // Tab from initial Deny focus -> Account Show/Hide toggle; Enter/Space there toggles
+            // visibility without ever approving or closing the window.
+            if !send_key(VK_TAB) || !send_key(VK_SPACE) || !send_key(VK_RETURN) {
+                break 'drive false;
+            }
+            thread::sleep(Duration::from_millis(80));
+            if !open() {
+                break 'drive false;
+            }
+            // Tab to DurationSelector, step Right twice -> 4h.
             if !send_key(VK_TAB) || !send_key(VK_RIGHT) || !send_key(VK_RIGHT) {
                 break 'drive false;
             }

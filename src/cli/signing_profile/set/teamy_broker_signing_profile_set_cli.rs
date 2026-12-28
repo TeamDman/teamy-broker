@@ -21,6 +21,9 @@ pub struct SigningProfileSetArgs {
     /// Tier 1 public leaf certificate SHA-256 thumbprint (64 hex chars).
     #[facet(args::named)]
     pub service_update_thumbprint_sha256: Option<String>,
+    /// Optional human-readable display label for the Tier 1 service-update signing item (non-secret).
+    #[facet(args::named)]
+    pub service_update_label: Option<String>,
     /// Tier 2 app & script signing PFX `op://...` reference (non-secret).
     #[facet(args::named)]
     pub app_signing_pfx_ref: Option<String>,
@@ -30,6 +33,9 @@ pub struct SigningProfileSetArgs {
     /// Tier 2 public leaf certificate SHA-256 thumbprint (64 hex chars).
     #[facet(args::named)]
     pub app_signing_thumbprint_sha256: Option<String>,
+    /// Optional human-readable display label for the Tier 2 app-signing item (non-secret).
+    #[facet(args::named)]
+    pub app_signing_label: Option<String>,
     /// Optional default RFC 3161 HTTPS timestamp server URL.
     #[facet(args::named)]
     pub timestamp_url: Option<String>,
@@ -48,6 +54,9 @@ pub struct SigningProfileSetArgs {
     /// Expected Android APK signer certificate SHA-256 fingerprint (64 hex chars).
     #[facet(args::named)]
     pub android_signing_cert_sha256: Option<String>,
+    /// Optional human-readable display label for the Android APK signing item (non-secret).
+    #[facet(args::named)]
+    pub android_signing_label: Option<String>,
     /// Optional explicit absolute path to the Android SDK root directory.
     #[facet(args::named)]
     pub android_sdk_root: Option<String>,
@@ -70,15 +79,18 @@ impl SigningProfileSetArgs {
                 service_update_pfx_ref: self.service_update_pfx_ref,
                 service_update_passphrase_ref: self.service_update_passphrase_ref,
                 service_update_thumbprint_sha256: self.service_update_thumbprint_sha256,
+                service_update_label: self.service_update_label,
                 app_signing_pfx_ref: self.app_signing_pfx_ref,
                 app_signing_passphrase_ref: self.app_signing_passphrase_ref,
                 app_signing_thumbprint_sha256: self.app_signing_thumbprint_sha256,
+                app_signing_label: self.app_signing_label,
                 timestamp_url: self.timestamp_url,
                 signtool_path: self.signtool_path,
                 android_signing_keystore_ref: self.android_signing_keystore_ref,
                 android_signing_passphrase_ref: self.android_signing_passphrase_ref,
                 android_signing_alias: self.android_signing_alias,
                 android_signing_cert_sha256: self.android_signing_cert_sha256,
+                android_signing_label: self.android_signing_label,
                 android_sdk_root: self.android_sdk_root,
                 java_bin: self.java_bin,
             })),

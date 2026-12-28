@@ -23,12 +23,13 @@ use windows_sys::Win32::Graphics::Gdi::SelectObject;
 
 pub(crate) const LOGICAL_WIDTH: i32 = 560;
 const LOGICAL_MARGIN: i32 = 24;
-const LOGICAL_LABEL_COL: i32 = 86;
+const LOGICAL_LABEL_COL: i32 = 96;
 
 #[derive(Clone)]
 pub(crate) struct RowLayout {
     pub label_rect: RECT,
     pub value_rect: RECT,
+    pub reveal_rect: Option<RECT>,
     pub divider_y: Option<i32>,
 }
 
@@ -117,6 +118,7 @@ impl WindowLayout {
         let (rows, mut y) = layout_rows(
             hdc,
             spec,
+            state,
             fonts,
             dpi,
             width,
@@ -190,6 +192,15 @@ impl WindowLayout {
             .find(|pill| point_in_rect(x, y, pill.rect))
             .map(|pill| pill.duration)
     }
+
+    #[must_use]
+    pub fn hit_test_row_reveal(&self, x: i32, y: i32) -> Option<usize> {
+        self.rows.iter().enumerate().find_map(|(index, row)| {
+            row.reveal_rect
+                .filter(|area| point_in_rect(x, y, *area))
+                .map(|_| index)
+        })
+    }
 }
 
 fn layout_header(
@@ -261,9 +272,14 @@ fn layout_header(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal layout helper threads measurement DC, dialog spec, UI reveal state, fonts, and DPI geometry"
+)]
 fn layout_rows(
     hdc: HDC,
     spec: &ApprovalDialogSpec,
+    state: &DialogUiState,
     fonts: &WindowFonts,
     dpi: u32,
     width: i32,
@@ -273,14 +289,29 @@ fn layout_rows(
     let label_col_w = scale(LOGICAL_LABEL_COL, dpi);
     let value_left = margin + label_col_w + scale(16, dpi);
     let value_right = width - margin;
-    let value_w = (value_right - value_left).max(scale(180, dpi));
+    let base_value_w = (value_right - value_left).max(scale(180, dpi));
+
+    let reveal_pad_x = scale(9, dpi);
+    let reveal_gap = scale(8, dpi);
+    let reveal_h = scale(22, dpi);
+    let show_w = measure_single_line(hdc, fonts.notice.0, "Show").0;
+    let hide_w = measure_single_line(hdc, fonts.notice.0, "Hide").0;
+    let reveal_w = (show_w.max(hide_w) + reveal_pad_x * 2).max(scale(46, dpi));
 
     let mut y = top_divider_y + scale(14, dpi);
     let mut rows = Vec::with_capacity(spec.rows.len());
     let row_gap = scale(9, dpi);
     let label_baseline_nudge = scale(1, dpi);
     for (index, row) in spec.rows.iter().enumerate() {
-        let font = if row.monospace {
+        let revealed = state.is_row_revealed(index);
+        let displayed_text = row.display_text(revealed);
+        let font = if row.is_revealable() && !revealed {
+            if row.emphasize {
+                fonts.value_bold.0
+            } else {
+                fonts.value.0
+            }
+        } else if row.monospace {
             fonts.mono.0
         } else if row.emphasize {
             fonts.value_bold.0
@@ -288,8 +319,23 @@ fn layout_rows(
             fonts.value.0
         };
         let label_h = measure_single_line(hdc, fonts.label.0, &row.label).1;
-        let value_h = measure_wrapped_height(hdc, font, &row.value, value_w);
-        let row_h = value_h.max(label_h + label_baseline_nudge);
+        let (text_right, reveal_rect) = if row.is_revealable() {
+            let pill_left = (value_right - reveal_w).max(value_left + scale(120, dpi));
+            let text_right = (pill_left - reveal_gap).max(value_left + scale(100, dpi));
+            (
+                text_right,
+                Some(rect(pill_left, y, value_right, y + reveal_h)),
+            )
+        } else {
+            (value_right, None)
+        };
+        let value_w = (text_right - value_left)
+            .min(base_value_w)
+            .max(scale(100, dpi));
+        let value_h = measure_wrapped_height(hdc, font, displayed_text, value_w);
+        let row_h = value_h
+            .max(label_h + label_baseline_nudge)
+            .max(if reveal_rect.is_some() { reveal_h } else { 0 });
 
         let label_rect = rect(
             margin,
@@ -297,7 +343,7 @@ fn layout_rows(
             margin + label_col_w,
             y + label_baseline_nudge + label_h,
         );
-        let value_rect = rect(value_left, y, value_right, y + value_h);
+        let value_rect = rect(value_left, y, text_right, y + value_h);
         y += row_h;
         let divider_y = (index + 1 < spec.rows.len()).then(|| {
             let div = y + row_gap;
@@ -307,6 +353,7 @@ fn layout_rows(
         rows.push(RowLayout {
             label_rect,
             value_rect,
+            reveal_rect,
             divider_y,
         });
     }
@@ -610,24 +657,28 @@ mod tests {
                 ApprovalMetadataRow {
                     label: "App".into(),
                     value: "teamy-tts (PID 4242)".into(),
+                    masked_value: None,
                     monospace: false,
                     emphasize: true,
                 },
                 ApprovalMetadataRow {
                     label: "Secret".into(),
                     value: "op://YourVault/YourItem/credential".into(),
+                    masked_value: None,
                     monospace: true,
                     emphasize: true,
                 },
                 ApprovalMetadataRow {
                     label: "Destination".into(),
                     value: "https://api.example.invalid/v1/text-to-speech/very-long-unbroken-segment-for-wrapping-check".into(),
+                    masked_value: None,
                     monospace: true,
                     emphasize: false,
                 },
                 ApprovalMetadataRow {
                     label: "Purpose".into(),
                     value: "Synthesize high-definition narration audio for the local preview studio and verify multi-line layout wrapping cleanly.".into(),
+                    masked_value: None,
                     monospace: false,
                     emphasize: false,
                 },
@@ -828,6 +879,58 @@ mod tests {
                     assert!(pair[0].rect.right < pair[1].rect.left);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn reveal_pills_and_long_caller_chain_layout_without_overlap() {
+        let mut spec = full_spec(false);
+        spec.rows = vec![
+            ApprovalMetadataRow {
+                label: "Caller chain".into(),
+                value: "explorer.exe \u{203a} Antigravity.exe \u{203a} pwsh.exe \u{203a} teamy-broker.exe (PID 42718)".into(),
+                masked_value: None,
+                monospace: false,
+                emphasize: false,
+            },
+            ApprovalMetadataRow {
+                label: "Key ref".into(),
+                value: "teamy-software / Teamy Service Update Signing (pfx_base64)\nop://Synthetic/ServiceUpdate/pfx_base64".into(),
+                masked_value: Some("teamy-software / Teamy Service Update Signing (pfx_base64)".into()),
+                monospace: true,
+                emphasize: true,
+            },
+            ApprovalMetadataRow {
+                label: "Account".into(),
+                value: "synthetic-account-id".into(),
+                masked_value: Some("Hidden (1Password account)".into()),
+                monospace: true,
+                emphasize: false,
+            },
+        ];
+
+        for dpi in [96_u32, 120, 144, 192] {
+            let fonts = WindowFonts::for_dpi(dpi);
+            let mut state = DialogUiState::new(&spec, false);
+            let collapsed = WindowLayout::compute(&spec, &state, dpi, &fonts);
+            assert!(collapsed.rows[0].reveal_rect.is_none());
+            for row_idx in [1_usize, 2] {
+                let row = &collapsed.rows[row_idx];
+                let pill = row.reveal_rect.expect("reveal pill expected");
+                assert!(row.value_rect.right < pill.left);
+                assert!(pill.right <= collapsed.client_width);
+                let cx = i32::midpoint(pill.left, pill.right);
+                let cy = i32::midpoint(pill.top, pill.bottom);
+                assert_eq!(collapsed.hit_test_row_reveal(cx, cy), Some(row_idx));
+            }
+            assert!(collapsed.rows[0].value_rect.bottom < collapsed.rows[1].value_rect.top);
+            assert!(collapsed.rows[1].value_rect.bottom < collapsed.rows[2].value_rect.top);
+
+            assert!(state.toggle_row_reveal(1));
+            let expanded = WindowLayout::compute(&spec, &state, dpi, &fonts);
+            assert!(expanded.rows[1].value_rect.bottom > collapsed.rows[1].value_rect.bottom);
+            assert!(expanded.rows[1].value_rect.bottom < expanded.rows[2].value_rect.top);
+            assert!(expanded.client_height > collapsed.client_height);
         }
     }
 }

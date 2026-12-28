@@ -70,7 +70,7 @@ impl CliOutput {
             AppResult::PhoneCosignManifest(value) => Self::facet(value, threshold),
             AppResult::PhoneConfig(value) => Self::facet(value, threshold),
             AppResult::Preferences(value) => Self::facet(value, threshold),
-            AppResult::SigningProfile(value) => Self::facet(value, threshold),
+            AppResult::SigningProfile(value) => Self::facet(*value, threshold),
             AppResult::SignArtifact(value) => Self::facet(value, threshold),
             AppResult::PairingInspection(value) => Self::facet(value, threshold),
             AppResult::PairingConfirmation(value) => Self::facet(value, threshold),

@@ -170,7 +170,7 @@ pub(crate) fn draw_scene(
         COLOR_BG,
     );
     draw_header(hdc, spec, state, layout, fonts);
-    draw_metadata_rows(hdc, spec, layout, fonts);
+    draw_metadata_rows(hdc, spec, state, layout, fonts);
     draw_duration_section(hdc, spec, state, layout, fonts);
     draw_banner(hdc, state, layout, fonts);
     draw_supply_section(hdc, spec, state, layout, fonts);
@@ -255,13 +255,15 @@ fn draw_header(
 fn draw_metadata_rows(
     hdc: HDC,
     spec: &ApprovalDialogSpec,
+    state: &DialogUiState,
     layout: &WindowLayout,
     fonts: &WindowFonts,
 ) {
     let dpi = layout.dpi;
     let line_h = scale(1, dpi).max(1);
     let margin = layout.headline_rect.left;
-    for (row_spec, row_layout) in spec.rows.iter().zip(&layout.rows) {
+    let pill_radius = scale(4, dpi).max(2);
+    for (index, (row_spec, row_layout)) in spec.rows.iter().zip(&layout.rows).enumerate() {
         draw_text_single_left(
             hdc,
             fonts.label.0,
@@ -269,14 +271,24 @@ fn draw_metadata_rows(
             row_layout.label_rect,
             COLOR_TEXT_MUTED,
         );
-        let value_font = if row_spec.monospace {
+        let revealed = state.is_row_revealed(index);
+        let masked_inactive = row_spec.is_revealable() && !revealed;
+        let value_font = if masked_inactive {
+            if row_spec.emphasize {
+                fonts.value_bold.0
+            } else {
+                fonts.value.0
+            }
+        } else if row_spec.monospace {
             fonts.mono.0
         } else if row_spec.emphasize {
             fonts.value_bold.0
         } else {
             fonts.value.0
         };
-        let value_color = if row_spec.emphasize {
+        let value_color = if masked_inactive && !row_spec.emphasize {
+            COLOR_TEXT_MUTED
+        } else if row_spec.emphasize {
             COLOR_TEXT_PRIMARY
         } else {
             COLOR_TEXT_SECONDARY
@@ -284,10 +296,52 @@ fn draw_metadata_rows(
         draw_text_wrapped(
             hdc,
             value_font,
-            &row_spec.value,
+            row_spec.display_text(revealed),
             row_layout.value_rect,
             value_color,
         );
+        if let Some(pill_rect) = row_layout.reveal_rect {
+            let hovered = state.hovered_reveal == Some(index);
+            let focused = state.focused == FocusTarget::RowReveal(index);
+            let (bg, border, text_color) = if hovered {
+                (
+                    COLOR_SECONDARY_HOVER,
+                    COLOR_SECONDARY_BORDER,
+                    COLOR_TEXT_PRIMARY,
+                )
+            } else {
+                (
+                    COLOR_SECONDARY_NORMAL,
+                    COLOR_SECONDARY_BORDER,
+                    COLOR_TEXT_SECONDARY,
+                )
+            };
+            if focused {
+                let halo_pad = scale(2, dpi).max(2);
+                let halo_width = scale(2, dpi).max(2);
+                draw_rounded_box(
+                    hdc,
+                    rect(
+                        pill_rect.left - halo_pad,
+                        pill_rect.top - halo_pad,
+                        pill_rect.right + halo_pad,
+                        pill_rect.bottom + halo_pad,
+                    ),
+                    pill_radius + scale(2, dpi),
+                    COLOR_BG,
+                    COLOR_FOCUS_RING,
+                    halo_width,
+                );
+            }
+            draw_rounded_box(hdc, pill_rect, pill_radius, bg, border, line_h);
+            draw_text_centered(
+                hdc,
+                fonts.notice.0,
+                if revealed { "Hide" } else { "Show" },
+                pill_rect,
+                text_color,
+            );
+        }
         if let Some(divider_y) = row_layout.divider_y {
             fill_solid(
                 hdc,
@@ -842,6 +896,7 @@ mod tests {
             rows: vec![ApprovalMetadataRow {
                 label: "Secret".into(),
                 value: "op://YourVault/YourItem/credential".into(),
+                masked_value: None,
                 monospace: true,
                 emphasize: true,
             }],
@@ -916,6 +971,32 @@ mod tests {
             .unwrap()
             .rect;
         assert!(region_changed(four_hour_pill));
+
+        // Toggling Account Show <-> Hide changes pixels in both the Account value and its pill.
+        let account_idx = spec
+            .rows
+            .iter()
+            .position(|row| row.label == "Account")
+            .expect("account row expected");
+        let masked_bmp = render_offscreen_bmp(&spec, &state, 96);
+        assert!(state.toggle_row_reveal(account_idx));
+        let revealed_bmp = render_offscreen_bmp(&spec, &state, 96);
+        let account_layout = &layout.rows[account_idx];
+        let account_pill = account_layout.reveal_rect.expect("Show/Hide pill expected");
+        let diff_between = |a: &[u8], b: &[u8], area: RECT| {
+            (area.top + 1..area.bottom - 1).any(|y| {
+                (area.left + 1..area.right - 1).any(|x| {
+                    let offset = 54 + usize::try_from((y * layout.client_width + x) * 4).unwrap();
+                    a[offset..offset + 3] != b[offset..offset + 3]
+                })
+            })
+        };
+        assert!(diff_between(
+            &masked_bmp,
+            &revealed_bmp,
+            account_layout.value_rect
+        ));
+        assert!(diff_between(&masked_bmp, &revealed_bmp, account_pill));
     }
 
     #[test]

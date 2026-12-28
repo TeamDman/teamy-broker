@@ -75,7 +75,9 @@ pub(crate) async fn invoke_with_client_and_logging(
     match request {
         AppRequest::PhoneConfig(request) => Ok(AppResult::PhoneConfig(request.invoke()?)),
         AppRequest::Preferences(request) => Ok(AppResult::Preferences(request.invoke()?)),
-        AppRequest::SigningProfile(request) => Ok(AppResult::SigningProfile(request.invoke()?)),
+        AppRequest::SigningProfile(request) => {
+            Ok(AppResult::SigningProfile(Box::new(request.invoke()?)))
+        }
         AppRequest::SignArtifact(request) => sign_artifact(*request, supplied_client).await,
         AppRequest::SignApk(request) => sign_apk(*request, supplied_client).await,
         AppRequest::Setup { op_executable } => {

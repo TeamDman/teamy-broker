@@ -2,12 +2,15 @@ use super::approval_dialog_model::ApprovalDialogMode;
 use super::approval_dialog_model::ApprovalDialogSpec;
 use super::approval_dialog_model::ApprovalMetadataRow;
 use super::approval_dialog_outcome::ApprovalDialogOutcome;
+use super::caller_process_tree::CallerProcessTree;
 use super::fullscreen_guard;
 use super::fullscreen_guard::FullscreenGameState;
 use crate::broker::grants::ApprovalDuration;
+use crate::broker::op_display_names::OpDisplayNames;
 use crate::broker::preferences::ApprovalCooldowns;
 use crate::broker::preferences::UserPreferences;
 use crate::broker::shared_preview::SharedPreview;
+use crate::broker::signing_profile::SigningProfile;
 use crate::broker::work_guard::WorkGuard;
 use crate::protocol::AcquireRequest;
 use crate::protocol::ApprovalPreviewDisposition;
@@ -44,10 +47,22 @@ pub(crate) fn approve_tracked_with_duration(
     cancel: &Arc<AtomicBool>,
     work: Option<WorkGuard>,
 ) -> eyre::Result<Option<ApprovalDuration>> {
+    let caller_tree = CallerProcessTree::capture(pid);
+    approve_tracked_with_duration_and_caller(request, pid, &caller_tree, cancel, work)
+}
+
+pub(crate) fn approve_tracked_with_duration_and_caller(
+    request: &AcquireRequest,
+    pid: u32,
+    caller_tree: &CallerProcessTree,
+    cancel: &Arc<AtomicBool>,
+    work: Option<WorkGuard>,
+) -> eyre::Result<Option<ApprovalDuration>> {
     let preferences = UserPreferences::load_for_dialog();
     approve_tracked_with_duration_using_guard(
         request,
         pid,
+        caller_tree,
         cancel,
         work,
         preferences,
@@ -58,6 +73,7 @@ pub(crate) fn approve_tracked_with_duration(
 pub(crate) fn approve_tracked_with_duration_using_guard(
     request: &AcquireRequest,
     pid: u32,
+    caller_tree: &CallerProcessTree,
     cancel: &Arc<AtomicBool>,
     work: Option<WorkGuard>,
     preferences: UserPreferences,
@@ -75,7 +91,8 @@ pub(crate) fn approve_tracked_with_duration_using_guard(
         super::interactive_desktop::is_current_interactive_default(),
         FailureKind::ApprovalUnavailable
     );
-    let outcome = credential_shared_inner(request, pid, cancel, work, None, preferences)?;
+    let outcome =
+        credential_shared_inner(request, pid, caller_tree, cancel, work, None, preferences)?;
     eyre::ensure!(
         outcome.preview.task_dialog_hresult >= 0,
         FailureKind::ApprovalUnavailable
@@ -95,9 +112,10 @@ pub(crate) fn approve_tracked_with_duration_using_guard(
     }
 }
 
-pub(crate) fn approve_signing_tracked_with_duration(
+pub(crate) fn approve_signing_tracked_with_duration_and_caller(
     request: &SignArtifactRequest,
     pid: u32,
+    caller_tree: &CallerProcessTree,
     cancel: &Arc<AtomicBool>,
     work: Option<WorkGuard>,
 ) -> eyre::Result<Option<ApprovalDuration>> {
@@ -105,6 +123,7 @@ pub(crate) fn approve_signing_tracked_with_duration(
     approve_signing_tracked_with_duration_using_guard(
         request,
         pid,
+        caller_tree,
         cancel,
         work,
         preferences,
@@ -115,6 +134,7 @@ pub(crate) fn approve_signing_tracked_with_duration(
 pub(crate) fn approve_signing_tracked_with_duration_using_guard(
     request: &SignArtifactRequest,
     pid: u32,
+    caller_tree: &CallerProcessTree,
     cancel: &Arc<AtomicBool>,
     work: Option<WorkGuard>,
     preferences: UserPreferences,
@@ -133,9 +153,17 @@ pub(crate) fn approve_signing_tracked_with_duration_using_guard(
         super::interactive_desktop::is_current_interactive_default(),
         FailureKind::ApprovalUnavailable
     );
-    let spec = build_signing_spec(request, pid)
-        .with_cooldowns(preferences.approval_cooldowns)
-        .with_tier_preferences(preferences);
+    let profile = SigningProfile::load_for_dialog();
+    let display_names = OpDisplayNames::load_for_dialog();
+    let spec = build_signing_spec_with_context(
+        request,
+        pid,
+        caller_tree,
+        profile.as_ref(),
+        &display_names,
+    )
+    .with_cooldowns(preferences.approval_cooldowns)
+    .with_tier_preferences(preferences);
     let outcome = super::approval_dialog::show_shared(&spec, pid, cancel, work, false, None)?;
     eyre::ensure!(
         outcome.preview.task_dialog_hresult >= 0,
@@ -159,14 +187,78 @@ pub(crate) fn approve_signing_tracked_with_duration_using_guard(
     }
 }
 
+fn resolve_friendly_reference(
+    reference: &str,
+    profile: Option<&SigningProfile>,
+    display_names: &OpDisplayNames,
+) -> Option<String> {
+    if let Some(label) = profile.and_then(|item| item.label_for_reference(reference)) {
+        return Some(OpDisplayNames::format_labeled_reference(label, reference));
+    }
+    display_names.resolve_reference(reference)
+}
+
+fn build_reference_row(
+    label: &str,
+    reference: &str,
+    profile: Option<&SigningProfile>,
+    display_names: &OpDisplayNames,
+    emphasize: bool,
+) -> ApprovalMetadataRow {
+    if let Some(friendly) = resolve_friendly_reference(reference, profile, display_names) {
+        ApprovalMetadataRow {
+            label: label.into(),
+            value: format!("{friendly}\n{reference}"),
+            masked_value: Some(friendly),
+            monospace: true,
+            emphasize,
+        }
+    } else {
+        ApprovalMetadataRow {
+            label: label.into(),
+            value: reference.into(),
+            masked_value: None,
+            monospace: true,
+            emphasize,
+        }
+    }
+}
+
+fn build_account_row(account: &str) -> ApprovalMetadataRow {
+    ApprovalMetadataRow {
+        label: "Account".into(),
+        value: account.into(),
+        masked_value: Some("Hidden (1Password account)".into()),
+        monospace: true,
+        emphasize: false,
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn build_signing_spec(request: &SignArtifactRequest, pid: u32) -> ApprovalDialogSpec {
+    build_signing_spec_with_context(
+        request,
+        pid,
+        &CallerProcessTree::empty(),
+        None,
+        &OpDisplayNames::default(),
+    )
+}
+
+pub(crate) fn build_signing_spec_with_context(
+    request: &SignArtifactRequest,
+    pid: u32,
+    caller_tree: &CallerProcessTree,
+    profile: Option<&SigningProfile>,
+    display_names: &OpDisplayNames,
+) -> ApprovalDialogSpec {
     let mode = match request.tier {
         SensitivityTier::PrivilegedServiceUpdate => ApprovalDialogMode::ServiceUpdateSigning,
         SensitivityTier::AppCodeSigning | SensitivityTier::StandardSecret => {
             ApprovalDialogMode::AppSigning
         }
     };
-    let mut rows = base_signing_rows(request, pid);
+    let mut rows = base_signing_rows(request, pid, caller_tree, profile, display_names);
     if request.is_apk() {
         append_apk_signing_rows(&mut rows, request);
     }
@@ -174,6 +266,7 @@ pub(crate) fn build_signing_spec(request: &SignArtifactRequest, pid: u32) -> App
         rows.push(ApprovalMetadataRow {
             label: "Timestamp".into(),
             value: url.clone(),
+            masked_value: None,
             monospace: true,
             emphasize: false,
         });
@@ -224,57 +317,77 @@ pub(crate) fn build_signing_spec(request: &SignArtifactRequest, pid: u32) -> App
     }
 }
 
-fn base_signing_rows(request: &SignArtifactRequest, pid: u32) -> Vec<ApprovalMetadataRow> {
-    vec![
+fn base_signing_rows(
+    request: &SignArtifactRequest,
+    pid: u32,
+    caller_tree: &CallerProcessTree,
+    profile: Option<&SigningProfile>,
+    display_names: &OpDisplayNames,
+) -> Vec<ApprovalMetadataRow> {
+    let mut rows = vec![
         ApprovalMetadataRow {
             label: "Target".into(),
             value: request.target_app.clone(),
+            masked_value: None,
             monospace: false,
             emphasize: true,
         },
         ApprovalMetadataRow {
             label: "Caller".into(),
             value: format!("{} (PID {pid})", request.requesting_app),
+            masked_value: None,
             monospace: false,
             emphasize: false,
         },
+    ];
+    if let Some(chain) = caller_tree.format_chain() {
+        rows.push(ApprovalMetadataRow {
+            label: "Caller chain".into(),
+            value: chain,
+            masked_value: None,
+            monospace: false,
+            emphasize: false,
+        });
+    }
+    rows.extend([
         ApprovalMetadataRow {
             label: "Artifact".into(),
             value: request.artifact_path.clone(),
+            masked_value: None,
             monospace: true,
             emphasize: true,
         },
         ApprovalMetadataRow {
             label: "SHA-256".into(),
             value: request.expected_sha256.to_ascii_uppercase(),
+            masked_value: None,
             monospace: true,
             emphasize: false,
         },
-        ApprovalMetadataRow {
-            label: "Key ref".into(),
-            value: request.pfx_secret_ref.clone(),
-            monospace: true,
-            emphasize: false,
-        },
-        ApprovalMetadataRow {
-            label: "Account".into(),
-            value: request.account.clone(),
-            monospace: true,
-            emphasize: false,
-        },
+        build_reference_row(
+            "Key ref",
+            &request.pfx_secret_ref,
+            profile,
+            display_names,
+            false,
+        ),
+        build_account_row(&request.account),
         ApprovalMetadataRow {
             label: "Purpose".into(),
             value: request.purpose.clone(),
+            masked_value: None,
             monospace: false,
             emphasize: false,
         },
-    ]
+    ]);
+    rows
 }
 
 fn append_apk_signing_rows(rows: &mut Vec<ApprovalMetadataRow>, request: &SignArtifactRequest) {
     rows.push(ApprovalMetadataRow {
         label: "Format".into(),
         value: "Android APK (apksigner)".into(),
+        masked_value: None,
         monospace: false,
         emphasize: false,
     });
@@ -282,6 +395,7 @@ fn append_apk_signing_rows(rows: &mut Vec<ApprovalMetadataRow>, request: &SignAr
         rows.push(ApprovalMetadataRow {
             label: "Key alias".into(),
             value: alias.clone(),
+            masked_value: None,
             monospace: true,
             emphasize: false,
         });
@@ -290,6 +404,7 @@ fn append_apk_signing_rows(rows: &mut Vec<ApprovalMetadataRow>, request: &SignAr
         rows.push(ApprovalMetadataRow {
             label: "Signer cert".into(),
             value: expected_cert.to_ascii_uppercase(),
+            masked_value: None,
             monospace: true,
             emphasize: false,
         });
@@ -298,27 +413,38 @@ fn append_apk_signing_rows(rows: &mut Vec<ApprovalMetadataRow>, request: &SignAr
         rows.push(ApprovalMetadataRow {
             label: "Output APK".into(),
             value: output.clone(),
+            masked_value: None,
             monospace: true,
             emphasize: false,
         });
     }
 }
 
-pub(crate) fn credential_shared(
+pub(crate) fn credential_shared_with_caller(
     request: &AcquireRequest,
     pid: u32,
+    caller_tree: &CallerProcessTree,
     cancel: &Arc<AtomicBool>,
     work: Option<WorkGuard>,
     shared: Arc<SharedPreview>,
 ) -> eyre::Result<ApprovalPreviewResult> {
     let preferences = UserPreferences::load_for_dialog();
-    credential_shared_inner(request, pid, cancel, work, Some(shared), preferences)
-        .map(|outcome| outcome.preview)
+    credential_shared_inner(
+        request,
+        pid,
+        caller_tree,
+        cancel,
+        work,
+        Some(shared),
+        preferences,
+    )
+    .map(|outcome| outcome.preview)
 }
 
 fn credential_shared_inner(
     request: &AcquireRequest,
     pid: u32,
+    caller_tree: &CallerProcessTree,
     cancel: &Arc<AtomicBool>,
     work: Option<WorkGuard>,
     shared: Option<Arc<SharedPreview>>,
@@ -327,15 +453,53 @@ fn credential_shared_inner(
     request.validate()?;
     let fixture = shared.as_ref().is_some_and(|item| item.synthetic_fixture());
     let allows_supply = shared.as_ref().is_some_and(|item| item.allows_supply());
-    let spec = build_credential_spec(request, pid, fixture, allows_supply, shared.is_some())
-        .with_cooldowns(preferences.approval_cooldowns)
-        .with_max_grant_duration(preferences.max_grant_duration);
+    let profile = SigningProfile::load_for_dialog();
+    let display_names = OpDisplayNames::load_for_dialog();
+    let spec = build_credential_spec_with_context(
+        request,
+        pid,
+        caller_tree,
+        profile.as_ref(),
+        &display_names,
+        fixture,
+        allows_supply,
+        shared.is_some(),
+    )
+    .with_cooldowns(preferences.approval_cooldowns)
+    .with_max_grant_duration(preferences.max_grant_duration);
     super::approval_dialog::show_shared(&spec, pid, cancel, work, false, shared)
 }
 
+#[cfg(test)]
 pub(crate) fn build_credential_spec(
     request: &AcquireRequest,
     pid: u32,
+    fixture: bool,
+    allows_supply: bool,
+    shared_mode: bool,
+) -> ApprovalDialogSpec {
+    build_credential_spec_with_context(
+        request,
+        pid,
+        &CallerProcessTree::empty(),
+        None,
+        &OpDisplayNames::default(),
+        fixture,
+        allows_supply,
+        shared_mode,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Explicitly passes request, OS-verified caller chain, display-name context, and dialog mode flags"
+)]
+pub(crate) fn build_credential_spec_with_context(
+    request: &AcquireRequest,
+    pid: u32,
+    caller_tree: &CallerProcessTree,
+    profile: Option<&SigningProfile>,
+    display_names: &OpDisplayNames,
     fixture: bool,
     allows_supply: bool,
     shared_mode: bool,
@@ -347,44 +511,47 @@ pub(crate) fn build_credential_spec(
         }
         Backend::WellKnownFile(path) => format!("DPAPI file ({path})"),
     };
-    let rows = vec![
-        ApprovalMetadataRow {
-            label: "App".into(),
-            value: format!("{} (PID {pid})", request.requesting_app),
+    let mut rows = vec![ApprovalMetadataRow {
+        label: "App".into(),
+        value: format!("{} (PID {pid})", request.requesting_app),
+        masked_value: None,
+        monospace: false,
+        emphasize: true,
+    }];
+    if let Some(chain) = caller_tree.format_chain() {
+        rows.push(ApprovalMetadataRow {
+            label: "Caller chain".into(),
+            value: chain,
+            masked_value: None,
             monospace: false,
-            emphasize: true,
-        },
-        ApprovalMetadataRow {
-            label: "Secret".into(),
-            value: request.secret_ref.clone(),
-            monospace: true,
-            emphasize: true,
-        },
-        ApprovalMetadataRow {
-            label: "Account".into(),
-            value: request.account.clone(),
-            monospace: true,
             emphasize: false,
-        },
+        });
+    }
+    rows.extend([
+        build_reference_row("Secret", &request.secret_ref, profile, display_names, true),
+        build_account_row(&request.account),
         ApprovalMetadataRow {
             label: "Destination".into(),
             value: request.destination.clone(),
+            masked_value: None,
             monospace: true,
             emphasize: false,
         },
         ApprovalMetadataRow {
             label: "Purpose".into(),
             value: request.purpose.clone(),
+            masked_value: None,
             monospace: false,
             emphasize: false,
         },
         ApprovalMetadataRow {
             label: "Storage".into(),
             value: storage,
+            masked_value: None,
             monospace: false,
             emphasize: false,
         },
-    ];
+    ]);
 
     if fixture {
         ApprovalDialogSpec {
@@ -429,29 +596,46 @@ pub(crate) fn build_credential_spec(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn build_preview_spec(pid: u32) -> ApprovalDialogSpec {
+    build_preview_spec_with_caller(pid, &CallerProcessTree::empty())
+}
+
+pub(crate) fn build_preview_spec_with_caller(
+    pid: u32,
+    caller_tree: &CallerProcessTree,
+) -> ApprovalDialogSpec {
+    let mut rows = vec![ApprovalMetadataRow {
+        label: "Client".into(),
+        value: format!("PID {pid}"),
+        masked_value: None,
+        monospace: true,
+        emphasize: false,
+    }];
+    if let Some(chain) = caller_tree.format_chain() {
+        rows.push(ApprovalMetadataRow {
+            label: "Caller chain".into(),
+            value: chain,
+            masked_value: None,
+            monospace: false,
+            emphasize: false,
+        });
+    }
+    rows.push(ApprovalMetadataRow {
+        label: "Action".into(),
+        value: "Choose Deny test to confirm you saw this window (Approve test is also safe)."
+            .into(),
+        masked_value: None,
+        monospace: false,
+        emphasize: false,
+    });
     ApprovalDialogSpec {
         mode: ApprovalDialogMode::PreviewDummy,
         window_title: "teamy-broker approval preview".into(),
         mode_notice: Some("Test preview — no vault access".into()),
         headline: "Test approval window visibility".into(),
         subtitle: "No secret, 1Password call, or lease is involved.".into(),
-        rows: vec![
-            ApprovalMetadataRow {
-                label: "Client".into(),
-                value: format!("PID {pid}"),
-                monospace: true,
-                emphasize: false,
-            },
-            ApprovalMetadataRow {
-                label: "Action".into(),
-                value:
-                    "Choose Deny test to confirm you saw this window (Approve test is also safe)."
-                        .into(),
-                monospace: false,
-                emphasize: false,
-            },
-        ],
+        rows,
         initial_banner: None,
         approve_label: "Approve test".into(),
         deny_label: "Deny test".into(),
@@ -465,14 +649,15 @@ pub(crate) fn build_preview_spec(pid: u32) -> ApprovalDialogSpec {
 }
 
 /// Fixed harmless presentation; neither this function nor its caller acquires a credential.
-pub(crate) fn preview_shared(
+pub(crate) fn preview_shared_with_caller(
     pid: u32,
+    caller_tree: &CallerProcessTree,
     cancel: &Arc<AtomicBool>,
     work: WorkGuard,
     shared: Arc<SharedPreview>,
 ) -> eyre::Result<ApprovalPreviewResult> {
     let cooldowns = UserPreferences::load_for_dialog().approval_cooldowns;
-    let spec = build_preview_spec(pid).with_cooldowns(cooldowns);
+    let spec = build_preview_spec_with_caller(pid, caller_tree).with_cooldowns(cooldowns);
     super::approval_dialog::show_shared(&spec, pid, cancel, Some(work), true, Some(shared))
         .map(|outcome| outcome.preview)
 }
@@ -556,6 +741,7 @@ mod tests {
             let err = approve_tracked_with_duration_using_guard(
                 &sample_request(),
                 4242,
+                &CallerProcessTree::empty(),
                 &cancel,
                 None,
                 prefs,
@@ -575,6 +761,7 @@ mod tests {
             let sign_err = approve_signing_tracked_with_duration_using_guard(
                 &sample_sign_request(),
                 4242,
+                &CallerProcessTree::empty(),
                 &cancel,
                 None,
                 prefs,
@@ -587,5 +774,142 @@ mod tests {
             );
             assert!(sign_started.elapsed() < Duration::from_secs(2));
         }
+    }
+
+    #[test]
+    fn signing_spec_masks_account_includes_caller_chain_and_resolves_profile_label() {
+        use crate::platform::caller_process_node::CallerProcessNode;
+
+        let caller_tree = CallerProcessTree {
+            nodes: vec![
+                CallerProcessNode {
+                    pid: 4120,
+                    name: "explorer.exe".into(),
+                },
+                CallerProcessNode {
+                    pid: 19844,
+                    name: "Antigravity.exe".into(),
+                },
+                CallerProcessNode {
+                    pid: 42718,
+                    name: "teamy-broker.exe".into(),
+                },
+            ],
+        };
+        let profile = SigningProfile {
+            app_signing_pfx_ref: Some("op://Synthetic/AppSigning/pfx_base64".into()),
+            app_signing_label: Some("teamy-software / Teamy App & Script Signing".into()),
+            ..SigningProfile::default()
+        };
+        let names = OpDisplayNames::default();
+
+        let mut sign_req = sample_sign_request();
+        sign_req.pfx_secret_ref = "op://Synthetic/AppSigning/pfx_base64".into();
+        let sign_spec =
+            build_signing_spec_with_context(&sign_req, 42718, &caller_tree, Some(&profile), &names);
+        let chain_row = sign_spec
+            .rows
+            .iter()
+            .find(|r| r.label == "Caller chain")
+            .expect("caller chain row expected");
+        assert_eq!(
+            chain_row.value,
+            "explorer.exe \u{203a} Antigravity.exe \u{203a} teamy-broker.exe (PID 42718)"
+        );
+        let key_row = sign_spec
+            .rows
+            .iter()
+            .find(|r| r.label == "Key ref")
+            .expect("key ref row expected");
+        assert_eq!(
+            key_row.display_text(false),
+            "teamy-software / Teamy App & Script Signing (pfx_base64)"
+        );
+        assert!(
+            key_row
+                .display_text(true)
+                .contains("op://Synthetic/AppSigning/pfx_base64")
+        );
+        let account_row = sign_spec
+            .rows
+            .iter()
+            .find(|r| r.label == "Account")
+            .expect("account row expected");
+        assert_eq!(
+            account_row.display_text(false),
+            "Hidden (1Password account)"
+        );
+        assert_eq!(account_row.display_text(true), "Synthetic");
+    }
+
+    #[test]
+    fn credential_spec_masks_account_includes_caller_chain_and_resolves_op_display_names() {
+        use crate::platform::caller_process_node::CallerProcessNode;
+
+        let caller_tree = CallerProcessTree {
+            nodes: vec![
+                CallerProcessNode {
+                    pid: 4120,
+                    name: "explorer.exe".into(),
+                },
+                CallerProcessNode {
+                    pid: 42718,
+                    name: "teamy-broker.exe".into(),
+                },
+            ],
+        };
+        let mut names = OpDisplayNames::default();
+        names
+            .vaults
+            .insert("Synthetic".into(), "teamy-software".into());
+        names
+            .items
+            .insert("Synthetic/Example".into(), "Synthetic API Token".into());
+
+        let mut cred_req = sample_request();
+        cred_req.secret_ref = "op://Synthetic/Example/token".into();
+        let cred_spec = build_credential_spec_with_context(
+            &cred_req,
+            42718,
+            &caller_tree,
+            None,
+            &names,
+            false,
+            false,
+            false,
+        );
+        let chain_row = cred_spec
+            .rows
+            .iter()
+            .find(|r| r.label == "Caller chain")
+            .expect("caller chain row expected");
+        assert_eq!(
+            chain_row.value,
+            "explorer.exe \u{203a} teamy-broker.exe (PID 42718)"
+        );
+        let secret_row = cred_spec
+            .rows
+            .iter()
+            .find(|r| r.label == "Secret")
+            .expect("secret row expected");
+        assert_eq!(
+            secret_row.display_text(false),
+            "teamy-software / Synthetic API Token (token)"
+        );
+        assert!(
+            secret_row
+                .display_text(true)
+                .contains("op://Synthetic/Example/token")
+        );
+        let cred_account = cred_spec
+            .rows
+            .iter()
+            .find(|r| r.label == "Account")
+            .expect("account row expected");
+        assert_eq!(
+            cred_account.display_text(false),
+            "Hidden (1Password account)"
+        );
+        assert_eq!(cred_account.display_text(true), "Synthetic");
     }
 }

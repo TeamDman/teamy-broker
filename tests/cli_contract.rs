@@ -437,6 +437,12 @@ fn signing_profile_cli_schemas_validate_inputs_before_dispatch() {
             "synthetic-account",
             "--app-signing-pfx-ref",
             "op://Synthetic/AppSigning/pfx_base64",
+            "--service-update-label",
+            "teamy-software / Teamy Service Update Signing",
+            "--app-signing-label",
+            "teamy-software / Teamy App & Script Signing",
+            "--android-signing-label",
+            "teamy-software / Teamy Broker Android Release Signing",
         ],
         vec![
             "signing-profile",

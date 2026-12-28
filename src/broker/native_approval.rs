@@ -1,5 +1,6 @@
 use super::approval::Approval;
 use super::preferences::UserPreferences;
+use crate::platform::caller_process_tree::CallerProcessTree;
 use crate::platform::fullscreen_guard;
 use crate::platform::native_approval;
 use crate::protocol::AcquireRequest;
@@ -31,9 +32,40 @@ impl Approval for NativeApproval {
                 + 'a,
         >,
     > {
+        self.fixture_decision_with_caller(
+            request,
+            pid,
+            CallerProcessTree::capture(pid),
+            cancel,
+            work,
+            grant,
+        )
+    }
+    fn fixture_decision_with_caller<'a>(
+        &'a self,
+        request: &'a AcquireRequest,
+        pid: u32,
+        caller_tree: CallerProcessTree,
+        cancel: Arc<AtomicBool>,
+        work: super::work_guard::WorkGuard,
+        grant: Arc<super::credential_grant::CredentialGrant>,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = eyre::Result<super::approval_decision::ApprovalDecision>>
+                + Send
+                + 'a,
+        >,
+    > {
         Box::pin(async move {
             eyre::ensure!(grant.synthetic_fixture, "fixture grant required");
-            super::credential_approvals::approve(request.clone(), pid, cancel, work, &grant)
+            super::credential_approvals::approve_with_caller(
+                request.clone(),
+                pid,
+                caller_tree,
+                cancel,
+                work,
+                &grant,
+            )
         })
     }
     fn decision<'a>(
@@ -49,15 +81,39 @@ impl Approval for NativeApproval {
                 + 'a,
         >,
     > {
+        self.decision_with_caller(request, pid, CallerProcessTree::capture(pid), cancel, work)
+    }
+    fn decision_with_caller<'a>(
+        &'a self,
+        request: &'a AcquireRequest,
+        pid: u32,
+        caller_tree: CallerProcessTree,
+        cancel: Arc<AtomicBool>,
+        work: super::work_guard::WorkGuard,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = eyre::Result<super::approval_decision::ApprovalDecision>>
+                + Send
+                + 'a,
+        >,
+    > {
         Box::pin(async move {
             if let Some(grant) = super::phone::Controller::resident()?.claim_permission(request)? {
-                super::credential_approvals::approve(request.clone(), pid, cancel, work, &grant)
+                super::credential_approvals::approve_with_caller(
+                    request.clone(),
+                    pid,
+                    caller_tree,
+                    cancel,
+                    work,
+                    &grant,
+                )
             } else {
                 let request = request.clone();
                 let approved = task::spawn_blocking(move || {
-                    native_approval::approve_tracked_with_duration(
+                    native_approval::approve_tracked_with_duration_and_caller(
                         &request,
                         pid,
+                        &caller_tree,
                         &cancel,
                         Some(work),
                     )
@@ -86,12 +142,35 @@ impl Approval for NativeApproval {
                 + 'a,
         >,
     > {
+        self.signing_decision_with_caller(
+            request,
+            pid,
+            CallerProcessTree::capture(pid),
+            cancel,
+            work,
+        )
+    }
+    fn signing_decision_with_caller<'a>(
+        &'a self,
+        request: &'a SignArtifactRequest,
+        pid: u32,
+        caller_tree: CallerProcessTree,
+        cancel: Arc<AtomicBool>,
+        work: super::work_guard::WorkGuard,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = eyre::Result<super::approval_decision::ApprovalDecision>>
+                + Send
+                + 'a,
+        >,
+    > {
         let request = request.clone();
         Box::pin(async move {
             let approved = task::spawn_blocking(move || {
-                native_approval::approve_signing_tracked_with_duration(
+                native_approval::approve_signing_tracked_with_duration_and_caller(
                     &request,
                     pid,
+                    &caller_tree,
                     &cancel,
                     Some(work),
                 )
@@ -107,6 +186,15 @@ impl Approval for NativeApproval {
     fn preview<'a>(
         &'a self,
         pid: u32,
+        cancel: Arc<AtomicBool>,
+        work: super::work_guard::WorkGuard,
+    ) -> Pin<Box<dyn Future<Output = eyre::Result<ApprovalPreviewResult>> + Send + 'a>> {
+        self.preview_with_caller(pid, CallerProcessTree::capture(pid), cancel, work)
+    }
+    fn preview_with_caller<'a>(
+        &'a self,
+        pid: u32,
+        caller_tree: CallerProcessTree,
         cancel: Arc<AtomicBool>,
         work: super::work_guard::WorkGuard,
     ) -> Pin<Box<dyn Future<Output = eyre::Result<ApprovalPreviewResult>> + Send + 'a>> {
@@ -143,7 +231,13 @@ impl Approval for NativeApproval {
                 super::shared_preview::SharedPreviewHub::resident().begin(Arc::clone(&cancel))?;
             let request = Arc::clone(&shared);
             let mut result = task::spawn_blocking(move || {
-                native_approval::preview_shared(pid, &cancel, work, request)
+                native_approval::preview_shared_with_caller(
+                    pid,
+                    &caller_tree,
+                    &cancel,
+                    work,
+                    request,
+                )
             })
             .await
             .map_err(|_redacted_error| eyre::Report::new(FailureKind::ApprovalUnavailable))??;

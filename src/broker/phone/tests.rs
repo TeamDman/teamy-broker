@@ -2291,6 +2291,7 @@ async fn fullscreen_suppression_bails_when_phone_disconnected_and_approves_via_c
     use crate::broker::credential_approvals;
     use crate::broker::work_kind::WorkKind;
     use crate::broker::work_state::WorkState;
+    use crate::platform::caller_process_tree::CallerProcessTree;
     use crate::platform::fullscreen_guard::FullscreenGameState;
     use crate::protocol::FailureKind;
     use std::time::Duration;
@@ -2321,6 +2322,7 @@ async fn fullscreen_suppression_bails_when_phone_disconnected_and_approves_via_c
     let err = credential_approvals::approve_with_fullscreen_state(
         request.clone(),
         4242,
+        CallerProcessTree::empty(),
         Arc::new(AtomicBool::new(false)),
         work_state.phase(WorkKind::Approval),
         &disconnected_grant,
@@ -2344,6 +2346,7 @@ async fn fullscreen_suppression_bails_when_phone_disconnected_and_approves_via_c
     let decision = credential_approvals::approve_with_fullscreen_state(
         request.clone(),
         4242,
+        CallerProcessTree::empty(),
         Arc::new(AtomicBool::new(false)),
         work_state.phase(WorkKind::Approval),
         &connected_grant,

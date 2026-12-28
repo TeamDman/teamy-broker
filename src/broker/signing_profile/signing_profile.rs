@@ -28,15 +28,18 @@ pub struct SigningProfile {
     pub service_update_pfx_ref: Option<String>,
     pub service_update_passphrase_ref: Option<String>,
     pub service_update_thumbprint_sha256: Option<String>,
+    pub service_update_label: Option<String>,
     pub app_signing_pfx_ref: Option<String>,
     pub app_signing_passphrase_ref: Option<String>,
     pub app_signing_thumbprint_sha256: Option<String>,
+    pub app_signing_label: Option<String>,
     pub timestamp_url: Option<String>,
     pub signtool_path: Option<String>,
     pub android_signing_keystore_ref: Option<String>,
     pub android_signing_passphrase_ref: Option<String>,
     pub android_signing_alias: Option<String>,
     pub android_signing_cert_sha256: Option<String>,
+    pub android_signing_label: Option<String>,
     pub android_sdk_root: Option<String>,
     pub java_bin: Option<String>,
 }
@@ -101,6 +104,23 @@ impl SigningProfile {
                 "signing profile timestamp_url must start with https://"
             );
         }
+        for (label, display_label) in [
+            ("service_update_label", self.service_update_label.as_deref()),
+            ("app_signing_label", self.app_signing_label.as_deref()),
+            (
+                "android_signing_label",
+                self.android_signing_label.as_deref(),
+            ),
+        ] {
+            if let Some(value) = display_label {
+                eyre::ensure!(
+                    !value.trim().is_empty()
+                        && value.len() <= 256
+                        && !value.chars().any(char::is_control),
+                    "signing profile {label} is invalid"
+                );
+            }
+        }
         for (label, path_value) in [
             ("signtool_path", self.signtool_path.as_deref()),
             ("android_sdk_root", self.android_sdk_root.as_deref()),
@@ -132,6 +152,54 @@ impl SigningProfile {
                 self.app_signing_passphrase_ref.as_deref(),
             ),
             SensitivityTier::StandardSecret => (None, None),
+        }
+    }
+
+    /// Return the configured human-readable display label matching `reference`, if any.
+    #[must_use]
+    pub fn label_for_reference(&self, reference: &str) -> Option<&str> {
+        let matches_slot = |configured: Option<&str>| {
+            configured
+                .is_some_and(|item| item == reference || same_op_vault_and_item(item, reference))
+        };
+        if matches_slot(self.service_update_pfx_ref.as_deref())
+            || matches_slot(self.service_update_passphrase_ref.as_deref())
+        {
+            return self.service_update_label.as_deref();
+        }
+        if matches_slot(self.app_signing_pfx_ref.as_deref())
+            || matches_slot(self.app_signing_passphrase_ref.as_deref())
+        {
+            return self.app_signing_label.as_deref();
+        }
+        if matches_slot(self.android_signing_keystore_ref.as_deref())
+            || matches_slot(self.android_signing_passphrase_ref.as_deref())
+        {
+            return self.android_signing_label.as_deref();
+        }
+        None
+    }
+
+    /// Non-destructively load `signing-profile.json` for approval dialog display labels.
+    #[must_use]
+    pub fn load_for_dialog() -> Option<Self> {
+        AppHome::resolve()
+            .ok()
+            .and_then(|home| Self::load_for_dialog_in(&home))
+    }
+
+    /// Non-destructively load `signing-profile.json` from an explicit `AppHome`.
+    #[must_use]
+    pub fn load_for_dialog_in(home: &AppHome) -> Option<Self> {
+        match Self::load_optional(home) {
+            Ok(profile) => profile,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "Could not load signing-profile.json for dialog display labels"
+                );
+                None
+            }
         }
     }
 
@@ -230,6 +298,18 @@ impl SigningProfile {
     }
 }
 
+fn op_vault_and_item_prefix(reference: &str) -> Option<(&str, &str)> {
+    let rest = reference.strip_prefix("op://")?;
+    let mut parts = rest.splitn(3, '/');
+    let vault = parts.next()?;
+    let item = parts.next()?;
+    (!vault.is_empty() && !item.is_empty()).then_some((vault, item))
+}
+
+fn same_op_vault_and_item(left: &str, right: &str) -> bool {
+    op_vault_and_item_prefix(left).is_some_and(|pair| Some(pair) == op_vault_and_item_prefix(right))
+}
+
 fn validate_op_ref(reference: &str) -> eyre::Result<()> {
     eyre::ensure!(
         !reference.is_empty()
@@ -263,9 +343,11 @@ mod tests {
                 "op://Synthetic/ServiceUpdate/pfx_passphrase".into(),
             ),
             service_update_thumbprint_sha256: Some("A".repeat(64)),
+            service_update_label: Some("teamy-software / Teamy Service Update Signing".into()),
             app_signing_pfx_ref: Some("op://Synthetic/AppSigning/pfx_base64".into()),
             app_signing_passphrase_ref: Some("op://Synthetic/AppSigning/pfx_passphrase".into()),
             app_signing_thumbprint_sha256: Some("B".repeat(64)),
+            app_signing_label: Some("teamy-software / Teamy App & Script Signing".into()),
             timestamp_url: Some("https://timestamp.example.invalid/rfc3161".into()),
             signtool_path: Some(r"C:\Program Files (x86)\Windows Kits\10\bin\signtool.exe".into()),
             android_signing_keystore_ref: Some(
@@ -276,6 +358,9 @@ mod tests {
             ),
             android_signing_alias: Some("teamy-broker-release".into()),
             android_signing_cert_sha256: Some("C".repeat(64)),
+            android_signing_label: Some(
+                "teamy-software / Teamy Broker Android Release Signing".into(),
+            ),
             android_sdk_root: Some(r"C:\Tools\Android\Sdk".into()),
             java_bin: Some(r"C:\Tools\Jdk\bin".into()),
         };
@@ -286,13 +371,32 @@ mod tests {
             SigningProfile::load_optional(&home).unwrap(),
             Some(profile.clone())
         );
+        assert_eq!(
+            profile.label_for_reference("op://Synthetic/ServiceUpdate/pfx_base64"),
+            Some("teamy-software / Teamy Service Update Signing")
+        );
+        assert_eq!(
+            profile.label_for_reference("op://Synthetic/AppSigning/pfx_base64"),
+            Some("teamy-software / Teamy App & Script Signing")
+        );
+        assert_eq!(
+            profile.label_for_reference("op://Synthetic/AndroidSigning/keystore_base64"),
+            Some("teamy-software / Teamy Broker Android Release Signing")
+        );
+        assert_eq!(
+            profile.label_for_reference("op://Synthetic/Other/token"),
+            None
+        );
 
-        // Existing v1 profiles without Android fields still deserialize cleanly.
+        // Existing v1 profiles without Android or display-label fields still deserialize cleanly.
         let legacy_v1 = r#"{"schema_version":1,"account":"synthetic-account","app_signing_pfx_ref":"op://Synthetic/AppSigning/pfx_base64"}"#;
         let parsed_legacy = SigningProfile::parse_json(legacy_v1).unwrap();
         assert_eq!(parsed_legacy.account.as_deref(), Some("synthetic-account"));
         assert_eq!(parsed_legacy.android_signing_keystore_ref, None);
         assert_eq!(parsed_legacy.android_signing_alias, None);
+        assert_eq!(parsed_legacy.service_update_label, None);
+        assert_eq!(parsed_legacy.app_signing_label, None);
+        assert_eq!(parsed_legacy.android_signing_label, None);
 
         let (t1_pfx, t1_pass) = profile.refs_for_tier(SensitivityTier::PrivilegedServiceUpdate);
         assert_eq!(t1_pfx, Some("op://Synthetic/ServiceUpdate/pfx_base64"));

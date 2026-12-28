@@ -1,5 +1,6 @@
 use super::cancel_guard::CancelGuard;
 use super::engine::Engine;
+use crate::platform::caller_process_tree::CallerProcessTree;
 use crate::protocol::APPROVAL_PREVIEW_CAPABILITY;
 use crate::protocol::FailureKind;
 use crate::protocol::Hello;
@@ -23,9 +24,10 @@ pub(super) async fn execute(
         "preview capability not negotiated"
     );
     let pid = super::server::peer_pid(pipe)?;
+    let caller_tree = CallerProcessTree::capture(pid);
     let cancel = Arc::new(AtomicBool::new(false));
     let _guard = CancelGuard(Arc::clone(&cancel));
-    let preview = engine.approval_preview(pid, cancel);
+    let preview = engine.approval_preview_with_caller(pid, caller_tree, cancel);
     let result = tokio::select! {result=preview=>result,_=pipe.read_u8()=>return Ok(())};
     time::timeout(Duration::from_secs(5), async {
         match result {

@@ -1,3 +1,4 @@
+use crate::platform::caller_process_tree::CallerProcessTree;
 use crate::protocol::FailureKind;
 use crate::protocol::Hello;
 use crate::protocol::Response;
@@ -28,9 +29,10 @@ pub(super) async fn execute(
         return wire::write(pipe, &Response::failure(FailureKind::RequestFailed)).await;
     }
     let pid = super::server::peer_pid(pipe)?;
+    let caller_tree = CallerProcessTree::capture(pid);
     let cancel = Arc::new(AtomicBool::new(false));
     let _guard = super::cancel_guard::CancelGuard(Arc::clone(&cancel));
-    let signing = engine.sign_artifact(sign_request, pid, cancel);
+    let signing = engine.sign_artifact_with_caller(sign_request, pid, caller_tree, cancel);
     // Client EOF, request timeout, or shutdown drops the future and cancels pending work.
     let outcome = tokio::select! {
         result = time::timeout(Duration::from_secs(185), signing) => {

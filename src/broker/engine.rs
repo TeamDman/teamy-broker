@@ -13,6 +13,7 @@ use super::signing::SignToolArtifactSigner;
 use super::storage::Storage;
 use super::work_kind::WorkKind;
 use crate::paths::AppHome;
+use crate::platform::caller_process_tree::CallerProcessTree;
 use crate::protocol::AcquireRequest;
 use crate::protocol::ApprovalPreviewDisposition;
 use crate::protocol::ApprovalPreviewResult;
@@ -155,11 +156,25 @@ impl Engine {
         pid: u32,
         cancel: Arc<AtomicBool>,
     ) -> eyre::Result<Grant> {
+        self.acquire_with_caller(request, pid, CallerProcessTree::capture(pid), cancel)
+            .await
+    }
+    /// Acquire an exact-use lease using an ancestry tree captured at request arrival.
+    /// # Errors
+    /// Rejects invalid requests, denial, cancellation, expiry and provider/storage failures.
+    pub async fn acquire_with_caller(
+        &self,
+        request: AcquireRequest,
+        pid: u32,
+        caller_tree: CallerProcessTree,
+        cancel: Arc<AtomicBool>,
+    ) -> eyre::Result<Grant> {
         eyre::ensure!(
             request != super::synthetic_credential_fixture::request(),
             "typed fixture acquisition required"
         );
-        self.acquire_inner(request, pid, cancel, None).await
+        self.acquire_inner(request, pid, caller_tree, cancel, None)
+            .await
     }
     /// # Errors
     /// Requires one exact live fixture grant; no cache lookup, fallback approval or live provider.
@@ -167,6 +182,18 @@ impl Engine {
         &self,
         request: AcquireRequest,
         pid: u32,
+        cancel: Arc<AtomicBool>,
+    ) -> eyre::Result<Grant> {
+        self.acquire_fixture_with_caller(request, pid, CallerProcessTree::capture(pid), cancel)
+            .await
+    }
+    /// # Errors
+    /// Requires one exact live fixture grant; no cache lookup, fallback approval or live provider.
+    pub async fn acquire_fixture_with_caller(
+        &self,
+        request: AcquireRequest,
+        pid: u32,
+        caller_tree: CallerProcessTree,
         cancel: Arc<AtomicBool>,
     ) -> eyre::Result<Grant> {
         super::synthetic_credential_fixture::validate(&request)?;
@@ -183,13 +210,14 @@ impl Engine {
         };
         #[cfg(not(test))]
         let controller = super::phone::Controller::resident()?;
-        self.acquire_inner(request, pid, cancel, Some(&controller))
+        self.acquire_inner(request, pid, caller_tree, cancel, Some(&controller))
             .await
     }
     async fn acquire_inner(
         &self,
         request: AcquireRequest,
         pid: u32,
+        caller_tree: CallerProcessTree,
         cancel: Arc<AtomicBool>,
         fixture: Option<&Arc<super::phone::Controller>>,
     ) -> eyre::Result<Grant> {
@@ -243,6 +271,7 @@ impl Engine {
             .resolve_fixture_or_interactive(
                 &request,
                 pid,
+                caller_tree,
                 Arc::clone(&cancel),
                 &request_work,
                 fixture_grant.as_ref(),
@@ -381,6 +410,23 @@ impl Engine {
         pid: u32,
         cancel: Arc<AtomicBool>,
     ) -> eyre::Result<SignArtifactResult> {
+        self.sign_artifact_with_caller(request, pid, CallerProcessTree::capture(pid), cancel)
+            .await
+    }
+
+    /// Execute a broker-internal Authenticode signing request using an ancestry tree captured at arrival.
+    ///
+    /// # Errors
+    /// Rejects invalid metadata, `StandardSecret`, denied/timed-out/cancelled approval,
+    /// durations outside the tier's closed preset set or configured cap, upstream read failures,
+    /// or signer verification failures.
+    pub async fn sign_artifact_with_caller(
+        &self,
+        request: SignArtifactRequest,
+        pid: u32,
+        caller_tree: CallerProcessTree,
+        cancel: Arc<AtomicBool>,
+    ) -> eyre::Result<SignArtifactResult> {
         request.validate()?;
         let request_work = self.activity.request()?;
         let queued = request_work.phase(WorkKind::Queued);
@@ -411,7 +457,13 @@ impl Engine {
         }
 
         let approved = self
-            .resolve_signing_approval(&request, pid, Arc::clone(&cancel), &request_work)
+            .resolve_signing_approval(
+                &request,
+                pid,
+                caller_tree,
+                Arc::clone(&cancel),
+                &request_work,
+            )
             .await?;
         self.ensure_not_cancelled(&approved, &cancel, epoch)?;
 
@@ -440,35 +492,16 @@ impl Engine {
             .map_err(|_redacted| FailureKind::RequestFailed)?;
 
         let grant_expires_unix_ms = if effective_duration.is_remembered() {
-            let approved_at = wire::unix_ms()?;
-            let tick = Instant::now();
-            if !cancel.load(Ordering::SeqCst)
-                && !self.stopping.load(Ordering::SeqCst)
-                && epoch == self.storage.epoch.load(Ordering::SeqCst)
-            {
-                let remembered =
-                    RememberedGrant::new(scope.clone(), effective_duration, approved_at)?;
-                let expires_unix_ms = remembered.expires_unix_ms;
-                let grants = Arc::clone(&self.grants);
-                let persist_now = wire::unix_ms()?;
-                task::spawn_blocking(move || grants.record(remembered, persist_now))
-                    .await
-                    .map_err(|_join| FailureKind::CachePublishFailed)?
-                    .map_err(|_persist| FailureKind::CachePublishFailed)?;
-                let cached = CachedSigningMaterial::new(
-                    scope,
-                    request.passphrase_secret_ref.clone(),
-                    pfx_base64,
-                    passphrase,
-                    expires_unix_ms,
-                    tick,
-                    effective_duration.consent_duration(),
-                )?;
-                self.cache_signing_material(cached).await;
-                Some(expires_unix_ms)
-            } else {
-                None
-            }
+            self.persist_remembered_signing_grant(
+                scope,
+                &request.passphrase_secret_ref,
+                pfx_base64,
+                passphrase,
+                effective_duration,
+                &cancel,
+                epoch,
+            )
+            .await?
         } else {
             // Single-use signing: never cache key material and never persist a remembered grant.
             drop(pfx_base64);
@@ -484,6 +517,49 @@ impl Engine {
             used_remembered_grant: false,
             grant_expires_unix_ms,
         })
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Persists remembered signing grant and caches validated signing material in one step"
+    )]
+    async fn persist_remembered_signing_grant(
+        &self,
+        scope: AcquireRequest,
+        passphrase_secret_ref: &str,
+        pfx_base64: zeroize::Zeroizing<Vec<u8>>,
+        passphrase: zeroize::Zeroizing<Vec<u8>>,
+        effective_duration: ApprovalDuration,
+        cancel: &Arc<AtomicBool>,
+        epoch: u64,
+    ) -> eyre::Result<Option<u64>> {
+        if cancel.load(Ordering::SeqCst)
+            || self.stopping.load(Ordering::SeqCst)
+            || epoch != self.storage.epoch.load(Ordering::SeqCst)
+        {
+            return Ok(None);
+        }
+        let approved_at = wire::unix_ms()?;
+        let tick = Instant::now();
+        let remembered = RememberedGrant::new(scope.clone(), effective_duration, approved_at)?;
+        let expires_unix_ms = remembered.expires_unix_ms;
+        let grants = Arc::clone(&self.grants);
+        let persist_now = wire::unix_ms()?;
+        task::spawn_blocking(move || grants.record(remembered, persist_now))
+            .await
+            .map_err(|_join| FailureKind::CachePublishFailed)?
+            .map_err(|_persist| FailureKind::CachePublishFailed)?;
+        let cached = CachedSigningMaterial::new(
+            scope,
+            passphrase_secret_ref.to_owned(),
+            pfx_base64,
+            passphrase,
+            expires_unix_ms,
+            tick,
+            effective_duration.consent_duration(),
+        )?;
+        self.cache_signing_material(cached).await;
+        Ok(Some(expires_unix_ms))
     }
 
     async fn sign_with_remembered_grant(
@@ -603,14 +679,16 @@ impl Engine {
         &self,
         request: &SignArtifactRequest,
         pid: u32,
+        caller_tree: CallerProcessTree,
         cancel: Arc<AtomicBool>,
         request_work: &super::work_guard::WorkGuard,
     ) -> eyre::Result<ApprovalDecision> {
         let approved = time::timeout(
             Duration::from_secs(65),
-            self.approval.signing_decision(
+            self.approval.signing_decision_with_caller(
                 request,
                 pid,
+                caller_tree,
                 Arc::clone(&cancel),
                 request_work.phase(WorkKind::Approval),
             ),
@@ -636,20 +714,22 @@ impl Engine {
         &self,
         request: &AcquireRequest,
         pid: u32,
+        caller_tree: CallerProcessTree,
         cancel: Arc<AtomicBool>,
         request_work: &super::work_guard::WorkGuard,
         fixture_grant: Option<&Arc<super::credential_grant::CredentialGrant>>,
     ) -> eyre::Result<ApprovalDecision> {
         let Some(grant) = fixture_grant else {
             return self
-                .resolve_approval(request, pid, cancel, request_work)
+                .resolve_approval(request, pid, caller_tree, cancel, request_work)
                 .await;
         };
         let approved = time::timeout(
             Duration::from_secs(65),
-            self.approval.fixture_decision(
+            self.approval.fixture_decision_with_caller(
                 request,
                 pid,
+                caller_tree,
                 cancel,
                 request_work.phase(WorkKind::Approval),
                 Arc::clone(grant),
@@ -768,14 +848,16 @@ impl Engine {
         &self,
         request: &AcquireRequest,
         pid: u32,
+        caller_tree: CallerProcessTree,
         cancel: Arc<AtomicBool>,
         request_work: &super::work_guard::WorkGuard,
     ) -> eyre::Result<super::approval_decision::ApprovalDecision> {
         let approved = time::timeout(
             Duration::from_secs(65),
-            self.approval.decision(
+            self.approval.decision_with_caller(
                 request,
                 pid,
+                caller_tree,
                 Arc::clone(&cancel),
                 request_work.phase(super::work_kind::WorkKind::Approval),
             ),
@@ -853,6 +935,18 @@ impl Engine {
         pid: u32,
         cancel: Arc<AtomicBool>,
     ) -> eyre::Result<ApprovalPreviewResult> {
+        self.approval_preview_with_caller(pid, CallerProcessTree::capture(pid), cancel)
+            .await
+    }
+    /// Preview only the resident approval UI using an ancestry tree captured at request arrival.
+    /// # Errors
+    /// Fails on busy/stopping state, cancellation, timeout or unavailable preview implementation.
+    pub async fn approval_preview_with_caller(
+        &self,
+        pid: u32,
+        caller_tree: CallerProcessTree,
+        cancel: Arc<AtomicBool>,
+    ) -> eyre::Result<ApprovalPreviewResult> {
         let request_work = self.activity.request()?;
         let _gate = self
             .gate
@@ -870,8 +964,9 @@ impl Engine {
         );
         let result = time::timeout(
             Duration::from_secs(65),
-            self.approval.preview(
+            self.approval.preview_with_caller(
                 pid,
+                caller_tree,
                 Arc::clone(&cancel),
                 request_work.phase(super::work_kind::WorkKind::Approval),
             ),

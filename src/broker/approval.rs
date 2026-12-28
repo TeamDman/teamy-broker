@@ -1,3 +1,4 @@
+use crate::platform::caller_process_tree::CallerProcessTree;
 use crate::protocol::AcquireRequest;
 use crate::protocol::ApprovalPreviewResult;
 use crate::protocol::FailureKind;
@@ -13,6 +14,15 @@ pub trait Approval: Send + Sync {
         _work: super::work_guard::WorkGuard,
     ) -> Pin<Box<dyn Future<Output = eyre::Result<ApprovalPreviewResult>> + Send + 'a>> {
         Box::pin(async { Err(FailureKind::ApprovalUnavailable.into()) })
+    }
+    fn preview_with_caller<'a>(
+        &'a self,
+        pid: u32,
+        _caller_tree: CallerProcessTree,
+        cancel: Arc<AtomicBool>,
+        work: super::work_guard::WorkGuard,
+    ) -> Pin<Box<dyn Future<Output = eyre::Result<ApprovalPreviewResult>> + Send + 'a>> {
+        self.preview(pid, cancel, work)
     }
     fn decision<'a>(
         &'a self,
@@ -37,6 +47,22 @@ pub trait Approval: Send + Sync {
             })
         })
     }
+    fn decision_with_caller<'a>(
+        &'a self,
+        request: &'a AcquireRequest,
+        pid: u32,
+        _caller_tree: CallerProcessTree,
+        cancel: Arc<AtomicBool>,
+        work: super::work_guard::WorkGuard,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = eyre::Result<super::approval_decision::ApprovalDecision>>
+                + Send
+                + 'a,
+        >,
+    > {
+        self.decision(request, pid, cancel, work)
+    }
     fn signing_decision<'a>(
         &'a self,
         request: &'a SignArtifactRequest,
@@ -55,6 +81,22 @@ pub trait Approval: Send + Sync {
             self.decision(&scope, pid, cancel, work).await
         })
     }
+    fn signing_decision_with_caller<'a>(
+        &'a self,
+        request: &'a SignArtifactRequest,
+        pid: u32,
+        _caller_tree: CallerProcessTree,
+        cancel: Arc<AtomicBool>,
+        work: super::work_guard::WorkGuard,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = eyre::Result<super::approval_decision::ApprovalDecision>>
+                + Send
+                + 'a,
+        >,
+    > {
+        self.signing_decision(request, pid, cancel, work)
+    }
     fn fixture_decision<'a>(
         &'a self,
         _request: &'a AcquireRequest,
@@ -70,6 +112,23 @@ pub trait Approval: Send + Sync {
         >,
     > {
         Box::pin(async { Err(FailureKind::ApprovalUnavailable.into()) })
+    }
+    fn fixture_decision_with_caller<'a>(
+        &'a self,
+        request: &'a AcquireRequest,
+        pid: u32,
+        _caller_tree: CallerProcessTree,
+        cancel: Arc<AtomicBool>,
+        work: super::work_guard::WorkGuard,
+        grant: Arc<super::credential_grant::CredentialGrant>,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = eyre::Result<super::approval_decision::ApprovalDecision>>
+                + Send
+                + 'a,
+        >,
+    > {
+        self.fixture_decision(request, pid, cancel, work, grant)
     }
     fn approve<'a>(
         &'a self,

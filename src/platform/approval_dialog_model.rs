@@ -50,8 +50,26 @@ impl ApprovalDialogMode {
 pub(crate) struct ApprovalMetadataRow {
     pub label: String,
     pub value: String,
+    /// Optional masked/compact default text shown before the user toggles `Show`.
+    pub masked_value: Option<String>,
     pub monospace: bool,
     pub emphasize: bool,
+}
+
+impl ApprovalMetadataRow {
+    #[must_use]
+    pub const fn is_revealable(&self) -> bool {
+        self.masked_value.is_some()
+    }
+
+    #[must_use]
+    pub fn display_text(&self, revealed: bool) -> &str {
+        if revealed {
+            &self.value
+        } else {
+            self.masked_value.as_deref().unwrap_or(&self.value)
+        }
+    }
 }
 
 /// Severity tone for an inline dynamic status message.
@@ -100,6 +118,7 @@ impl ApprovalButtonKind {
 /// Keyboard focus target inside the custom approval window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FocusTarget {
+    RowReveal(usize),
     DurationSelector,
     SecretInput,
     Button(ApprovalButtonKind),
@@ -180,6 +199,9 @@ pub(crate) struct DialogUiState {
     pub duration_options: Vec<ApprovalDuration>,
     pub selected_duration: ApprovalDuration,
     pub hovered_duration: Option<ApprovalDuration>,
+    pub revealed_rows: Vec<bool>,
+    pub revealable_rows: Vec<usize>,
+    pub hovered_reveal: Option<usize>,
     pub has_secret_input: bool,
     pub focused: FocusTarget,
     pub hovered: Option<ApprovalButtonKind>,
@@ -205,6 +227,12 @@ impl DialogUiState {
     pub fn new(spec: &ApprovalDialogSpec, has_secret_input: bool) -> Self {
         let supply_ready = spec.show_supply_section && has_secret_input;
         let show_duration = spec.show_duration_selector();
+        let revealable_rows = spec
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| row.is_revealable().then_some(index))
+            .collect();
         Self {
             button_enabled: [true, supply_ready, true],
             duration_selector_enabled: show_duration,
@@ -216,6 +244,9 @@ impl DialogUiState {
             // Always defaults strictly to Once15m so accidental confirmation never remembers consent.
             selected_duration: ApprovalDuration::Once15m,
             hovered_duration: None,
+            revealed_rows: vec![false; spec.rows.len()],
+            revealable_rows,
+            hovered_reveal: None,
             has_secret_input: supply_ready,
             // Denial is always the default keyboard target.
             focused: FocusTarget::Button(ApprovalButtonKind::Deny),
@@ -360,9 +391,31 @@ impl DialogUiState {
         }
     }
 
+    /// Whether metadata row `row_index` is currently revealed (`false` by default).
+    #[must_use]
+    pub fn is_row_revealed(&self, row_index: usize) -> bool {
+        self.revealed_rows.get(row_index).copied().unwrap_or(false)
+    }
+
+    /// Toggle masked vs revealed display for a revealable row, returning whether the row changed.
+    pub fn toggle_row_reveal(&mut self, row_index: usize) -> bool {
+        if !self.revealable_rows.contains(&row_index) {
+            return false;
+        }
+        if let Some(slot) = self.revealed_rows.get_mut(row_index) {
+            *slot = !*slot;
+            true
+        } else {
+            false
+        }
+    }
+
     #[must_use]
     pub fn focus_ring_order(&self) -> Vec<FocusTarget> {
-        let mut order = Vec::with_capacity(5);
+        let mut order = Vec::with_capacity(self.revealable_rows.len() + 5);
+        for &row_index in &self.revealable_rows {
+            order.push(FocusTarget::RowReveal(row_index));
+        }
         if self.is_duration_selector_enabled() {
             order.push(FocusTarget::DurationSelector);
         }
@@ -506,6 +559,7 @@ mod tests {
             rows: vec![ApprovalMetadataRow {
                 label: "Account".into(),
                 value: "synthetic".into(),
+                masked_value: None,
                 monospace: true,
                 emphasize: false,
             }],
@@ -766,5 +820,48 @@ mod tests {
         state.remaining_us = 0;
         assert_eq!(state.countdown_seconds(), 0);
         assert_eq!(state.progress_subpixel(600), (0, 0));
+    }
+
+    #[test]
+    fn revealable_rows_start_masked_toggle_cleanly_and_join_focus_ring() {
+        let mut spec = sample_spec(false);
+        spec.rows = vec![
+            ApprovalMetadataRow {
+                label: "App".into(),
+                value: "synthetic-app".into(),
+                masked_value: None,
+                monospace: false,
+                emphasize: true,
+            },
+            ApprovalMetadataRow {
+                label: "Account".into(),
+                value: "synthetic-account-id".into(),
+                masked_value: Some("Hidden (1Password account)".into()),
+                monospace: true,
+                emphasize: false,
+            },
+        ];
+
+        let mut state = DialogUiState::new(&spec, false);
+        assert_eq!(state.focused, FocusTarget::Button(ApprovalButtonKind::Deny));
+        assert!(!state.is_row_revealed(1));
+        assert_eq!(
+            spec.rows[1].display_text(state.is_row_revealed(1)),
+            "Hidden (1Password account)"
+        );
+        // Non-revealable row ignores toggle.
+        assert!(!state.toggle_row_reveal(0));
+        // Revealable row flips between masked and unmasked cleanly.
+        assert!(state.toggle_row_reveal(1));
+        assert!(state.is_row_revealed(1));
+        assert_eq!(
+            spec.rows[1].display_text(state.is_row_revealed(1)),
+            "synthetic-account-id"
+        );
+        assert!(state.toggle_row_reveal(1));
+        assert!(!state.is_row_revealed(1));
+        // RowReveal stays reachable via Tab even while action buttons are still cooling down.
+        assert_eq!(state.focus_ring_order(), vec![FocusTarget::RowReveal(1)]);
+        assert_eq!(state.advance_focus(false), FocusTarget::RowReveal(1));
     }
 }

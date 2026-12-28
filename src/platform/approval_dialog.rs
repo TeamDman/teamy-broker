@@ -522,6 +522,23 @@ fn handle_timer(hwnd: HWND, runtime: &WindowRuntime<'_>) {
     }
 }
 
+fn toggle_row_reveal_and_relayout(hwnd: HWND, runtime: &WindowRuntime<'_>, row_index: usize) {
+    let height_changed = {
+        let mut state = runtime.inner.borrow_mut();
+        if !state.ui.toggle_row_reveal(row_index) {
+            return;
+        }
+        let prev_height = state.layout.client_height;
+        let dpi = state.layout.dpi;
+        state.layout = WindowLayout::compute(runtime.spec, &state.ui, dpi, &state.fonts);
+        state.layout.client_height != prev_height
+    };
+    if height_changed {
+        sync_window_geometry_to_layout(hwnd, runtime, false);
+    }
+    invalidate(hwnd);
+}
+
 fn sync_hover_from_cursor(hwnd: HWND, runtime: &WindowRuntime<'_>) -> bool {
     let mut cursor = POINT { x: 0, y: 0 };
     // SAFETY: reads current desktop cursor coordinates.
@@ -542,9 +559,11 @@ fn sync_hover_from_cursor(hwnd: HWND, runtime: &WindowRuntime<'_>) -> bool {
         .is_duration_selector_enabled()
         .then(|| state.layout.hit_test_duration_pill(cursor.x, cursor.y))
         .flatten();
+    let hovered_reveal = state.layout.hit_test_row_reveal(cursor.x, cursor.y);
     state.ui.hovered = hovered;
     state.ui.hovered_duration = hovered_duration;
-    hovered.is_some() || hovered_duration.is_some()
+    state.ui.hovered_reveal = hovered_reveal;
+    hovered.is_some() || hovered_duration.is_some() || hovered_reveal.is_some()
 }
 
 fn handle_dpi_changed(hwnd: HWND, runtime: &WindowRuntime<'_>, wparam: WPARAM, lparam: LPARAM) {
@@ -633,10 +652,13 @@ fn handle_mouse_move(hwnd: HWND, runtime: &WindowRuntime<'_>, lparam: LPARAM) {
             .is_duration_selector_enabled()
             .then(|| state.layout.hit_test_duration_pill(x, y))
             .flatten();
-        let changed =
-            state.ui.hovered != next_hover || state.ui.hovered_duration != next_duration_hover;
+        let next_reveal_hover = state.layout.hit_test_row_reveal(x, y);
+        let changed = state.ui.hovered != next_hover
+            || state.ui.hovered_duration != next_duration_hover
+            || state.ui.hovered_reveal != next_reveal_hover;
         state.ui.hovered = next_hover;
         state.ui.hovered_duration = next_duration_hover;
+        state.ui.hovered_reveal = next_reveal_hover;
         let start = !state.tracking_mouse;
         state.tracking_mouse = true;
         (changed, start)
@@ -658,30 +680,39 @@ fn handle_mouse_move(hwnd: HWND, runtime: &WindowRuntime<'_>, lparam: LPARAM) {
 
 fn handle_mouse_down(hwnd: HWND, runtime: &WindowRuntime<'_>, lparam: LPARAM) {
     let (x, y) = point_from_lparam(lparam);
-    let (hit_button, hit_duration) = {
+    let (hit_button, hit_duration, hit_reveal) = {
         let mut state = runtime.inner.borrow_mut();
-        let pill = state
-            .ui
-            .is_duration_selector_enabled()
-            .then(|| state.layout.hit_test_duration_pill(x, y))
-            .flatten();
-        if let Some(duration) = pill {
-            let _ = state.ui.select_duration(duration);
-            state.ui.focused = FocusTarget::DurationSelector;
-            (None, true)
+        if let Some(row_index) = state.layout.hit_test_row_reveal(x, y) {
+            state.ui.focused = FocusTarget::RowReveal(row_index);
+            (None, false, Some(row_index))
         } else {
-            let hit = state
-                .layout
-                .hit_test_button(x, y)
-                .filter(|kind| state.ui.is_button_enabled(*kind));
-            if let Some(kind) = hit {
-                state.ui.pressed = Some(kind);
-                state.ui.focused = FocusTarget::Button(kind);
+            let pill = state
+                .ui
+                .is_duration_selector_enabled()
+                .then(|| state.layout.hit_test_duration_pill(x, y))
+                .flatten();
+            if let Some(duration) = pill {
+                let _ = state.ui.select_duration(duration);
+                state.ui.focused = FocusTarget::DurationSelector;
+                (None, true, None)
+            } else {
+                let hit = state
+                    .layout
+                    .hit_test_button(x, y)
+                    .filter(|kind| state.ui.is_button_enabled(*kind));
+                if let Some(kind) = hit {
+                    state.ui.pressed = Some(kind);
+                    state.ui.focused = FocusTarget::Button(kind);
+                }
+                (hit, false, None)
             }
-            (hit, false)
         }
     };
-    if hit_duration {
+    if let Some(row_index) = hit_reveal {
+        // SAFETY: keeps keyboard focus on our owned window when toggling an inline Show/Hide pill.
+        unsafe { SetFocus(hwnd) };
+        toggle_row_reveal_and_relayout(hwnd, runtime, row_index);
+    } else if hit_duration {
         // SAFETY: keeps keyboard focus on our owned window when selecting a consent duration pill.
         unsafe { SetFocus(hwnd) };
         invalidate(hwnd);
@@ -726,6 +757,7 @@ fn handle_set_cursor(runtime: &WindowRuntime<'_>, lparam: LPARAM) -> bool {
             .hovered
             .is_some_and(|kind| state.ui.is_button_enabled(kind))
             || (state.ui.is_duration_selector_enabled() && state.ui.hovered_duration.is_some())
+            || state.ui.hovered_reveal.is_some()
     };
     let cursor_id = if over_enabled { IDC_HAND } else { IDC_ARROW };
     // SAFETY: loads standard system arrow/hand cursor.
@@ -834,6 +866,7 @@ unsafe extern "system" fn wnd_proc(
                 state.tracking_mouse = false;
                 state.ui.hovered.take().is_some()
                     || state.ui.hovered_duration.take().is_some()
+                    || state.ui.hovered_reveal.take().is_some()
                     || state.ui.pressed.take().is_some()
             };
             if changed {
@@ -894,6 +927,9 @@ fn handle_modal_keydown(hwnd: HWND, runtime: &WindowRuntime<'_>, msg: &MSG) -> b
         }
         let target = runtime.inner.borrow().ui.focused;
         match target {
+            FocusTarget::RowReveal(row_index) => {
+                toggle_row_reveal_and_relayout(hwnd, runtime, row_index);
+            }
             FocusTarget::DurationSelector => {
                 // Deliberately ignore Enter while choosing a duration so selection never triggers consent.
             }
@@ -904,6 +940,12 @@ fn handle_modal_keydown(hwnd: HWND, runtime: &WindowRuntime<'_>, msg: &MSG) -> b
     }
     if msg.hwnd == hwnd && vk == VK_SPACE {
         let target = runtime.inner.borrow().ui.focused;
+        if let FocusTarget::RowReveal(row_index) = target {
+            if !is_repeat {
+                toggle_row_reveal_and_relayout(hwnd, runtime, row_index);
+            }
+            return true;
+        }
         if let FocusTarget::Button(kind) = target {
             if !is_repeat {
                 activate_button(hwnd, runtime, kind);
@@ -951,7 +993,7 @@ fn focus_target(hwnd: HWND, runtime: &WindowRuntime<'_>, target: FocusTarget) {
                 unsafe { SetFocus(edit as HWND) };
             }
         }
-        FocusTarget::DurationSelector | FocusTarget::Button(_) => {
+        FocusTarget::RowReveal(_) | FocusTarget::DurationSelector | FocusTarget::Button(_) => {
             // SAFETY: returns focus to our owned top-level approval window.
             unsafe { SetFocus(hwnd) };
         }

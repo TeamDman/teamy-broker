@@ -27,6 +27,7 @@ pub mod lease_id;
 pub mod native_approval;
 pub mod native_storage;
 pub mod one_password;
+pub mod op_display_names;
 pub mod pairing_attempt_id;
 pub mod persistence;
 pub mod phone;

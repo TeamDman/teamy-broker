@@ -3,6 +3,7 @@ use super::grants::ApprovalDuration;
 use super::preferences::UserPreferences;
 use super::shared_preview::SharedPreview;
 use super::shared_preview::SharedPreviewHub;
+use crate::platform::caller_process_tree::CallerProcessTree;
 use crate::platform::fullscreen_guard;
 use crate::platform::fullscreen_guard::FullscreenGameState;
 use crate::platform::native_approval;
@@ -30,9 +31,30 @@ pub fn approve(
     work: super::work_guard::WorkGuard,
     grant: &Arc<super::credential_grant::CredentialGrant>,
 ) -> eyre::Result<super::approval_decision::ApprovalDecision> {
+    approve_with_caller(
+        request,
+        pid,
+        CallerProcessTree::capture(pid),
+        cancel,
+        work,
+        grant,
+    )
+}
+
+/// # Errors
+/// Rejects invalid metadata, unavailable state, cancellation or expiry.
+pub fn approve_with_caller(
+    request: AcquireRequest,
+    pid: u32,
+    caller_tree: CallerProcessTree,
+    cancel: Arc<AtomicBool>,
+    work: super::work_guard::WorkGuard,
+    grant: &Arc<super::credential_grant::CredentialGrant>,
+) -> eyre::Result<super::approval_decision::ApprovalDecision> {
     approve_with_fullscreen_state(
         request,
         pid,
+        caller_tree,
         cancel,
         work,
         grant,
@@ -41,9 +63,14 @@ pub fn approve(
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Explicitly injects caller ancestry, preferences, and fullscreen state for deterministic testing"
+)]
 pub(crate) fn approve_with_fullscreen_state(
     request: AcquireRequest,
     pid: u32,
+    caller_tree: CallerProcessTree,
     cancel: Arc<AtomicBool>,
     work: super::work_guard::WorkGuard,
     grant: &Arc<super::credential_grant::CredentialGrant>,
@@ -74,9 +101,10 @@ pub(crate) fn approve_with_fullscreen_state(
     let shared = grant.begin(request.clone(), pid, Arc::clone(&cancel))?;
     let native = Arc::clone(&shared);
     task::spawn_blocking(move || {
-        match native_approval::credential_shared(
+        match native_approval::credential_shared_with_caller(
             &request,
             pid,
+            &caller_tree,
             &cancel,
             Some(work),
             Arc::clone(&native),

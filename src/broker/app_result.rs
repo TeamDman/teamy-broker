@@ -44,7 +44,7 @@ pub enum AppResult {
     PhoneCosignManifest(PhoneCosignManifestReport),
     PhoneConfig(PhoneConfigReport),
     Preferences(PreferencesReport),
-    SigningProfile(SigningProfileReport),
+    SigningProfile(Box<SigningProfileReport>),
     SignArtifact(SignCommandReport),
     PairingInspection(PairingInspection),
     PairingConfirmation(PairingConfirmationResult),
