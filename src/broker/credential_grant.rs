@@ -1,3 +1,4 @@
+use crate::broker::preferences::UserPreferences;
 use crate::protocol::AcquireRequest;
 use crate::protocol::SensitivityTier;
 use crate::protocol::credential_context::CredentialContext;
@@ -13,6 +14,20 @@ pub struct CredentialGrant {
     pub(crate) synthetic_fixture: bool,
 }
 impl CredentialGrant {
+    #[must_use]
+    pub(crate) fn phone_connected(&self) -> bool {
+        self.controller
+            .upgrade()
+            .is_some_and(|controller| controller.is_connected())
+    }
+    #[must_use]
+    pub(crate) fn effective_preferences(&self) -> UserPreferences {
+        self.controller
+            .upgrade()
+            .map_or_else(UserPreferences::load_for_dialog, |controller| {
+                controller.effective_preferences()
+            })
+    }
     pub(crate) fn with_valid<T>(
         &self,
         action: impl FnOnce() -> eyre::Result<T>,

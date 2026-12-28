@@ -1,4 +1,6 @@
 use super::approval::Approval;
+use super::preferences::UserPreferences;
+use crate::platform::fullscreen_guard;
 use crate::platform::native_approval;
 use crate::protocol::AcquireRequest;
 use crate::protocol::ApprovalPreviewDisposition;
@@ -110,6 +112,33 @@ impl Approval for NativeApproval {
     ) -> Pin<Box<dyn Future<Output = eyre::Result<ApprovalPreviewResult>> + Send + 'a>> {
         Box::pin(async move {
             let _pending_work = work.phase(super::work_kind::WorkKind::Approval);
+            let preferences = UserPreferences::load_for_dialog();
+            let fullscreen_state = fullscreen_guard::detect_fullscreen_game();
+            if preferences.suppress_desktop_dialog_in_fullscreen && fullscreen_state.is_fullscreen()
+            {
+                let phone_available =
+                    super::phone::Controller::resident().is_ok_and(|c| c.is_connected());
+                tracing::info!(
+                    fullscreen_state = ?fullscreen_state,
+                    phone_available,
+                    "Suppressed desktop approval dialog during fullscreen application"
+                );
+                if !phone_available {
+                    return Err(FailureKind::ApprovalUnavailable.into());
+                }
+                let started_unix_ms = wire::unix_ms()?;
+                let shared = super::shared_preview::SharedPreviewHub::resident()
+                    .begin(Arc::clone(&cancel))?;
+                while shared.outcome().is_none() {
+                    time::sleep(Duration::from_millis(20)).await;
+                }
+                let disposition = shared.outcome().expect("resolved preview");
+                return native_approval::suppressed_preview_result(
+                    pid,
+                    started_unix_ms,
+                    disposition,
+                );
+            }
             let shared =
                 super::shared_preview::SharedPreviewHub::resident().begin(Arc::clone(&cancel))?;
             let request = Arc::clone(&shared);

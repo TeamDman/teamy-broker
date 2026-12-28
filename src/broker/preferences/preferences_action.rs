@@ -14,6 +14,7 @@ pub enum PreferencesAction {
         max_grant_duration_seconds: Option<MaxGrantDurationSeconds>,
         max_app_signing_grant_duration_seconds: Option<MaxAppSigningGrantDurationSeconds>,
         max_service_update_grant_duration_seconds: Option<MaxServiceUpdateGrantDurationSeconds>,
+        suppress_desktop_dialog_in_fullscreen: Option<bool>,
     },
     Reset(PreferencesResetScope),
     Validate,

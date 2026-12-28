@@ -24,15 +24,30 @@ pub const USER_PREFERENCES_SCHEMA_VERSION: u32 = UserPreferencesV1::SCHEMA_VERSI
 const MAX_USER_PREFERENCES_BYTES: usize = 4096;
 
 /// Non-secret per-user preferences stored in `AppHome`.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UserPreferences {
     pub approval_cooldowns: ApprovalCooldowns,
     pub max_grant_duration: MaxGrantDurationSeconds,
     pub max_app_signing_grant_duration: MaxAppSigningGrantDurationSeconds,
     pub max_service_update_grant_duration: MaxServiceUpdateGrantDurationSeconds,
+    pub suppress_desktop_dialog_in_fullscreen: bool,
+}
+
+impl Default for UserPreferences {
+    fn default() -> Self {
+        Self {
+            approval_cooldowns: ApprovalCooldowns::default(),
+            max_grant_duration: MaxGrantDurationSeconds::default(),
+            max_app_signing_grant_duration: MaxAppSigningGrantDurationSeconds::default(),
+            max_service_update_grant_duration: MaxServiceUpdateGrantDurationSeconds::default(),
+            suppress_desktop_dialog_in_fullscreen:
+                Self::DEFAULT_SUPPRESS_DESKTOP_DIALOG_IN_FULLSCREEN,
+        }
+    }
 }
 
 impl UserPreferences {
+    pub const DEFAULT_SUPPRESS_DESKTOP_DIALOG_IN_FULLSCREEN: bool = true;
     /// Configured maximum remembered grant duration in seconds for `tier`.
     #[must_use]
     pub const fn max_grant_duration_for_tier(self, tier: SensitivityTier) -> u64 {
@@ -215,6 +230,7 @@ mod tests {
             prefs.max_grant_duration_for_tier(SensitivityTier::PrivilegedServiceUpdate),
             1_800
         );
+        assert!(prefs.suppress_desktop_dialog_in_fullscreen);
     }
 
     #[test]
@@ -229,15 +245,17 @@ mod tests {
                 .unwrap(),
             max_service_update_grant_duration: MaxServiceUpdateGrantDurationSeconds::try_from(600)
                 .unwrap(),
+            suppress_desktop_dialog_in_fullscreen: false,
         };
         let encoded = prefs.to_json().unwrap();
         assert!(encoded.contains(r#""schema_version": 1"#));
         assert!(encoded.contains(r#""max_grant_duration_seconds": 14400"#));
         assert!(encoded.contains(r#""max_app_signing_grant_duration_seconds": 3600"#));
         assert!(encoded.contains(r#""max_service_update_grant_duration_seconds": 600"#));
+        assert!(encoded.contains(r#""suppress_desktop_dialog_in_fullscreen": false"#));
         assert_eq!(UserPreferences::parse_json(&encoded).unwrap(), prefs);
 
-        // Existing v1 files written before per-tier fields remain valid with tier defaults.
+        // Existing v1 files written before per-tier and fullscreen fields remain valid with defaults.
         let legacy_v1 =
             r#"{"schema_version":1,"approve_cooldown_seconds":5,"deny_cooldown_seconds":2}"#;
         let parsed_legacy = UserPreferences::parse_json(legacy_v1).unwrap();
@@ -255,6 +273,7 @@ mod tests {
             parsed_legacy.max_service_update_grant_duration,
             MaxServiceUpdateGrantDurationSeconds::default()
         );
+        assert!(parsed_legacy.suppress_desktop_dialog_in_fullscreen);
 
         let v1_with_standard_only = r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"max_grant_duration_seconds":86400}"#;
         let parsed_standard_only = UserPreferences::parse_json(v1_with_standard_only).unwrap();
@@ -269,6 +288,7 @@ mod tests {
                 .as_u64(),
             1_800
         );
+        assert!(parsed_standard_only.suppress_desktop_dialog_in_fullscreen);
 
         for invalid in [
             "{}",
@@ -289,6 +309,9 @@ mod tests {
             r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"max_app_signing_grant_duration_seconds":null}"#,
             r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"max_service_update_grant_duration_seconds":1801}"#,
             r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"max_service_update_grant_duration_seconds":"600"}"#,
+            r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"suppress_desktop_dialog_in_fullscreen":null}"#,
+            r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"suppress_desktop_dialog_in_fullscreen":"true"}"#,
+            r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"suppress_desktop_dialog_in_fullscreen":1}"#,
             r#"{"schema_version":1,"approve_cooldown_seconds":3}"#,
             r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"approve_cooldown_secs":0}"#,
             "not-json",
@@ -314,6 +337,7 @@ mod tests {
                 .unwrap(),
             max_service_update_grant_duration: MaxServiceUpdateGrantDurationSeconds::try_from(600)
                 .unwrap(),
+            suppress_desktop_dialog_in_fullscreen: false,
         };
         assert!(custom.save(&home).unwrap());
         assert_eq!(UserPreferences::load_for_dialog_in(&home), custom);

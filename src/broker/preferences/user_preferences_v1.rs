@@ -9,6 +9,7 @@ pub(super) struct UserPreferencesV1 {
     pub max_grant_duration_seconds: u64,
     pub max_app_signing_grant_duration_seconds: u64,
     pub max_service_update_grant_duration_seconds: u64,
+    pub suppress_desktop_dialog_in_fullscreen: bool,
 }
 
 impl UserPreferencesV1 {
@@ -28,6 +29,8 @@ impl From<&UserPreferences> for UserPreferencesV1 {
             max_service_update_grant_duration_seconds: preferences
                 .max_service_update_grant_duration
                 .as_u64(),
+            suppress_desktop_dialog_in_fullscreen: preferences
+                .suppress_desktop_dialog_in_fullscreen,
         }
     }
 }

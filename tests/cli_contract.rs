@@ -295,10 +295,13 @@ fn config_subcommands_convert_to_preferences_requests_and_reject_invalid_inputs(
         vec!["config", "reset", "--all"],
         vec!["config", "reset", "--approve-cooldown"],
         vec!["config", "reset", "--deny-cooldown"],
+        vec!["config", "reset", "--suppress-fullscreen"],
         vec!["config", "set", "--approve-cooldown-seconds", "3"],
         vec!["config", "set", "--approve-cooldown-secs", "0"],
         vec!["config", "set", "--deny-cooldown-seconds", "1"],
         vec!["config", "set", "--deny-cooldown-secs", "59"],
+        vec!["config", "set", "--suppress-fullscreen", "true"],
+        vec!["config", "set", "--suppress-fullscreen", "false"],
         vec![
             "config",
             "set",

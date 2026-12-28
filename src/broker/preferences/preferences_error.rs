@@ -36,7 +36,7 @@ impl PreferencesError {
                 "Maximum privileged-service-update remembered grant duration must be between 0 and 1800 seconds (30 minutes)"
             }
             Self::NoSettingsSpecified => {
-                "Specify at least one preference to update (for example --approve-cooldown-seconds, --deny-cooldown-seconds, --max-grant-duration-seconds, --max-app-signing-grant-duration-seconds, or --max-service-update-grant-duration-seconds)"
+                "Specify at least one preference to update (for example --approve-cooldown-seconds, --deny-cooldown-seconds, --max-grant-duration-seconds, --max-app-signing-grant-duration-seconds, --max-service-update-grant-duration-seconds, or --suppress-fullscreen)"
             }
             Self::AccessDenied => {
                 "Access denied reading preferences.json. Check file and directory permissions."
@@ -45,7 +45,7 @@ impl PreferencesError {
                 "Could not read preferences.json. Check the file path and any file locks."
             }
             Self::NoResetTargetSpecified => {
-                "Specify --all or select at least one of --approve-cooldown, --deny-cooldown, or --max-grant-duration."
+                "Specify --all or select at least one of --approve-cooldown, --deny-cooldown, --max-grant-duration, --max-app-signing-grant-duration, --max-service-update-grant-duration, or --suppress-fullscreen."
             }
             Self::ConflictingResetTargets => "Use --all alone or select individual preferences.",
             Self::InvalidPreferences => {

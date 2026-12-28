@@ -30,7 +30,7 @@ final class KeyboardViewport implements ViewTreeObserver.OnPreDrawListener {
     static KeyboardViewport install(Activity activity, ScrollView scroll) {
         KeyboardViewport controller = new KeyboardViewport(scroll);
         scroll.setFillViewport(true);
-        scroll.setClipToPadding(true);
+        scroll.setClipToPadding(false);
         scroll.setSaveEnabled(false);
         scroll.setSaveFromParentEnabled(false);
         activity.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
@@ -59,6 +59,7 @@ final class KeyboardViewport implements ViewTreeObserver.OnPreDrawListener {
         scroll.getViewTreeObserver().addOnPreDrawListener(controller);
         activity.setContentView(scroll, new ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        scroll.requestApplyInsets();
         return controller;
     }
 

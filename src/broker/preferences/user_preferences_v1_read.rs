@@ -29,6 +29,8 @@ pub(super) struct UserPreferencesV1Read {
     max_app_signing_grant_duration_seconds: RawJson<'static>,
     #[facet(default = RawJson::new(MISSING_OPTIONAL_SENTINEL))]
     max_service_update_grant_duration_seconds: RawJson<'static>,
+    #[facet(default = RawJson::new(MISSING_OPTIONAL_SENTINEL))]
+    suppress_desktop_dialog_in_fullscreen: RawJson<'static>,
 }
 
 impl UserPreferencesV1Read {
@@ -60,11 +62,17 @@ impl UserPreferencesV1Read {
             || Ok(MaxServiceUpdateGrantDurationSeconds::default()),
             MaxServiceUpdateGrantDurationSeconds::try_from,
         )?;
+        let suppress_desktop_dialog_in_fullscreen = parse_optional_bool(
+            &self.suppress_desktop_dialog_in_fullscreen,
+            "suppress_desktop_dialog_in_fullscreen",
+        )?
+        .unwrap_or(UserPreferences::DEFAULT_SUPPRESS_DESKTOP_DIALOG_IN_FULLSCREEN);
         Ok(UserPreferences {
             approval_cooldowns: ApprovalCooldowns { approve, deny },
             max_grant_duration,
             max_app_signing_grant_duration,
             max_service_update_grant_duration,
+            suppress_desktop_dialog_in_fullscreen,
         })
     }
 }
@@ -94,4 +102,18 @@ fn parse_optional_u64(
         .parse()
         .wrap_err_with(|| format!("{field_name} must be a nonnegative JSON integer"))?;
     Ok(Some(parsed))
+}
+
+fn parse_optional_bool(
+    raw: &RawJson<'static>,
+    field_name: &'static str,
+) -> eyre::Result<Option<bool>> {
+    if raw.as_str() == MISSING_OPTIONAL_SENTINEL {
+        return Ok(None);
+    }
+    match raw.as_str().trim() {
+        "true" => Ok(Some(true)),
+        "false" => Ok(Some(false)),
+        _ => Err(eyre::eyre!("{field_name} must be a JSON boolean")),
+    }
 }

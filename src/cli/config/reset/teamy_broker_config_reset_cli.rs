@@ -31,6 +31,13 @@ pub struct ConfigResetArgs {
     /// Reset the maximum Tier 1 privileged-service-update grant duration back to its built-in default (30 minutes).
     #[facet(args::named, default)]
     pub max_service_update_grant_duration: bool,
+    /// Reset fullscreen desktop dialog suppression back to its built-in default (true).
+    #[facet(
+        args::named,
+        default,
+        args::alias = "suppress-desktop-dialog-in-fullscreen"
+    )]
+    pub suppress_fullscreen: bool,
     /// Explicit absolute configuration directory; defaults to the application home.
     #[facet(args::named)]
     pub app_home: Option<String>,
@@ -49,6 +56,7 @@ impl ConfigResetArgs {
                 self.max_grant_duration,
                 self.max_app_signing_grant_duration,
                 self.max_service_update_grant_duration,
+                self.suppress_fullscreen,
             )?),
         )
     }

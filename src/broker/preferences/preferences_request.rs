@@ -34,6 +34,7 @@ impl PreferencesRequest {
             max_grant_duration_seconds,
             max_app_signing_grant_duration_seconds,
             max_service_update_grant_duration_seconds,
+            suppress_desktop_dialog_in_fullscreen,
         } = action
         {
             eyre::ensure!(
@@ -41,7 +42,8 @@ impl PreferencesRequest {
                     || deny_cooldown_seconds.is_some()
                     || max_grant_duration_seconds.is_some()
                     || max_app_signing_grant_duration_seconds.is_some()
-                    || max_service_update_grant_duration_seconds.is_some(),
+                    || max_service_update_grant_duration_seconds.is_some()
+                    || suppress_desktop_dialog_in_fullscreen.is_some(),
                 PreferencesError::NoSettingsSpecified
             );
         }
@@ -72,6 +74,7 @@ impl PreferencesRequest {
                 max_grant_duration_seconds,
                 max_app_signing_grant_duration_seconds,
                 max_service_update_grant_duration_seconds,
+                suppress_desktop_dialog_in_fullscreen,
             } => Self::set(
                 &home,
                 approve_cooldown_seconds,
@@ -79,6 +82,7 @@ impl PreferencesRequest {
                 max_grant_duration_seconds,
                 max_app_signing_grant_duration_seconds,
                 max_service_update_grant_duration_seconds,
+                suppress_desktop_dialog_in_fullscreen,
             ),
             PreferencesAction::Reset(scope) => Self::reset(&home, scope),
         }
@@ -110,6 +114,7 @@ impl PreferencesRequest {
         max_grant_duration_seconds: Option<MaxGrantDurationSeconds>,
         max_app_signing_grant_duration_seconds: Option<MaxAppSigningGrantDurationSeconds>,
         max_service_update_grant_duration_seconds: Option<MaxServiceUpdateGrantDurationSeconds>,
+        suppress_desktop_dialog_in_fullscreen: Option<bool>,
     ) -> eyre::Result<PreferencesReport> {
         let mut next = Self::load(home)?.unwrap_or_default();
         if let Some(approve) = approve_cooldown_seconds {
@@ -126,6 +131,9 @@ impl PreferencesRequest {
         }
         if let Some(max_service_update) = max_service_update_grant_duration_seconds {
             next.max_service_update_grant_duration = max_service_update;
+        }
+        if let Some(suppress_fullscreen) = suppress_desktop_dialog_in_fullscreen {
+            next.suppress_desktop_dialog_in_fullscreen = suppress_fullscreen;
         }
         let changed = next
             .save(home)
@@ -167,6 +175,10 @@ impl PreferencesRequest {
         if scope.resets_max_service_update_grant_duration() {
             next.max_service_update_grant_duration =
                 MaxServiceUpdateGrantDurationSeconds::default();
+        }
+        if scope.resets_suppress_desktop_dialog_in_fullscreen() {
+            next.suppress_desktop_dialog_in_fullscreen =
+                UserPreferences::DEFAULT_SUPPRESS_DESKTOP_DIALOG_IN_FULLSCREEN;
         }
         if next == UserPreferences::default() {
             let changed =

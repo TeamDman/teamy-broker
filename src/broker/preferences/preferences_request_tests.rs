@@ -48,6 +48,7 @@ fn set_cooldowns(
             .map(|v| MaxGrantDurationSeconds::try_from(v).unwrap()),
         max_app_signing_grant_duration_seconds: None,
         max_service_update_grant_duration_seconds: None,
+        suppress_desktop_dialog_in_fullscreen: None,
     }
 }
 
@@ -102,6 +103,7 @@ fn isolated_homes_configure_independently_and_preserve_partial_updates() {
             max_service_update_grant_duration_seconds: Some(
                 MaxServiceUpdateGrantDurationSeconds::try_from(600).unwrap(),
             ),
+            suppress_desktop_dialog_in_fullscreen: Some(false),
         },
     )
     .unwrap()
@@ -113,6 +115,7 @@ fn isolated_homes_configure_independently_and_preserve_partial_updates() {
     assert_eq!(second_set.max_grant_duration_seconds, 14_400);
     assert_eq!(second_set.max_app_signing_grant_duration_seconds, 3_600);
     assert_eq!(second_set.max_service_update_grant_duration_seconds, 600);
+    assert!(!second_set.suppress_desktop_dialog_in_fullscreen);
 
     let first_check = PreferencesRequest::new(Some(first.path()), PreferencesAction::Show)
         .unwrap()
@@ -120,8 +123,9 @@ fn isolated_homes_configure_independently_and_preserve_partial_updates() {
         .unwrap();
     assert_eq!(first_check.approve_cooldown_seconds, 4);
     assert_eq!(first_check.deny_cooldown_seconds, 1);
+    assert!(first_check.suppress_desktop_dialog_in_fullscreen);
 
-    // Partial reset on second home resets approve, deny, and signing caps while keeping max_grant_duration.
+    // Partial reset on second home resets approve, deny, signing caps, and fullscreen suppression while keeping max_grant_duration.
     let partial_reset = PreferencesRequest::new(
         Some(second.path()),
         PreferencesAction::Reset(PreferencesResetScope::Selected {
@@ -130,6 +134,7 @@ fn isolated_homes_configure_independently_and_preserve_partial_updates() {
             max_grant_duration: false,
             max_app_signing_grant_duration: true,
             max_service_update_grant_duration: true,
+            suppress_desktop_dialog_in_fullscreen: true,
         }),
     )
     .unwrap()
@@ -148,6 +153,7 @@ fn isolated_homes_configure_independently_and_preserve_partial_updates() {
         partial_reset.max_service_update_grant_duration_seconds,
         MaxServiceUpdateGrantDurationSeconds::DEFAULT_SECONDS
     );
+    assert!(partial_reset.suppress_desktop_dialog_in_fullscreen);
 
     // Resetting the remaining customized field removes preferences.json cleanly.
     let final_reset = PreferencesRequest::new(
@@ -160,6 +166,47 @@ fn isolated_homes_configure_independently_and_preserve_partial_updates() {
     assert!(final_reset.changed);
     assert_eq!(final_reset.source, PreferencesSource::Default);
     assert!(!second.file().exists());
+}
+
+#[test]
+fn suppress_fullscreen_defaults_true_toggles_and_resets_individually() {
+    let home = HomeFixture::new();
+    let initial = PreferencesRequest::new(Some(home.path()), PreferencesAction::Show)
+        .unwrap()
+        .invoke()
+        .unwrap();
+    assert!(initial.suppress_desktop_dialog_in_fullscreen);
+    assert!(initial.default_suppress_desktop_dialog_in_fullscreen);
+
+    let disabled = PreferencesRequest::new(
+        Some(home.path()),
+        PreferencesAction::Set {
+            approve_cooldown_seconds: None,
+            deny_cooldown_seconds: None,
+            max_grant_duration_seconds: None,
+            max_app_signing_grant_duration_seconds: None,
+            max_service_update_grant_duration_seconds: None,
+            suppress_desktop_dialog_in_fullscreen: Some(false),
+        },
+    )
+    .unwrap()
+    .invoke()
+    .unwrap();
+    assert!(disabled.changed);
+    assert_eq!(disabled.source, PreferencesSource::File);
+    assert!(!disabled.suppress_desktop_dialog_in_fullscreen);
+
+    let reset = PreferencesRequest::new(
+        Some(home.path()),
+        PreferencesAction::Reset(PreferencesResetScope::SuppressDesktopDialogInFullscreen),
+    )
+    .unwrap()
+    .invoke()
+    .unwrap();
+    assert!(reset.changed);
+    assert_eq!(reset.source, PreferencesSource::Default);
+    assert!(reset.suppress_desktop_dialog_in_fullscreen);
+    assert!(!home.file().exists());
 }
 
 #[test]
@@ -177,6 +224,7 @@ fn invalid_preferences_fail_show_validate_set_and_recover_via_full_reset() {
             max_grant_duration_seconds: None,
             max_app_signing_grant_duration_seconds: None,
             max_service_update_grant_duration_seconds: None,
+            suppress_desktop_dialog_in_fullscreen: None,
         },
         PreferencesAction::Reset(PreferencesResetScope::Approve),
     ] {
@@ -214,6 +262,7 @@ fn failed_atomic_replacement_preserves_original_and_cleans_staging() {
             max_grant_duration_seconds: None,
             max_app_signing_grant_duration_seconds: None,
             max_service_update_grant_duration_seconds: None,
+            suppress_desktop_dialog_in_fullscreen: None,
         },
     )
     .unwrap()
@@ -234,6 +283,7 @@ fn failed_atomic_replacement_preserves_original_and_cleans_staging() {
             max_grant_duration_seconds: None,
             max_app_signing_grant_duration_seconds: None,
             max_service_update_grant_duration_seconds: None,
+            suppress_desktop_dialog_in_fullscreen: None,
         },
     )
     .unwrap()
@@ -266,6 +316,7 @@ fn request_construction_rejects_relative_home_and_empty_set_without_io() {
             max_grant_duration_seconds: None,
             max_app_signing_grant_duration_seconds: None,
             max_service_update_grant_duration_seconds: None,
+            suppress_desktop_dialog_in_fullscreen: None,
         },
     )
     .unwrap_err();

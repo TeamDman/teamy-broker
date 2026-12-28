@@ -69,6 +69,8 @@ fn config_cli_manages_isolated_homes_and_dialog_loader_reads_saved_cooldowns() {
     assert!(!shown.changed);
     assert_eq!(shown.approve_cooldown_seconds, 3);
     assert_eq!(shown.deny_cooldown_seconds, 1);
+    assert!(shown.suppress_desktop_dialog_in_fullscreen);
+    assert!(shown.default_suppress_desktop_dialog_in_fullscreen);
     assert!(shown.applies_on_next_dialog);
     assert!(!first.0.0.exists());
 
@@ -88,18 +90,22 @@ fn config_cli_manages_isolated_homes_and_dialog_loader_reads_saved_cooldowns() {
         "0",
         "--max-grant-duration-secs",
         "14400",
+        "--suppress-fullscreen",
+        "false",
     ]));
     assert_eq!(set_first.source, PreferencesSource::File);
     assert!(set_first.changed);
     assert_eq!(set_first.approve_cooldown_seconds, 2);
     assert_eq!(set_first.deny_cooldown_seconds, 0);
     assert_eq!(set_first.max_grant_duration_seconds, 14_400);
+    assert!(!set_first.suppress_desktop_dialog_in_fullscreen);
 
-    // Dialog preference loader immediately observes the CLI-saved cooldowns and max grant duration.
+    // Dialog preference loader immediately observes the CLI-saved cooldowns, max grant duration, and fullscreen guard.
     let loaded = UserPreferences::load_for_dialog_in(&first.0);
     assert_eq!(loaded.approval_cooldowns.approve_seconds(), 2);
     assert_eq!(loaded.approval_cooldowns.deny_seconds(), 0);
     assert_eq!(loaded.max_grant_duration.as_u64(), 14_400);
+    assert!(!loaded.suppress_desktop_dialog_in_fullscreen);
 
     // Configure second home via --app-home and prove first home stays untouched.
     let set_second = parse_report(&first.run(&[
@@ -128,6 +134,7 @@ fn config_cli_manages_isolated_homes_and_dialog_loader_reads_saved_cooldowns() {
     assert!(reset_first.changed);
     assert_eq!(reset_first.approve_cooldown_seconds, 3);
     assert_eq!(reset_first.deny_cooldown_seconds, 1);
+    assert!(reset_first.suppress_desktop_dialog_in_fullscreen);
     assert!(!first.0.file_path(USER_PREFERENCES_FILE_NAME).exists());
 }
 
@@ -202,6 +209,7 @@ fn config_help_exposes_subcommands_and_flags_without_side_effects() {
         "deny-cooldown-secs",
         "--max-grant-duration-seconds",
         "max-grant-duration-secs",
+        "--suppress-fullscreen",
         "--app-home",
     ] {
         assert!(text.contains(expected), "{text}");
@@ -243,6 +251,7 @@ fn unknown_keys_and_invalid_reset_selections_preserve_the_document() {
         "--max-grant-duration",
         "--max-app-signing-grant-duration",
         "--max-service-update-grant-duration",
+        "--suppress-fullscreen",
     ]);
     assert!(all_individual.status.success());
     assert!(!path.exists());

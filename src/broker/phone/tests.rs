@@ -2284,3 +2284,97 @@ async fn phone_cosign_manifest_ipc_handles_deny_cancel_timeout_eof_and_revoke() 
 
     harness.shutdown().await
 }
+
+#[tokio::test]
+async fn fullscreen_suppression_bails_when_phone_disconnected_and_approves_via_connected_phone()
+-> eyre::Result<()> {
+    use crate::broker::credential_approvals;
+    use crate::broker::work_kind::WorkKind;
+    use crate::broker::work_state::WorkState;
+    use crate::platform::fullscreen_guard::FullscreenGameState;
+    use crate::protocol::FailureKind;
+    use std::time::Duration;
+
+    let fixture = Fixture::new();
+    let controller = fixture.controller();
+    controller.arm()?;
+    let initial = controller.record()?.unwrap();
+    let (cert, _key) = phone();
+    controller.enroll(&initial.generation, &cert)?;
+    *controller.pair_until.lock().unwrap() = None;
+
+    let request = AcquireRequest {
+        account: "Synthetic".into(),
+        secret_ref: "op://Synthetic/Dummy/token".into(),
+        requesting_app: "synthetic-app".into(),
+        purpose: "verify fullscreen suppression with phone".into(),
+        destination: "https://api.example.invalid/v1".into(),
+        backend: Backend::Memory,
+    };
+
+    // 1. Disconnected phone + active fullscreen game -> bails immediately with ApprovalUnavailable.
+    assert!(!controller.is_connected());
+    controller.authorize_once(request.clone(), true)?;
+    let disconnected_grant = controller.claim_permission(&request)?.unwrap();
+    let work_state = Arc::new(WorkState::default());
+    let started = Instant::now();
+    let err = credential_approvals::approve_with_fullscreen_state(
+        request.clone(),
+        4242,
+        Arc::new(AtomicBool::new(false)),
+        work_state.phase(WorkKind::Approval),
+        &disconnected_grant,
+        UserPreferences::default(),
+        FullscreenGameState::BorderlessFullscreen,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<FailureKind>(),
+        Some(&FailureKind::ApprovalUnavailable)
+    );
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(controller.credential_hub().snapshot().is_none());
+    assert_eq!(work_state.snapshot().counts, [0; 6]);
+
+    // 2. Connected phone + active fullscreen game -> skips desktop dialog and resolves via phone.
+    controller.connected.store(true, Ordering::Release);
+    assert!(controller.is_connected());
+    controller.authorize_once(request.clone(), true)?;
+    let connected_grant = controller.claim_permission(&request)?.unwrap();
+    let decision = credential_approvals::approve_with_fullscreen_state(
+        request.clone(),
+        4242,
+        Arc::new(AtomicBool::new(false)),
+        work_state.phase(WorkKind::Approval),
+        &connected_grant,
+        UserPreferences::default(),
+        FullscreenGameState::ExclusiveFullscreen,
+    )?;
+    let ApprovalDecision::Shared(shared) = decision else {
+        panic!("expected shared phone approval while desktop dialog is suppressed");
+    };
+    let pending = controller
+        .credential_hub()
+        .snapshot()
+        .expect("phone should see pending approval request");
+    let resolver = tokio::spawn({
+        let shared = Arc::clone(&shared);
+        async move {
+            credential_approvals::resolve(shared, async {
+                Ok(zeroize::Zeroizing::new(b"unexpected-desktop-read".to_vec()))
+            })
+            .await
+        }
+    });
+    assert!(controller.supply(
+        &initial.generation,
+        &cert,
+        &pending.request_id,
+        zeroize::Zeroizing::new(b"synthetic-phone-approved".to_vec()),
+    )?);
+    let value = time::timeout(Duration::from_secs(2), resolver)
+        .await??
+        .expect("connected phone should complete approval without desktop dialog");
+    assert_eq!(&*value, b"synthetic-phone-approved");
+    Ok(())
+}

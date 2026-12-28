@@ -91,6 +91,12 @@ impl Controller {
         let _ = INSTANCE.set(Arc::clone(&value));
         Ok(Arc::clone(INSTANCE.get().unwrap_or(&value)))
     }
+    /// Whether the paired phone currently has an active approval connection.
+    #[must_use]
+    pub fn is_connected(&self) -> bool {
+        self.connected.load(Ordering::Acquire)
+    }
+
     /// # Errors
     /// Rejects unavailable protected state, invalid scope or conflicting relationship changes.
     pub fn status(&self) -> eyre::Result<PhoneStatus> {

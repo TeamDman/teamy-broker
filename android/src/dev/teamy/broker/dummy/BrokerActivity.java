@@ -161,11 +161,12 @@ public final class BrokerActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(BG_CANVAS);
         scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG_CANVAS);
         int outerPad = dp(18);
-        root.setPadding(outerPad, dp(20), outerPad, dp(28));
+        root.setPadding(outerPad, dp(20), outerPad, dp(36));
         scroll.addView(root);
         viewport = KeyboardViewport.install(this, scroll);
 
@@ -174,8 +175,17 @@ public final class BrokerActivity extends Activity {
         buildSetupToggleAndCard(root, appVersion, appCode, privateRelease);
 
         setupExpandedByUser = !PhoneIdentity.paired(this);
+        handleDeepLink(getIntent());
         loadInitialConfigState();
         loadCosignerIdentity();
+        render();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleDeepLink(intent);
         render();
     }
 
@@ -314,13 +324,13 @@ public final class BrokerActivity extends Activity {
             "Cancel", NEUTRAL_BG, TEXT_PRIMARY, CARD_BORDER,
             () -> submit("cancel", null)
         );
-        LinearLayout.LayoutParams halfLeft = new LinearLayout.LayoutParams(0, -2, 1f);
+        LinearLayout.LayoutParams halfLeft = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
         halfLeft.setMargins(0, dp(8), dp(4), 0);
-        LinearLayout.LayoutParams halfRight = new LinearLayout.LayoutParams(0, -2, 1f);
+        LinearLayout.LayoutParams halfRight = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
         halfRight.setMargins(dp(4), dp(8), 0, 0);
         actionRow.addView(deny, halfLeft);
         actionRow.addView(cancel, halfRight);
-        approvalCard.addView(actionRow);
+        approvalCard.addView(actionRow, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         TextView footnote = label(
             "Phone supply is always explicit. No automatic op:// lookup. Remembered durations apply only to eligible desktop 1Password reads.",
@@ -489,13 +499,13 @@ public final class BrokerActivity extends Activity {
             closeReason(PairingDiagnostics.Close.EXPLICIT_REJECT);
             endPair();
         });
-        LinearLayout.LayoutParams mLeft = new LinearLayout.LayoutParams(0, -2, 1f);
+        LinearLayout.LayoutParams mLeft = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
         mLeft.setMargins(0, dp(4), dp(4), 0);
-        LinearLayout.LayoutParams mRight = new LinearLayout.LayoutParams(0, -2, 1f);
+        LinearLayout.LayoutParams mRight = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
         mRight.setMargins(dp(4), dp(4), 0, 0);
         comparisonButtonRow.addView(match, mLeft);
         comparisonButtonRow.addView(reject, mRight);
-        comparisonCard.addView(comparisonButtonRow);
+        comparisonCard.addView(comparisonButtonRow, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         setupCard.addView(comparisonCard, marginTopParams(10));
 
@@ -542,6 +552,7 @@ public final class BrokerActivity extends Activity {
             "Enable Notifications", NEUTRAL_BG, TEXT_PRIMARY, CARD_BORDER,
             () -> notifications.enable()
         );
+        enableNotificationsBtn.setPadding(dp(10), dp(12), dp(10), dp(12));
         Button copyDebugBtn = styledButton("Copy Debug Info", NEUTRAL_BG, TEXT_PRIMARY, CARD_BORDER, () -> {
             String report = SafeDebugInfo.format(appVersion, appCode, PhoneService.snapshot().status, privateRelease)
                 + "\n" + PairingDiagnostics.format(creationCount, pairingStage, lastPairingClose)
@@ -554,13 +565,14 @@ public final class BrokerActivity extends Activity {
             clipboard.setPrimaryClip(clip);
             Toast.makeText(this, "Safe debug info copied", Toast.LENGTH_SHORT).show();
         });
-        LinearLayout.LayoutParams uLeft = new LinearLayout.LayoutParams(0, -2, 1f);
+        copyDebugBtn.setPadding(dp(10), dp(12), dp(10), dp(12));
+        LinearLayout.LayoutParams uLeft = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
         uLeft.setMargins(0, dp(8), dp(4), 0);
-        LinearLayout.LayoutParams uRight = new LinearLayout.LayoutParams(0, -2, 1f);
+        LinearLayout.LayoutParams uRight = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
         uRight.setMargins(dp(4), dp(8), 0, 0);
         utilRow.addView(enableNotificationsBtn, uLeft);
         utilRow.addView(copyDebugBtn, uRight);
-        setupCard.addView(utilRow);
+        setupCard.addView(utilRow, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         addDivider(setupCard);
 
@@ -645,9 +657,52 @@ public final class BrokerActivity extends Activity {
         }
     }
 
+    private void handleDeepLink(Intent intent) {
+        if (intent == null) return;
+        String rawUri = intent.getDataString();
+        if (!ConnectionDeepLink.isDeepLink(rawUri)) return;
+        intent.setData(null);
+        boolean paired = PhoneIdentity.paired(this);
+        boolean sessionBusy = busy || pairing != null || PhoneService.snapshot().service != null;
+        ConnectionDeepLink.Decision decision = ConnectionDeepLink.evaluate(rawUri, paired, sessionBusy);
+        switch (decision.action) {
+            case APPLY:
+                try {
+                    PhoneConfigStore.save(this, decision.config);
+                    connectionStringInput.getText().clear();
+                    configPresent = true;
+                    setupExpandedByUser = true;
+                    showConfigFeedback(decision.message, false);
+                    Toast.makeText(this, "Connection string applied from link", Toast.LENGTH_SHORT).show();
+                } catch (Exception rejected) {
+                    setupExpandedByUser = true;
+                    showConfigWarning(ConnectionDeepLink.FEEDBACK_ALREADY_PAIRED);
+                }
+                break;
+            case ALREADY_PAIRED:
+                setupExpandedByUser = true;
+                showConfigWarning(decision.message);
+                break;
+            case BUSY:
+            case REJECTED:
+                setupExpandedByUser = true;
+                showConfigFeedback(decision.message, true);
+                break;
+            case IGNORE:
+            default:
+                break;
+        }
+    }
+
     private void showConfigFeedback(String message, boolean error) {
         configStatus.setText(message);
         configStatus.setTextColor(error ? DANGER_TEXT : ACCENT_EMERALD_TEXT);
+        configStatus.setVisibility(View.VISIBLE);
+    }
+
+    private void showConfigWarning(String message) {
+        configStatus.setText(message);
+        configStatus.setTextColor(ACCENT_AMBER_TEXT);
         configStatus.setVisibility(View.VISIBLE);
     }
 
@@ -758,6 +813,16 @@ public final class BrokerActivity extends Activity {
         boolean connected = serviceRunning && serviceState.status != null && serviceState.status.startsWith("Connected");
         PhoneService.Pending pending = serviceState.pending;
         boolean available = pending != null && pending.live() && serviceRunning;
+
+        if (ConnectionDeepLink.shouldClearPairingFeedback(
+            paired,
+            connected,
+            serviceRunning,
+            lastPairingFeedbackIsError,
+            lastPairingFeedback
+        )) {
+            lastPairingFeedback = "";
+        }
 
         // Top status pill & connection button
         if (pairing != null) {
@@ -991,9 +1056,12 @@ public final class BrokerActivity extends Activity {
                 Button pill = new Button(this);
                 pill.setText(option.label);
                 pill.setAllCaps(false);
-                pill.setMinHeight(dp(40));
+                pill.setSingleLine(false);
+                pill.setGravity(Gravity.CENTER);
+                pill.setMinHeight(dp(44));
+                pill.setMinimumHeight(dp(44));
                 pill.setMinimumWidth(0);
-                pill.setPadding(dp(8), 0, dp(8), 0);
+                pill.setPadding(dp(8), dp(8), dp(8), dp(8));
                 pill.setSaveEnabled(false);
                 pill.setTag(option);
                 pill.setOnClickListener(v -> {
@@ -1001,7 +1069,7 @@ public final class BrokerActivity extends Activity {
                     styleDurationPills();
                     durationHint.setText(selectedDuration.subtitle);
                 });
-                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1f);
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
                 params.setMargins(gap, gap, gap, gap);
                 durationRow.addView(pill, params);
             }
@@ -1205,6 +1273,7 @@ public final class BrokerActivity extends Activity {
     private LinearLayout horizontalRow() {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setBaselineAligned(false);
         return row;
     }
 
@@ -1257,8 +1326,11 @@ public final class BrokerActivity extends Activity {
         button.setTextSize(14);
         button.setTypeface(null, Typeface.BOLD);
         button.setAllCaps(false);
-        button.setMinHeight(dp(46));
-        button.setPadding(dp(14), dp(10), dp(14), dp(10));
+        button.setSingleLine(false);
+        button.setGravity(Gravity.CENTER);
+        button.setMinHeight(dp(44));
+        button.setMinimumHeight(dp(44));
+        button.setPadding(dp(14), dp(12), dp(14), dp(12));
         button.setBackground(roundedBox(fill, borderColor, borderColor == 0 ? 0 : 1, 12));
         button.setOnClickListener(v -> action.run());
         button.setSaveEnabled(false);

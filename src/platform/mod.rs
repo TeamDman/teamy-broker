@@ -19,6 +19,7 @@ pub mod cache_reader;
 pub mod clipboard;
 pub(crate) mod dpapi;
 mod duration_pill_layout;
+pub mod fullscreen_guard;
 pub mod identity;
 pub mod interactive_desktop;
 pub mod native_approval;

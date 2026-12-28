@@ -1,7 +1,10 @@
 use super::approval_decision::ApprovalDecision as A;
 use super::grants::ApprovalDuration;
+use super::preferences::UserPreferences;
 use super::shared_preview::SharedPreview;
 use super::shared_preview::SharedPreviewHub;
+use crate::platform::fullscreen_guard;
+use crate::platform::fullscreen_guard::FullscreenGameState;
 use crate::platform::native_approval;
 use crate::protocol::AcquireRequest;
 use crate::protocol::ApprovalPreviewDisposition as D;
@@ -27,6 +30,47 @@ pub fn approve(
     work: super::work_guard::WorkGuard,
     grant: &Arc<super::credential_grant::CredentialGrant>,
 ) -> eyre::Result<super::approval_decision::ApprovalDecision> {
+    approve_with_fullscreen_state(
+        request,
+        pid,
+        cancel,
+        work,
+        grant,
+        grant.effective_preferences(),
+        fullscreen_guard::detect_fullscreen_game(),
+    )
+}
+
+pub(crate) fn approve_with_fullscreen_state(
+    request: AcquireRequest,
+    pid: u32,
+    cancel: Arc<AtomicBool>,
+    work: super::work_guard::WorkGuard,
+    grant: &Arc<super::credential_grant::CredentialGrant>,
+    preferences: UserPreferences,
+    fullscreen_state: FullscreenGameState,
+) -> eyre::Result<super::approval_decision::ApprovalDecision> {
+    if preferences.suppress_desktop_dialog_in_fullscreen && fullscreen_state.is_fullscreen() {
+        let phone_available = grant.phone_connected();
+        tracing::info!(
+            fullscreen_state = ?fullscreen_state,
+            phone_available,
+            "Suppressed desktop approval dialog during fullscreen application"
+        );
+        if !phone_available {
+            return Err(F::ApprovalUnavailable.into());
+        }
+        let shared = grant.begin(request, pid, cancel)?;
+        let watched = Arc::clone(&shared);
+        tokio::spawn(async move {
+            let _work = work;
+            while watched.outcome().is_none() {
+                time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        return Ok(super::approval_decision::ApprovalDecision::Shared(shared));
+    }
+
     let shared = grant.begin(request.clone(), pid, Arc::clone(&cancel))?;
     let native = Arc::clone(&shared);
     task::spawn_blocking(move || {

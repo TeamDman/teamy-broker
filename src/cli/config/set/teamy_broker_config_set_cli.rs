@@ -1,3 +1,4 @@
+use super::SuppressFullscreenArg;
 use crate::broker::preferences::ApprovalCooldownSeconds;
 use crate::broker::preferences::MaxAppSigningGrantDurationSeconds;
 use crate::broker::preferences::MaxGrantDurationSeconds;
@@ -27,6 +28,9 @@ pub struct ConfigSetArgs {
     /// Maximum remembered grant duration for Tier 1 privileged service updates in whole seconds (0-1800; default: 1800 / 30 minutes).
     #[facet(args::named, args::alias = "max-service-update-grant-duration-secs")]
     pub max_service_update_grant_duration_seconds: Option<u64>,
+    /// Suppress desktop approval dialogs while a fullscreen game or presentation is active (`true` or `false`; default: `true`).
+    #[facet(args::named, args::alias = "suppress-desktop-dialog-in-fullscreen")]
+    pub suppress_fullscreen: Option<SuppressFullscreenArg>,
     /// Explicit absolute configuration directory; defaults to the application home.
     #[facet(args::named)]
     pub app_home: Option<String>,
@@ -64,6 +68,9 @@ impl ConfigSetArgs {
                 max_grant_duration_seconds,
                 max_app_signing_grant_duration_seconds,
                 max_service_update_grant_duration_seconds,
+                suppress_desktop_dialog_in_fullscreen: self
+                    .suppress_fullscreen
+                    .map(SuppressFullscreenArg::as_bool),
             },
         )
     }
