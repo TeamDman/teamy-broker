@@ -1,6 +1,7 @@
 use super::approval_dialog_model::ApprovalButtonKind;
 use super::approval_dialog_model::ApprovalDialogSpec;
 use super::approval_dialog_model::DialogUiState;
+use super::approval_dialog_model::EXTEND_TIMEOUT_LABEL;
 use super::approval_window_theme::OwnedMemDc;
 use super::approval_window_theme::WindowFonts;
 use super::approval_window_theme::scale;
@@ -21,7 +22,7 @@ use windows_sys::Win32::Graphics::Gdi::HDC;
 use windows_sys::Win32::Graphics::Gdi::HFONT;
 use windows_sys::Win32::Graphics::Gdi::SelectObject;
 
-pub(crate) const LOGICAL_WIDTH: i32 = 560;
+pub(crate) const LOGICAL_WIDTH: i32 = 740;
 const LOGICAL_MARGIN: i32 = 24;
 const LOGICAL_LABEL_COL: i32 = 96;
 
@@ -44,6 +45,7 @@ struct HeaderMetrics {
     progress_track: RECT,
     mode_notice: Option<RECT>,
     countdown: RECT,
+    extend_timeout: RECT,
     headline: RECT,
     subtitle: RECT,
     bottom_divider_y: i32,
@@ -70,6 +72,7 @@ pub(crate) struct WindowLayout {
     pub progress_track_rect: RECT,
     pub mode_notice_rect: Option<RECT>,
     pub countdown_rect: RECT,
+    pub extend_timeout_rect: RECT,
     pub headline_rect: RECT,
     pub subtitle_rect: RECT,
     pub header_divider_y: i32,
@@ -158,6 +161,7 @@ impl WindowLayout {
             progress_track_rect: header.progress_track,
             mode_notice_rect: header.mode_notice,
             countdown_rect: header.countdown,
+            extend_timeout_rect: header.extend_timeout,
             headline_rect: header.headline,
             subtitle_rect: header.subtitle,
             header_divider_y: header.bottom_divider_y,
@@ -201,6 +205,11 @@ impl WindowLayout {
                 .map(|_| index)
         })
     }
+
+    #[must_use]
+    pub const fn hit_test_extend_timeout(&self, x: i32, y: i32) -> bool {
+        point_in_rect(x, y, self.extend_timeout_rect)
+    }
 }
 
 fn layout_header(
@@ -216,14 +225,21 @@ fn layout_header(
     let progress_track = rect(0, 0, width, progress_h);
     let mut y = progress_track.bottom + scale(18, dpi);
 
-    let countdown_text = measure_single_line(hdc, fonts.countdown.0, "60s");
-    let countdown_w = (countdown_text.0 + scale(4, dpi)).max(scale(32, dpi));
+    let extend_pad_x = scale(9, dpi);
+    let extend_gap = scale(8, dpi);
+    let extend_h = scale(22, dpi);
+    let extend_text_w = measure_single_line(hdc, fonts.notice.0, EXTEND_TIMEOUT_LABEL).0;
+    let extend_w = (extend_text_w + extend_pad_x * 2).max(scale(44, dpi));
+
+    let countdown_text = measure_single_line(hdc, fonts.countdown.0, "300s");
+    let countdown_w = (countdown_text.0 + scale(4, dpi)).max(scale(38, dpi));
     let countdown_h = countdown_text.1;
+    let timer_cluster_w = countdown_w + extend_gap + extend_w;
 
     let mode_notice = spec.mode_notice.as_ref().map(|notice| {
         let size = measure_single_line(hdc, fonts.notice.0, notice);
-        let tag_h = (size.1 + scale(6, dpi)).max(scale(22, dpi));
-        let tag_w = (size.0 + scale(16, dpi)).min(content_w - countdown_w - scale(12, dpi));
+        let tag_h = (size.1 + scale(6, dpi)).max(extend_h);
+        let tag_w = (size.0 + scale(16, dpi)).min(content_w - timer_cluster_w - scale(12, dpi));
         let box_rect = rect(margin, y, margin + tag_w, y + tag_h);
         y = box_rect.bottom + scale(10, dpi);
         box_rect
@@ -232,18 +248,29 @@ fn layout_header(
     let headline_max_w = if mode_notice.is_some() {
         content_w
     } else {
-        (content_w - countdown_w - scale(12, dpi)).max(scale(200, dpi))
+        (content_w - timer_cluster_w - scale(12, dpi)).max(scale(240, dpi))
     };
     let headline_h = measure_wrapped_height(hdc, fonts.headline.0, &spec.headline, headline_max_w);
     let headline = rect(margin, y, margin + headline_max_w, y + headline_h);
 
-    let countdown_y = mode_notice.map_or(headline.top + scale(3, dpi), |notice_rect| {
-        notice_rect.top + (notice_rect.bottom - notice_rect.top - countdown_h) / 2
-    });
-    let countdown = rect(
-        width - margin - countdown_w,
-        countdown_y,
+    let extend_y = mode_notice.map_or_else(
+        || {
+            let line_h = measure_single_line(hdc, fonts.headline.0, "Ag").1;
+            (headline.top + (line_h - extend_h) / 2).max(progress_track.bottom + scale(8, dpi))
+        },
+        |notice_rect| notice_rect.top + (notice_rect.bottom - notice_rect.top - extend_h) / 2,
+    );
+    let extend_timeout = rect(
+        width - margin - extend_w,
+        extend_y,
         width - margin,
+        extend_y + extend_h,
+    );
+    let countdown_y = extend_timeout.top + (extend_h - countdown_h) / 2;
+    let countdown = rect(
+        extend_timeout.left - extend_gap - countdown_w,
+        countdown_y,
+        extend_timeout.left - extend_gap,
         countdown_y + countdown_h,
     );
 
@@ -266,6 +293,7 @@ fn layout_header(
         progress_track,
         mode_notice,
         countdown,
+        extend_timeout,
         headline,
         subtitle,
         bottom_divider_y,
@@ -931,6 +959,56 @@ mod tests {
             assert!(expanded.rows[1].value_rect.bottom > collapsed.rows[1].value_rect.bottom);
             assert!(expanded.rows[1].value_rect.bottom < expanded.rows[2].value_rect.top);
             assert!(expanded.client_height > collapsed.client_height);
+        }
+    }
+
+    #[test]
+    fn extend_timeout_pill_and_wide_sha256_row_layout_cleanly_without_wrapping() {
+        let mut spec = full_spec(false);
+        spec.rows = vec![ApprovalMetadataRow {
+            label: "SHA-256".into(),
+            value: "A".repeat(64),
+            masked_value: None,
+            monospace: true,
+            emphasize: false,
+        }];
+        let mut no_notice = spec.clone();
+        no_notice.mode = ApprovalDialogMode::Credential;
+        no_notice.mode_notice = None;
+
+        for dpi in [96_u32, 120, 144, 192] {
+            let fonts = WindowFonts::for_dpi(dpi);
+            // SAFETY: creates a screen-compatible memory DC solely for font measurement in this test.
+            let mem_dc = OwnedMemDc(unsafe { CreateCompatibleDC(ptr::null_mut()) });
+            let single_mono_h = measure_single_line(mem_dc.0, fonts.mono.0, &"A".repeat(64)).1;
+
+            for candidate in [&spec, &no_notice] {
+                let state = DialogUiState::new(candidate, false);
+                let layout = WindowLayout::compute(candidate, &state, dpi, &fonts);
+                assert!(layout.countdown_rect.right < layout.extend_timeout_rect.left);
+                assert!(layout.extend_timeout_rect.right <= layout.client_width);
+                assert!(layout.extend_timeout_rect.top >= layout.progress_track_rect.bottom);
+                if let Some(notice) = layout.mode_notice_rect {
+                    assert!(notice.right < layout.countdown_rect.left);
+                } else {
+                    assert!(layout.headline_rect.right < layout.countdown_rect.left);
+                }
+                let cx = i32::midpoint(
+                    layout.extend_timeout_rect.left,
+                    layout.extend_timeout_rect.right,
+                );
+                let cy = i32::midpoint(
+                    layout.extend_timeout_rect.top,
+                    layout.extend_timeout_rect.bottom,
+                );
+                assert!(layout.hit_test_extend_timeout(cx, cy));
+                let sha_rect = layout.rows[0].value_rect;
+                assert_eq!(
+                    sha_rect.bottom - sha_rect.top,
+                    single_mono_h,
+                    "64-char SHA-256 must fit on a single line at {dpi} DPI"
+                );
+            }
         }
     }
 }

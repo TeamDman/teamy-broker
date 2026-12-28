@@ -1,7 +1,7 @@
 use super::preferences_error::PreferencesError;
-
-/// Maximum lifetime of an approval dialog.
-pub const APPROVAL_DIALOG_TIMEOUT_SECONDS: u64 = 60;
+pub use crate::protocol::APPROVAL_DIALOG_EXTENSION_STEP_SECONDS;
+pub use crate::protocol::APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS;
+pub use crate::protocol::APPROVAL_DIALOG_TIMEOUT_SECONDS;
 
 /// Validated approval-dialog button cooldown duration in whole seconds.
 ///

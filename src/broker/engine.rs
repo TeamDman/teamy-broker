@@ -7,6 +7,7 @@ use super::grants::ApprovalDuration;
 use super::grants::GrantStore;
 use super::grants::RememberedGrant;
 use super::lease::Lease;
+use super::preferences::APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS;
 use super::preferences::UserPreferences;
 use super::signing::ArtifactSigner;
 use super::signing::SignToolArtifactSigner;
@@ -684,7 +685,7 @@ impl Engine {
         request_work: &super::work_guard::WorkGuard,
     ) -> eyre::Result<ApprovalDecision> {
         let approved = time::timeout(
-            Duration::from_secs(65),
+            Duration::from_secs(APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS + 5),
             self.approval.signing_decision_with_caller(
                 request,
                 pid,
@@ -725,7 +726,7 @@ impl Engine {
                 .await;
         };
         let approved = time::timeout(
-            Duration::from_secs(65),
+            Duration::from_secs(APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS + 5),
             self.approval.fixture_decision_with_caller(
                 request,
                 pid,
@@ -853,7 +854,7 @@ impl Engine {
         request_work: &super::work_guard::WorkGuard,
     ) -> eyre::Result<super::approval_decision::ApprovalDecision> {
         let approved = time::timeout(
-            Duration::from_secs(65),
+            Duration::from_secs(APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS + 5),
             self.approval.decision_with_caller(
                 request,
                 pid,
@@ -963,7 +964,7 @@ impl Engine {
             FailureKind::RequestCancelled
         );
         let result = time::timeout(
-            Duration::from_secs(65),
+            Duration::from_secs(APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS + 5),
             self.approval.preview_with_caller(
                 pid,
                 caller_tree,

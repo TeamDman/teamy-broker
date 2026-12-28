@@ -1,6 +1,7 @@
 use super::approval_dialog_model::ApprovalButtonKind;
 use super::approval_dialog_model::ApprovalDialogSpec;
 use super::approval_dialog_model::DialogUiState;
+use super::approval_dialog_model::EXTEND_TIMEOUT_LABEL;
 use super::approval_dialog_model::FocusTarget;
 use super::approval_window_layout::ButtonLayout;
 use super::approval_window_layout::WindowLayout;
@@ -33,6 +34,7 @@ use super::approval_window_theme::banner_palette;
 use super::approval_window_theme::blend_rgb;
 use super::approval_window_theme::mode_palette;
 use super::approval_window_theme::scale;
+use super::extend_timeout_button_state::ExtendTimeoutButtonState;
 use super::identity;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::BitBlt;
@@ -225,6 +227,7 @@ fn draw_header(
         layout.countdown_rect,
         countdown_fg,
     );
+    draw_extend_timeout_pill(hdc, state, layout, fonts);
 
     draw_text_wrapped(
         hdc,
@@ -249,6 +252,72 @@ fn draw_header(
             layout.header_divider_y + line_h,
         ),
         COLOR_DIVIDER,
+    );
+}
+
+fn draw_extend_timeout_pill(
+    hdc: HDC,
+    state: &DialogUiState,
+    layout: &WindowLayout,
+    fonts: &WindowFonts,
+) {
+    let dpi = layout.dpi;
+    let line_h = scale(1, dpi).max(1);
+    let area = layout.extend_timeout_rect;
+    let radius = scale(4, dpi).max(2);
+    let focused = state.extend_timeout.is_enabled() && state.focused == FocusTarget::ExtendTimeout;
+    let (bg, border, text_color) = match state.extend_timeout {
+        ExtendTimeoutButtonState::Disabled => (
+            COLOR_DISABLED_BG,
+            COLOR_DISABLED_BORDER,
+            COLOR_DISABLED_TEXT,
+        ),
+        ExtendTimeoutButtonState::Pressed => (
+            COLOR_SECONDARY_PRESSED,
+            COLOR_SECONDARY_BORDER,
+            COLOR_TEXT_PRIMARY,
+        ),
+        ExtendTimeoutButtonState::Hovered => (
+            COLOR_SECONDARY_HOVER,
+            COLOR_SECONDARY_BORDER,
+            COLOR_TEXT_PRIMARY,
+        ),
+        ExtendTimeoutButtonState::Idle => (
+            COLOR_SECONDARY_NORMAL,
+            COLOR_SECONDARY_BORDER,
+            COLOR_TEXT_SECONDARY,
+        ),
+    };
+    if focused {
+        let halo_pad = scale(2, dpi).max(2);
+        let halo_width = scale(2, dpi).max(2);
+        draw_rounded_box(
+            hdc,
+            rect(
+                area.left - halo_pad,
+                area.top - halo_pad,
+                area.right + halo_pad,
+                area.bottom + halo_pad,
+            ),
+            radius + scale(2, dpi),
+            COLOR_BG,
+            COLOR_FOCUS_RING,
+            halo_width,
+        );
+    }
+    draw_rounded_box(hdc, area, radius, bg, border, line_h);
+    let mut text_rect = area;
+    if state.extend_timeout.is_pressed() {
+        let shift = scale(1, dpi).max(1);
+        text_rect.top += shift;
+        text_rect.bottom += shift;
+    }
+    draw_text_centered(
+        hdc,
+        fonts.notice.0,
+        EXTEND_TIMEOUT_LABEL,
+        text_rect,
+        text_color,
     );
 }
 
@@ -856,7 +925,9 @@ mod tests {
     use crate::platform::approval_dialog_model::ApprovalDialogMode;
     use crate::platform::approval_dialog_model::ApprovalMetadataRow;
     use crate::platform::approval_dialog_model::TOTAL_TIMEOUT_US;
+    use crate::platform::approval_window_layout::LOGICAL_WIDTH;
     use crate::platform::native_approval::build_preview_spec;
+    use std::path::Path;
 
     #[test]
     fn cooldown_changes_pixels_inside_each_button() {
@@ -912,12 +983,12 @@ mod tests {
         };
         let mut state = DialogUiState::new(&spec, false);
         // Set half a pixel past mid-width so the progress edge column is sub-pixel blended.
-        state.remaining_us = TOTAL_TIMEOUT_US / 2 - 53_571;
+        state.remaining_us = TOTAL_TIMEOUT_US / 2 - 40_540;
         let bmp = render_offscreen_bmp(&spec, &state, 96);
         assert_eq!(&bmp[..2], b"BM");
         assert!(bmp.len() > 54);
         let pixels = &bmp[54..];
-        let (full_px, edge_alpha) = state.progress_subpixel(560);
+        let (full_px, edge_alpha) = state.progress_subpixel(LOGICAL_WIDTH);
         assert!(edge_alpha > 0);
         let full_idx = usize::try_from((full_px - 1) * 4).unwrap();
         let edge_idx = usize::try_from(full_px * 4).unwrap();
@@ -1066,6 +1137,82 @@ mod tests {
         fs::write(
             out_dir.join("04-credential-arming-100dpi.bmp"),
             render_offscreen_bmp(&live_spec, &arming_state, 96),
+        )
+        .unwrap();
+
+        dump_apk_signing_snapshot(&out_dir);
+    }
+
+    fn dump_apk_signing_snapshot(out_dir: &Path) {
+        use crate::broker::op_display_names::OpDisplayNames;
+        use crate::broker::preferences::UserPreferences;
+        use crate::broker::signing_profile::SigningProfile;
+        use crate::platform::caller_process_node::CallerProcessNode;
+        use crate::platform::caller_process_tree::CallerProcessTree;
+        use crate::platform::native_approval::build_signing_spec_with_context;
+        use crate::protocol::SensitivityTier;
+        use crate::protocol::SignArtifactRequest;
+        use std::fs;
+
+        let caller_tree = CallerProcessTree {
+            nodes: vec![
+                CallerProcessNode {
+                    pid: 4120,
+                    name: "explorer.exe".into(),
+                },
+                CallerProcessNode {
+                    pid: 19844,
+                    name: "editor.exe".into(),
+                },
+                CallerProcessNode {
+                    pid: 31020,
+                    name: "pwsh.exe".into(),
+                },
+                CallerProcessNode {
+                    pid: 42718,
+                    name: "teamy-broker.exe".into(),
+                },
+            ],
+        };
+        let sign_req = SignArtifactRequest {
+            tier: SensitivityTier::AppCodeSigning,
+            target_app: "teamy-broker".into(),
+            requesting_app: "teamy-broker-cli".into(),
+            purpose: "Sign synthetic Android release APK".into(),
+            artifact_path:
+                r"C:\Build\teamy-broker\android\build\release\teamy-broker-unsigned-aligned.apk"
+                    .into(),
+            expected_sha256: "0123456789abcdef".repeat(4),
+            account: "synthetic-account".into(),
+            pfx_secret_ref: "op://Synthetic/Signing/pfx_base64".into(),
+            passphrase_secret_ref: "op://Synthetic/Signing/pfx_passphrase".into(),
+            timestamp_url: None,
+            apk_output_path: Some(
+                r"C:\Build\teamy-broker\android\build\release\teamy-broker-release.apk".into(),
+            ),
+            apk_signing_alias: Some("synthetic-release".into()),
+            apk_expected_signer_sha256: Some("fedcba9876543210".repeat(4)),
+        };
+        let profile = SigningProfile {
+            android_signing_keystore_ref: Some(sign_req.pfx_secret_ref.clone()),
+            android_signing_label: Some("Synthetic / Android Release Signing".into()),
+            ..SigningProfile::default()
+        };
+        let sign_spec = build_signing_spec_with_context(
+            &sign_req,
+            42718,
+            &caller_tree,
+            Some(&profile),
+            &OpDisplayNames::default(),
+        )
+        .with_tier_preferences(UserPreferences::default());
+        let mut sign_state = DialogUiState::new(&sign_spec, false);
+        sign_state.sync_timeout(82_000_000, true);
+        sign_state.update_visible_elapsed_us(3_000_000);
+        sign_state.extend_timeout = ExtendTimeoutButtonState::Hovered;
+        fs::write(
+            out_dir.join("05-apk-signing-extended-100dpi.bmp"),
+            render_offscreen_bmp(&sign_spec, &sign_state, 96),
         )
         .unwrap();
     }

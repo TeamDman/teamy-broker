@@ -255,8 +255,16 @@ fn credential_dialog_keyboard_selects_duration_blocks_enter_on_selector_and_retu
             // SAFETY: IsWindow accepts a potentially destroyed window handle.
             let open = || unsafe { IsWindow(hwnd) != 0 };
 
-            // Tab from initial Deny focus -> Account Show/Hide toggle; Enter/Space there toggles
-            // visibility without ever approving or closing the window.
+            // Tab from initial Deny focus -> +30s timeout extension; Space/Enter there adds time
+            // without ever approving or closing the window.
+            if !send_key(VK_TAB) || !send_key(VK_SPACE) || !send_key(VK_RETURN) {
+                break 'drive false;
+            }
+            thread::sleep(Duration::from_millis(80));
+            if !open() {
+                break 'drive false;
+            }
+            // Tab to Account Show/Hide toggle; Space/Enter toggles visibility without closing.
             if !send_key(VK_TAB) || !send_key(VK_SPACE) || !send_key(VK_RETURN) {
                 break 'drive false;
             }

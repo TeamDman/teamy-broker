@@ -14,6 +14,8 @@ mod user_preferences_preflight;
 mod user_preferences_v1;
 mod user_preferences_v1_read;
 
+pub use approval_cooldown_seconds::APPROVAL_DIALOG_EXTENSION_STEP_SECONDS;
+pub use approval_cooldown_seconds::APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS;
 pub use approval_cooldown_seconds::APPROVAL_DIALOG_TIMEOUT_SECONDS;
 pub use approval_cooldown_seconds::ApprovalCooldownSeconds;
 pub use approval_cooldowns::ApprovalCooldowns;

@@ -21,6 +21,7 @@ pub mod caller_process_tree;
 pub mod clipboard;
 pub(crate) mod dpapi;
 mod duration_pill_layout;
+mod extend_timeout_button_state;
 pub mod fullscreen_guard;
 pub mod identity;
 pub mod interactive_desktop;

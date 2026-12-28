@@ -1,3 +1,4 @@
+use super::preferences::APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS;
 use crate::platform::caller_process_tree::CallerProcessTree;
 use crate::protocol::FailureKind;
 use crate::protocol::Hello;
@@ -35,7 +36,7 @@ pub(super) async fn execute(
     let signing = engine.sign_artifact_with_caller(sign_request, pid, caller_tree, cancel);
     // Client EOF, request timeout, or shutdown drops the future and cancels pending work.
     let outcome = tokio::select! {
-        result = time::timeout(Duration::from_secs(185), signing) => {
+        result = time::timeout(Duration::from_secs(APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS + 125), signing) => {
             result.unwrap_or_else(|_redacted| Err(FailureKind::RequestTimedOut.into()))
         }
         _ = pipe.read_u8() => return Ok(()),

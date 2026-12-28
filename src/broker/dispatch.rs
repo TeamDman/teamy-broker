@@ -98,8 +98,10 @@ pub(crate) async fn invoke_with_client_and_logging(
         }
         AppRequest::PreviewProposal => Ok(AppResult::PreviewProposal),
         AppRequest::ApprovalPreview => {
-            let client = control_client(supplied_client)?
-                .with_deadlines(Duration::from_secs(5), Duration::from_secs(70));
+            let client = control_client(supplied_client)?.with_deadlines(
+                Duration::from_secs(5),
+                Duration::from_secs(super::preferences::APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS + 10),
+            );
             // Closing this request's pipe cancels its ephemeral dialog on the resident.
             await_cancellable(client.approval_preview(), &cancellation)
                 .await
@@ -433,9 +435,10 @@ async fn sign_apk(
     let wire_request = build_sign_apk_wire_request(&request)?;
     let client = match supplied_client {
         Some(client) => client,
-        None => {
-            Client::autostart()?.with_deadlines(Duration::from_secs(10), Duration::from_secs(190))
-        }
+        None => Client::autostart()?.with_deadlines(
+            Duration::from_secs(10),
+            Duration::from_secs(super::preferences::APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS + 130),
+        ),
     };
     let result = client.sign_artifact(wire_request).await?;
     Ok(AppResult::SignArtifact(SignCommandReport::from_result(
@@ -450,9 +453,10 @@ async fn sign_artifact(
     let wire_request = build_sign_wire_request(&request)?;
     let client = match supplied_client {
         Some(client) => client,
-        None => {
-            Client::autostart()?.with_deadlines(Duration::from_secs(10), Duration::from_secs(190))
-        }
+        None => Client::autostart()?.with_deadlines(
+            Duration::from_secs(10),
+            Duration::from_secs(super::preferences::APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS + 130),
+        ),
     };
     let result = client.sign_artifact(wire_request).await?;
 

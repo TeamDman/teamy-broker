@@ -3,6 +3,7 @@ use crate::platform::detached_process;
 use crate::platform::identity;
 use crate::platform::interactive_desktop;
 use crate::platform::user_setup;
+use crate::protocol::APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS;
 use crate::protocol::Hello;
 use crate::protocol::Request;
 use crate::protocol::Response;
@@ -55,7 +56,7 @@ impl Client {
             start_arguments: vec!["serve".into()],
             autostart: broker_executable.map_or(AutostartMode::Disabled, AutostartMode::Explicit),
             readiness: Duration::from_secs(10),
-            request_timeout: Duration::from_secs(190),
+            request_timeout: Duration::from_secs(APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS + 130),
         })
     }
 
@@ -74,7 +75,7 @@ impl Client {
             start_arguments: vec!["serve".into()],
             autostart: AutostartMode::Discover,
             readiness: Duration::from_secs(10),
-            request_timeout: Duration::from_secs(190),
+            request_timeout: Duration::from_secs(APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS + 130),
         })
     }
 

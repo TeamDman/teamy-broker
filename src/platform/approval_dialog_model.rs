@@ -1,4 +1,7 @@
+use super::extend_timeout_button_state::ExtendTimeoutButtonState;
 use crate::broker::grants::ApprovalDuration;
+use crate::broker::preferences::APPROVAL_DIALOG_EXTENSION_STEP_SECONDS;
+use crate::broker::preferences::APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS;
 use crate::broker::preferences::APPROVAL_DIALOG_TIMEOUT_SECONDS;
 use crate::broker::preferences::ApprovalCooldowns;
 use crate::broker::preferences::MaxGrantDurationSeconds;
@@ -13,6 +16,9 @@ pub(crate) const SUPPLY: i32 = 102;
 pub(crate) const CLOSED: i32 = 2;
 pub(crate) const TOTAL_TIMEOUT_MS: u64 = APPROVAL_DIALOG_TIMEOUT_SECONDS * 1_000;
 pub(crate) const TOTAL_TIMEOUT_US: u64 = TOTAL_TIMEOUT_MS * 1_000;
+pub(crate) const MAX_TOTAL_TIMEOUT_MS: u64 = APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS * 1_000;
+pub(crate) const EXTEND_TIMEOUT_LABEL: &str = "+30s";
+const _: () = assert!(APPROVAL_DIALOG_EXTENSION_STEP_SECONDS == 30);
 
 /// Visual mode of the custom approval window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +124,7 @@ impl ApprovalButtonKind {
 /// Keyboard focus target inside the custom approval window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FocusTarget {
+    ExtendTimeout,
     RowReveal(usize),
     DurationSelector,
     SecretInput,
@@ -208,6 +215,8 @@ pub(crate) struct DialogUiState {
     pub pressed: Option<ApprovalButtonKind>,
     pub status_banner: Option<ApprovalStatusBanner>,
     pub remaining_us: u64,
+    pub progress_scale_us: u64,
+    pub extend_timeout: ExtendTimeoutButtonState,
     pub cooldowns: ApprovalCooldowns,
     pub approve_arming_remaining_us: u64,
     pub deny_arming_remaining_us: u64,
@@ -254,6 +263,13 @@ impl DialogUiState {
             pressed: None,
             status_banner: spec.initial_banner.clone(),
             remaining_us: TOTAL_TIMEOUT_US,
+            progress_scale_us: TOTAL_TIMEOUT_US,
+            extend_timeout: if APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS > APPROVAL_DIALOG_TIMEOUT_SECONDS
+            {
+                ExtendTimeoutButtonState::Idle
+            } else {
+                ExtendTimeoutButtonState::Disabled
+            },
             cooldowns: spec.cooldowns,
             approve_arming_remaining_us: spec.cooldowns.approve_micros(),
             deny_arming_remaining_us: spec.cooldowns.deny_micros(),
@@ -410,9 +426,26 @@ impl DialogUiState {
         }
     }
 
+    /// Synchronize remaining timeout and `+30s` availability with the live dialog deadline.
+    pub fn sync_timeout(&mut self, remaining_us: u64, can_extend_timeout: bool) {
+        self.remaining_us = remaining_us;
+        self.progress_scale_us = self.progress_scale_us.max(remaining_us);
+        self.set_can_extend_timeout(can_extend_timeout);
+    }
+
+    pub fn set_can_extend_timeout(&mut self, enabled: bool) {
+        self.extend_timeout.set_enabled(enabled);
+        if !enabled && self.focused == FocusTarget::ExtendTimeout {
+            self.focused = FocusTarget::Button(ApprovalButtonKind::Deny);
+        }
+    }
+
     #[must_use]
     pub fn focus_ring_order(&self) -> Vec<FocusTarget> {
-        let mut order = Vec::with_capacity(self.revealable_rows.len() + 5);
+        let mut order = Vec::with_capacity(self.revealable_rows.len() + 6);
+        if self.extend_timeout.is_enabled() {
+            order.push(FocusTarget::ExtendTimeout);
+        }
         for &row_index in &self.revealable_rows {
             order.push(FocusTarget::RowReveal(row_index));
         }
@@ -450,7 +483,8 @@ impl DialogUiState {
                 }
             }
             Some(index) => (index + 1) % order.len(),
-            None => order.len() - 1,
+            None if reverse => order.len() - 1,
+            None => 0,
         };
         self.focused = order[next];
         self.focused
@@ -460,7 +494,7 @@ impl DialogUiState {
     pub fn countdown_seconds(&self) -> u64 {
         self.remaining_us
             .div_ceil(1_000_000)
-            .min(APPROVAL_DIALOG_TIMEOUT_SECONDS)
+            .min(APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS)
     }
 
     /// Compute `(full_pixels, edge_alpha_0_to_255)` for smooth sub-pixel progress bar rendering.
@@ -469,11 +503,11 @@ impl DialogUiState {
         if track_width <= 0 || self.remaining_us == 0 {
             return (0, 0);
         }
-        let clamped = self.remaining_us.min(TOTAL_TIMEOUT_US);
+        let scale_us = self.progress_scale_us.max(TOTAL_TIMEOUT_US);
+        let clamped = self.remaining_us.min(scale_us);
         let width_u64 = u64::try_from(track_width).unwrap_or(0);
         // Scale by 256 so each pixel column carries 8-bit fractional edge coverage.
-        let fixed_256 =
-            (u128::from(width_u64) * 256 * u128::from(clamped)) / u128::from(TOTAL_TIMEOUT_US);
+        let fixed_256 = (u128::from(width_u64) * 256 * u128::from(clamped)) / u128::from(scale_us);
         let full = i32::try_from(fixed_256 / 256)
             .unwrap_or(track_width)
             .min(track_width);
@@ -626,6 +660,7 @@ mod tests {
         assert_eq!(
             state.focus_ring_order(),
             vec![
+                FocusTarget::ExtendTimeout,
                 FocusTarget::DurationSelector,
                 FocusTarget::Button(ApprovalButtonKind::Approve),
                 FocusTarget::Button(ApprovalButtonKind::Deny),
@@ -655,7 +690,10 @@ mod tests {
         assert!(!state.is_button_enabled(ApprovalButtonKind::Approve));
         assert!(!state.is_button_enabled(ApprovalButtonKind::Supply));
         assert!(!state.is_button_enabled(ApprovalButtonKind::Deny));
-        assert_eq!(state.focus_ring_order(), vec![FocusTarget::SecretInput]);
+        assert_eq!(
+            state.focus_ring_order(),
+            vec![FocusTarget::ExtendTimeout, FocusTarget::SecretInput]
+        );
 
         // Just before 1 second, Deny is still cooling down.
         state.update_visible_elapsed_us(999_999);
@@ -673,6 +711,7 @@ mod tests {
         assert_eq!(
             state.focus_ring_order(),
             vec![
+                FocusTarget::ExtendTimeout,
                 FocusTarget::SecretInput,
                 FocusTarget::Button(ApprovalButtonKind::Deny),
             ]
@@ -730,9 +769,13 @@ mod tests {
     }
 
     #[test]
-    fn advancing_focus_while_all_buttons_are_cooling_down_stays_on_deny() {
+    fn advancing_focus_while_all_buttons_are_cooling_down_only_reaches_non_approving_controls() {
         let spec = sample_spec(false);
         let mut state = DialogUiState::new(&spec, false);
+        assert_eq!(state.focus_ring_order(), vec![FocusTarget::ExtendTimeout]);
+        assert_eq!(state.advance_focus(false), FocusTarget::ExtendTimeout);
+        state.set_can_extend_timeout(false);
+        assert_eq!(state.focused, FocusTarget::Button(ApprovalButtonKind::Deny));
         assert_eq!(state.focus_ring_order(), [] as [FocusTarget; 0]);
         assert_eq!(
             state.advance_focus(false),
@@ -750,6 +793,7 @@ mod tests {
         let mut state = DialogUiState::new(&spec, true);
         state.update_visible_elapsed_us(3_000_000);
         assert_eq!(state.focused, FocusTarget::Button(ApprovalButtonKind::Deny));
+        assert_eq!(state.advance_focus(false), FocusTarget::ExtendTimeout);
         assert_eq!(state.advance_focus(false), FocusTarget::SecretInput);
         assert_eq!(
             state.advance_focus(false),
@@ -781,7 +825,10 @@ mod tests {
         assert_eq!(state.hovered, None);
         assert_eq!(
             state.focus_ring_order(),
-            vec![FocusTarget::Button(ApprovalButtonKind::Deny)]
+            vec![
+                FocusTarget::ExtendTimeout,
+                FocusTarget::Button(ApprovalButtonKind::Deny),
+            ]
         );
     }
 
@@ -795,6 +842,7 @@ mod tests {
         assert_eq!(
             state.focus_ring_order(),
             vec![
+                FocusTarget::ExtendTimeout,
                 FocusTarget::Button(ApprovalButtonKind::Approve),
                 FocusTarget::Button(ApprovalButtonKind::Deny),
             ]
@@ -860,8 +908,44 @@ mod tests {
         );
         assert!(state.toggle_row_reveal(1));
         assert!(!state.is_row_revealed(1));
-        // RowReveal stays reachable via Tab even while action buttons are still cooling down.
-        assert_eq!(state.focus_ring_order(), vec![FocusTarget::RowReveal(1)]);
+        // ExtendTimeout and RowReveal stay reachable via Tab even while action buttons cool down.
+        assert_eq!(
+            state.focus_ring_order(),
+            vec![FocusTarget::ExtendTimeout, FocusTarget::RowReveal(1)]
+        );
+        assert_eq!(state.advance_focus(false), FocusTarget::ExtendTimeout);
         assert_eq!(state.advance_focus(false), FocusTarget::RowReveal(1));
+    }
+
+    #[test]
+    fn extending_timeout_updates_countdown_progress_scale_and_disables_at_cap() {
+        let spec = sample_spec(false);
+        let mut state = DialogUiState::new(&spec, false);
+
+        // Near timeout (10s left), adding 30s jumps to 40s on the 60s bar (67%).
+        state.sync_timeout(10_000_000, true);
+        assert_eq!(state.countdown_seconds(), 10);
+        assert_eq!(state.progress_subpixel(600), (100, 0));
+        state.sync_timeout(40_000_000, true);
+        assert_eq!(state.countdown_seconds(), 40);
+        assert_eq!(state.progress_subpixel(600), (400, 0));
+
+        // Extending past 60s grows progress_scale_us cleanly so the bar drains from 100% smoothly.
+        state.sync_timeout(90_000_000, true);
+        assert_eq!(state.countdown_seconds(), 90);
+        assert_eq!(state.progress_subpixel(600), (600, 0));
+        state.sync_timeout(45_000_000, true);
+        assert_eq!(state.countdown_seconds(), 45);
+        assert_eq!(state.progress_subpixel(600), (300, 0));
+
+        // Disabling at cap clears hover/press and restores Deny focus.
+        state.focused = FocusTarget::ExtendTimeout;
+        state.extend_timeout = ExtendTimeoutButtonState::Pressed;
+        state.sync_timeout(290_000_000, false);
+        assert_eq!(state.countdown_seconds(), 290);
+        assert!(!state.extend_timeout.is_enabled());
+        assert!(!state.extend_timeout.is_hovered());
+        assert!(!state.extend_timeout.is_pressed());
+        assert_eq!(state.focused, FocusTarget::Button(ApprovalButtonKind::Deny));
     }
 }

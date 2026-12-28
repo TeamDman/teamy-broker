@@ -9,9 +9,9 @@ use super::approval_dialog_model::CLOSED;
 use super::approval_dialog_model::DENY;
 use super::approval_dialog_model::DialogUiState;
 use super::approval_dialog_model::FocusTarget;
-use super::approval_dialog_model::TOTAL_TIMEOUT_US;
 use super::approval_dialog_outcome::ApprovalDialogOutcome;
 use super::approval_secret_input;
+use super::approval_window_layout::LOGICAL_WIDTH;
 use super::approval_window_layout::WindowLayout;
 use super::approval_window_paint;
 use super::approval_window_theme::COLOR_BG;
@@ -20,8 +20,10 @@ use super::approval_window_theme::COLOR_TEXT_PRIMARY;
 use super::approval_window_theme::OwnedBrush;
 use super::approval_window_theme::WindowFonts;
 use super::approval_window_theme::mode_palette;
+use super::extend_timeout_button_state::ExtendTimeoutButtonState;
 use super::identity;
 use crate::broker::grants::ApprovalDuration;
+use crate::broker::preferences::APPROVAL_DIALOG_EXTENSION_STEP_SECONDS;
 use crate::broker::preferences::APPROVAL_DIALOG_TIMEOUT_SECONDS;
 use crate::broker::shared_preview::SharedPreview;
 use crate::broker::work_guard::WorkGuard;
@@ -454,12 +456,18 @@ fn sync_window_geometry_to_layout(hwnd: HWND, runtime: &WindowRuntime<'_>, recen
 fn handle_timer(hwnd: HWND, runtime: &WindowRuntime<'_>) {
     let elapsed = runtime.started.elapsed();
     let elapsed_ms = usize::try_from(elapsed.as_millis()).unwrap_or(usize::MAX);
-    let remaining_us = TOTAL_TIMEOUT_US
-        .saturating_sub(u64::try_from(elapsed.as_micros()).unwrap_or(TOTAL_TIMEOUT_US));
+    let remaining_us = runtime.context.state.remaining_us();
+    let can_extend = runtime.context.state.can_extend_timeout()
+        && runtime
+            .context
+            .shared
+            .as_ref()
+            .is_none_or(|shared| shared.can_extend_local_deadline());
 
     let (full_repaint, progress_rect_to_repaint, needs_relayout, just_armed) = {
         let mut state = runtime.inner.borrow_mut();
-        state.ui.remaining_us = remaining_us;
+        let prev_can_extend = state.ui.extend_timeout.is_enabled();
+        state.ui.sync_timeout(remaining_us, can_extend);
         let visible_micros = state.shown_at.map_or(0, |shown| {
             u64::try_from(shown.elapsed().as_micros()).unwrap_or(u64::MAX)
         });
@@ -474,7 +482,8 @@ fn handle_timer(hwnd: HWND, runtime: &WindowRuntime<'_>) {
             || (state.last_deny_arming_secs > 0 && deny_arming_secs == 0);
         let mut full = secs != state.last_countdown_secs
             || approve_arming_secs != state.last_approve_arming_secs
-            || deny_arming_secs != state.last_deny_arming_secs;
+            || deny_arming_secs != state.last_deny_arming_secs
+            || prev_can_extend != state.ui.extend_timeout.is_enabled();
         let progress_changed = subpixel != state.last_progress_subpixel;
         state.last_countdown_secs = secs;
         state.last_approve_arming_secs = approve_arming_secs;
@@ -522,6 +531,36 @@ fn handle_timer(hwnd: HWND, runtime: &WindowRuntime<'_>) {
     }
 }
 
+fn activate_extend_timeout(hwnd: HWND, runtime: &WindowRuntime<'_>) {
+    let step = Duration::from_secs(APPROVAL_DIALOG_EXTENSION_STEP_SECONDS);
+    let added = if let Some(shared) = &runtime.context.shared {
+        let allowed = shared.extend_local_deadline(step);
+        if allowed.is_zero() {
+            Duration::ZERO
+        } else {
+            runtime.context.state.extend_timeout(allowed)
+        }
+    } else {
+        runtime.context.state.extend_timeout(step)
+    };
+    let remaining_us = runtime.context.state.remaining_us();
+    let can_extend = runtime.context.state.can_extend_timeout()
+        && runtime
+            .context
+            .shared
+            .as_ref()
+            .is_none_or(|shared| shared.can_extend_local_deadline());
+    let mut state = runtime.inner.borrow_mut();
+    state.ui.sync_timeout(remaining_us, can_extend);
+    let track_w = state.layout.progress_track_rect.right - state.layout.progress_track_rect.left;
+    state.last_countdown_secs = state.ui.countdown_seconds();
+    state.last_progress_subpixel = state.ui.progress_subpixel(track_w);
+    drop(state);
+    if !added.is_zero() || !can_extend {
+        invalidate(hwnd);
+    }
+}
+
 fn toggle_row_reveal_and_relayout(hwnd: HWND, runtime: &WindowRuntime<'_>, row_index: usize) {
     let height_changed = {
         let mut state = runtime.inner.borrow_mut();
@@ -560,10 +599,13 @@ fn sync_hover_from_cursor(hwnd: HWND, runtime: &WindowRuntime<'_>) -> bool {
         .then(|| state.layout.hit_test_duration_pill(cursor.x, cursor.y))
         .flatten();
     let hovered_reveal = state.layout.hit_test_row_reveal(cursor.x, cursor.y);
+    let over_extend = state.layout.hit_test_extend_timeout(cursor.x, cursor.y);
+    let _ = state.ui.extend_timeout.set_hovered(over_extend);
+    let hovered_extend = state.ui.extend_timeout.is_hovered();
     state.ui.hovered = hovered;
     state.ui.hovered_duration = hovered_duration;
     state.ui.hovered_reveal = hovered_reveal;
-    hovered.is_some() || hovered_duration.is_some() || hovered_reveal.is_some()
+    hovered.is_some() || hovered_duration.is_some() || hovered_reveal.is_some() || hovered_extend
 }
 
 fn handle_dpi_changed(hwnd: HWND, runtime: &WindowRuntime<'_>, wparam: WPARAM, lparam: LPARAM) {
@@ -653,9 +695,12 @@ fn handle_mouse_move(hwnd: HWND, runtime: &WindowRuntime<'_>, lparam: LPARAM) {
             .then(|| state.layout.hit_test_duration_pill(x, y))
             .flatten();
         let next_reveal_hover = state.layout.hit_test_row_reveal(x, y);
+        let over_extend = state.layout.hit_test_extend_timeout(x, y);
+        let extend_changed = state.ui.extend_timeout.set_hovered(over_extend);
         let changed = state.ui.hovered != next_hover
             || state.ui.hovered_duration != next_duration_hover
-            || state.ui.hovered_reveal != next_reveal_hover;
+            || state.ui.hovered_reveal != next_reveal_hover
+            || extend_changed;
         state.ui.hovered = next_hover;
         state.ui.hovered_duration = next_duration_hover;
         state.ui.hovered_reveal = next_reveal_hover;
@@ -680,11 +725,15 @@ fn handle_mouse_move(hwnd: HWND, runtime: &WindowRuntime<'_>, lparam: LPARAM) {
 
 fn handle_mouse_down(hwnd: HWND, runtime: &WindowRuntime<'_>, lparam: LPARAM) {
     let (x, y) = point_from_lparam(lparam);
-    let (hit_button, hit_duration, hit_reveal) = {
+    let (hit_button, hit_duration, hit_reveal, hit_extend) = {
         let mut state = runtime.inner.borrow_mut();
-        if let Some(row_index) = state.layout.hit_test_row_reveal(x, y) {
+        if state.ui.extend_timeout.is_enabled() && state.layout.hit_test_extend_timeout(x, y) {
+            state.ui.extend_timeout = ExtendTimeoutButtonState::Pressed;
+            state.ui.focused = FocusTarget::ExtendTimeout;
+            (None, false, None, true)
+        } else if let Some(row_index) = state.layout.hit_test_row_reveal(x, y) {
             state.ui.focused = FocusTarget::RowReveal(row_index);
-            (None, false, Some(row_index))
+            (None, false, Some(row_index), false)
         } else {
             let pill = state
                 .ui
@@ -694,7 +743,7 @@ fn handle_mouse_down(hwnd: HWND, runtime: &WindowRuntime<'_>, lparam: LPARAM) {
             if let Some(duration) = pill {
                 let _ = state.ui.select_duration(duration);
                 state.ui.focused = FocusTarget::DurationSelector;
-                (None, true, None)
+                (None, true, None, false)
             } else {
                 let hit = state
                     .layout
@@ -704,11 +753,17 @@ fn handle_mouse_down(hwnd: HWND, runtime: &WindowRuntime<'_>, lparam: LPARAM) {
                     state.ui.pressed = Some(kind);
                     state.ui.focused = FocusTarget::Button(kind);
                 }
-                (hit, false, None)
+                (hit, false, None, false)
             }
         }
     };
-    if let Some(row_index) = hit_reveal {
+    if hit_extend {
+        // SAFETY: keeps keyboard focus on our owned window when pressing +30s.
+        unsafe { SetFocus(hwnd) };
+        // SAFETY: captures mouse until release on our owned window.
+        unsafe { SetCapture(hwnd) };
+        invalidate(hwnd);
+    } else if let Some(row_index) = hit_reveal {
         // SAFETY: keeps keyboard focus on our owned window when toggling an inline Show/Hide pill.
         unsafe { SetFocus(hwnd) };
         toggle_row_reveal_and_relayout(hwnd, runtime, row_index);
@@ -727,18 +782,30 @@ fn handle_mouse_down(hwnd: HWND, runtime: &WindowRuntime<'_>, lparam: LPARAM) {
 
 fn handle_mouse_up(hwnd: HWND, runtime: &WindowRuntime<'_>, lparam: LPARAM) {
     let (x, y) = point_from_lparam(lparam);
-    let activated = {
+    let (activated_button, activated_extend) = {
         let mut state = runtime.inner.borrow_mut();
+        let was_pressed_extend = state.ui.extend_timeout.is_pressed();
+        let over_extend = state.layout.hit_test_extend_timeout(x, y);
+        if was_pressed_extend {
+            state.ui.extend_timeout = if over_extend {
+                ExtendTimeoutButtonState::Hovered
+            } else {
+                ExtendTimeoutButtonState::Idle
+            };
+        }
         let pressed = state.ui.pressed.take();
+        let hit_extend = was_pressed_extend && state.ui.extend_timeout.is_enabled() && over_extend;
         let hit = state
             .layout
             .hit_test_button(x, y)
             .filter(|kind| state.ui.is_button_enabled(*kind));
-        pressed.filter(|kind| hit == Some(*kind))
+        (pressed.filter(|kind| hit == Some(*kind)), hit_extend)
     };
     // SAFETY: releases mouse capture owned by this window.
     unsafe { ReleaseCapture() };
-    if let Some(kind) = activated {
+    if activated_extend {
+        activate_extend_timeout(hwnd, runtime);
+    } else if let Some(kind) = activated_button {
         activate_button(hwnd, runtime, kind);
     } else {
         invalidate(hwnd);
@@ -758,6 +825,8 @@ fn handle_set_cursor(runtime: &WindowRuntime<'_>, lparam: LPARAM) -> bool {
             .is_some_and(|kind| state.ui.is_button_enabled(kind))
             || (state.ui.is_duration_selector_enabled() && state.ui.hovered_duration.is_some())
             || state.ui.hovered_reveal.is_some()
+            || state.ui.extend_timeout.is_hovered()
+            || state.ui.extend_timeout.is_pressed()
     };
     let cursor_id = if over_enabled { IDC_HAND } else { IDC_ARROW };
     // SAFETY: loads standard system arrow/hand cursor.
@@ -864,10 +933,12 @@ unsafe extern "system" fn wnd_proc(
             let changed = {
                 let mut state = runtime.inner.borrow_mut();
                 state.tracking_mouse = false;
+                let extend_changed = state.ui.extend_timeout.clear_pointer();
                 state.ui.hovered.take().is_some()
                     || state.ui.hovered_duration.take().is_some()
                     || state.ui.hovered_reveal.take().is_some()
                     || state.ui.pressed.take().is_some()
+                    || extend_changed
             };
             if changed {
                 invalidate(hwnd);
@@ -927,6 +998,9 @@ fn handle_modal_keydown(hwnd: HWND, runtime: &WindowRuntime<'_>, msg: &MSG) -> b
         }
         let target = runtime.inner.borrow().ui.focused;
         match target {
+            FocusTarget::ExtendTimeout => {
+                activate_extend_timeout(hwnd, runtime);
+            }
             FocusTarget::RowReveal(row_index) => {
                 toggle_row_reveal_and_relayout(hwnd, runtime, row_index);
             }
@@ -940,6 +1014,12 @@ fn handle_modal_keydown(hwnd: HWND, runtime: &WindowRuntime<'_>, msg: &MSG) -> b
     }
     if msg.hwnd == hwnd && vk == VK_SPACE {
         let target = runtime.inner.borrow().ui.focused;
+        if target == FocusTarget::ExtendTimeout {
+            if !is_repeat {
+                activate_extend_timeout(hwnd, runtime);
+            }
+            return true;
+        }
         if let FocusTarget::RowReveal(row_index) = target {
             if !is_repeat {
                 toggle_row_reveal_and_relayout(hwnd, runtime, row_index);
@@ -993,7 +1073,10 @@ fn focus_target(hwnd: HWND, runtime: &WindowRuntime<'_>, target: FocusTarget) {
                 unsafe { SetFocus(edit as HWND) };
             }
         }
-        FocusTarget::RowReveal(_) | FocusTarget::DurationSelector | FocusTarget::Button(_) => {
+        FocusTarget::ExtendTimeout
+        | FocusTarget::RowReveal(_)
+        | FocusTarget::DurationSelector
+        | FocusTarget::Button(_) => {
             // SAFETY: returns focus to our owned top-level approval window.
             unsafe { SetFocus(hwnd) };
         }
@@ -1107,13 +1190,8 @@ pub(crate) fn show_shared(
 ) -> eyre::Result<ApprovalDialogOutcome> {
     let started_unix_ms = wire::unix_ms()?;
     let started = Instant::now();
-    let state = super::approval_dialog_state::ApprovalDialogState {
-        work,
-        dialog: Mutex::new(None),
-        cancel: Arc::clone(cancel),
-        timed_out: AtomicBool::new(false),
-        deadline: started + Duration::from_secs(APPROVAL_DIALOG_TIMEOUT_SECONDS),
-    };
+    let state =
+        super::approval_dialog_state::ApprovalDialogState::new(work, Arc::clone(cancel), started);
     let context = ApprovalDialogContext {
         state: &state,
         secret_input: Mutex::new(None),
@@ -1159,7 +1237,7 @@ pub(crate) fn show_shared(
             WINDOW_STYLE,
             workarea.left + 40,
             workarea.top + 40,
-            600,
+            LOGICAL_WIDTH,
             400,
             ptr::null_mut(),
             ptr::null_mut(),

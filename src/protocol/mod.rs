@@ -60,6 +60,12 @@ pub use sign_artifact_result::SignArtifactResult;
 pub use signed_update_manifest::SignedUpdateManifest;
 pub use status::Status;
 pub const VERSION: u32 = 2;
+/// Default initial lifetime of an approval dialog before any user extension.
+pub const APPROVAL_DIALOG_TIMEOUT_SECONDS: u64 = 60;
+/// Additional time granted each time the desktop user activates `+30s`.
+pub const APPROVAL_DIALOG_EXTENSION_STEP_SECONDS: u64 = 30;
+/// Hard upper bound on total approval dialog lifetime including all `+30s` extensions.
+pub const APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS: u64 = 300;
 /// Default single-use active lease duration (15 minutes).
 pub const LEASE_MILLIS: u64 = 900_000;
 /// Maximum bounded duration of a single active cached lease (24 hours).
