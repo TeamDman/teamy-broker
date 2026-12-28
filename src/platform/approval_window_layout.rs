@@ -48,6 +48,7 @@ struct HeaderMetrics {
     extend_timeout: RECT,
     headline: RECT,
     subtitle: RECT,
+    timing: RECT,
     bottom_divider_y: i32,
 }
 
@@ -75,6 +76,7 @@ pub(crate) struct WindowLayout {
     pub extend_timeout_rect: RECT,
     pub headline_rect: RECT,
     pub subtitle_rect: RECT,
+    pub timing_rect: RECT,
     pub header_divider_y: i32,
     pub rows: Vec<RowLayout>,
     pub duration_divider_y: Option<i32>,
@@ -164,6 +166,7 @@ impl WindowLayout {
             extend_timeout_rect: header.extend_timeout,
             headline_rect: header.headline,
             subtitle_rect: header.subtitle,
+            timing_rect: header.timing,
             header_divider_y: header.bottom_divider_y,
             rows,
             duration_divider_y,
@@ -231,8 +234,8 @@ fn layout_header(
     let extend_text_w = measure_single_line(hdc, fonts.notice.0, EXTEND_TIMEOUT_LABEL).0;
     let extend_w = (extend_text_w + extend_pad_x * 2).max(scale(44, dpi));
 
-    let countdown_text = measure_single_line(hdc, fonts.countdown.0, "300s");
-    let countdown_w = (countdown_text.0 + scale(4, dpi)).max(scale(38, dpi));
+    let countdown_text = measure_single_line(hdc, fonts.countdown.0, "300s left");
+    let countdown_w = (countdown_text.0 + scale(4, dpi)).max(scale(74, dpi));
     let countdown_h = countdown_text.1;
     let timer_cluster_w = countdown_w + extend_gap + extend_w;
 
@@ -287,7 +290,15 @@ fn layout_header(
         ));
     }
     let subtitle = rect(margin, y, width - margin, y + subtitle_h);
-    let bottom_divider_y = subtitle.bottom + scale(16, dpi);
+    let timing_top = subtitle.bottom + scale(5, dpi);
+    let timing_h = measure_single_line(
+        hdc,
+        fonts.footer.0,
+        "Started 00:00:00 \u{00b7} 300s ago \u{00b7} +240s added (8\u{00d7} +30s)",
+    )
+    .1;
+    let timing = rect(margin, timing_top, width - margin, timing_top + timing_h);
+    let bottom_divider_y = timing.bottom + scale(14, dpi);
 
     HeaderMetrics {
         progress_track,
@@ -296,6 +307,7 @@ fn layout_header(
         extend_timeout,
         headline,
         subtitle,
+        timing,
         bottom_divider_y,
     }
 }
@@ -988,6 +1000,8 @@ mod tests {
                 assert!(layout.countdown_rect.right < layout.extend_timeout_rect.left);
                 assert!(layout.extend_timeout_rect.right <= layout.client_width);
                 assert!(layout.extend_timeout_rect.top >= layout.progress_track_rect.bottom);
+                assert!(layout.timing_rect.top > layout.subtitle_rect.bottom);
+                assert!(layout.timing_rect.bottom < layout.header_divider_y);
                 if let Some(notice) = layout.mode_notice_rect {
                     assert!(notice.right < layout.countdown_rect.left);
                 } else {

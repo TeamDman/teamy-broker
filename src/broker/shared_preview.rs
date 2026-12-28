@@ -1,6 +1,5 @@
+use super::approval_deadline::ApprovalDeadline;
 use super::grants::ApprovalDuration;
-use super::preferences::APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS;
-use super::preferences::APPROVAL_DIALOG_TIMEOUT_SECONDS;
 use crate::protocol::ApprovalPreviewDisposition;
 use crate::protocol::FailureKind;
 use crate::protocol::MAX_SECRET;
@@ -14,12 +13,9 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
-const MAX_LOCAL_EXTENSION_MS: u64 =
-    (APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS - APPROVAL_DIALOG_TIMEOUT_SECONDS) * 1_000;
 /// One resident preview. No credential queue, provider, storage, or lease is reachable here.
 #[derive(Debug, Default)]
 pub struct SharedPreviewHub {
@@ -27,9 +23,7 @@ pub struct SharedPreviewHub {
 }
 pub struct SharedPreview {
     snapshot: SharedPreviewSnapshot,
-    deadline: Mutex<Instant>,
-    max_deadline: Instant,
-    extended_by_ms: AtomicU64,
+    deadline: Arc<ApprovalDeadline>,
     authorization: Option<Arc<super::credential_grant::CredentialGrant>>,
     resolved_at: Mutex<Option<(u64, Instant)>>,
     cancel: Arc<AtomicBool>,
@@ -70,6 +64,47 @@ impl SharedPreviewHub {
     ) -> eyre::Result<Arc<SharedPreview>> {
         self.begin_context(cancel, Some(context), Some(authorization))
     }
+    #[cfg(test)]
+    pub(crate) fn begin_credential_with_deadline(
+        &self,
+        cancel: Arc<AtomicBool>,
+        context: CredentialContext,
+        deadline: Arc<ApprovalDeadline>,
+    ) -> eyre::Result<Arc<SharedPreview>> {
+        let mut current = self.current.lock().expect("preview hub lock");
+        eyre::ensure!(
+            current
+                .as_ref()
+                .is_none_or(|request| request.outcome().is_some()),
+            "preview busy"
+        );
+        let initial = deadline.snapshot();
+        let request = Arc::new(SharedPreview {
+            snapshot: SharedPreviewSnapshot {
+                kind: "credential-use-v1".into(),
+                credential: Some(Box::new(context)),
+                update_manifest: None,
+                signing: None,
+                request_id: uuid::Uuid::new_v4().to_string(),
+                started_unix_ms: initial.started_unix_ms,
+                expires_unix_ms: initial.expires_unix_ms,
+                extension_count: initial.extension_count,
+                extension_added_secs: initial.extension_added_secs,
+            },
+            deadline,
+            authorization: None,
+            resolved_at: Mutex::new(None),
+            cancel,
+            outcome: Mutex::new(None),
+            supplied: Mutex::new(None),
+            selected_duration: Mutex::new(ApprovalDuration::Once15m),
+            supplied_manually: AtomicBool::new(false),
+            provider_requested: AtomicBool::new(false),
+            provider_failed: AtomicBool::new(false),
+        });
+        *current = Some(Arc::clone(&request));
+        Ok(request)
+    }
     fn begin_context(
         &self,
         cancel: Arc<AtomicBool>,
@@ -83,7 +118,8 @@ impl SharedPreviewHub {
                 .is_none_or(|request| request.outcome().is_some()),
             "preview busy"
         );
-        let started = Instant::now();
+        let deadline = Arc::new(ApprovalDeadline::standard_dialog()?);
+        let initial = deadline.snapshot();
         let request = Arc::new(SharedPreview {
             snapshot: SharedPreviewSnapshot {
                 kind: if credential.is_some() {
@@ -96,13 +132,12 @@ impl SharedPreviewHub {
                 update_manifest: None,
                 signing: None,
                 request_id: uuid::Uuid::new_v4().to_string(),
-                expires_unix_ms: wire::unix_ms()?
-                    .checked_add(APPROVAL_DIALOG_TIMEOUT_SECONDS * 1_000)
-                    .ok_or_else(|| eyre::eyre!("invalid clock"))?,
+                started_unix_ms: initial.started_unix_ms,
+                expires_unix_ms: initial.expires_unix_ms,
+                extension_count: initial.extension_count,
+                extension_added_secs: initial.extension_added_secs,
             },
-            deadline: Mutex::new(started + Duration::from_secs(APPROVAL_DIALOG_TIMEOUT_SECONDS)),
-            max_deadline: started + Duration::from_secs(APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS),
-            extended_by_ms: AtomicU64::new(0),
+            deadline,
             authorization,
             resolved_at: Mutex::new(None),
             cancel,
@@ -122,24 +157,19 @@ impl SharedPreviewHub {
         let current = self.current.lock().expect("preview hub lock");
         current
             .as_ref()
-            .filter(|request| {
-                request.outcome().is_none()
-                    && wire::unix_ms().is_ok_and(|now| now < request.snapshot.expires_unix_ms)
-            })
-            .map(|request| {
-                let mut snapshot = request.snapshot.clone();
-                if let Some(c) = snapshot.credential.as_mut() {
-                    c.provider_state = if request.provider_failed.load(Ordering::Acquire) {
-                        "failed"
-                    } else if request.provider_requested.load(Ordering::Acquire) {
-                        "waiting"
-                    } else {
-                        "idle"
-                    }
-                    .into();
-                }
-                snapshot
-            })
+            .filter(|request| request.outcome().is_none() && !request.deadline.is_expired())
+            .map(|request| request.current_snapshot())
+    }
+    /// Extend the active request matching `id` by up to `extra` (bounded by server ceiling).
+    ///
+    /// # Panics
+    /// Panics if approval state mutexes are poisoned.
+    pub fn extend_deadline(&self, id: &str, extra: Duration) -> bool {
+        self.current
+            .lock()
+            .expect("approval hub lock")
+            .as_ref()
+            .is_some_and(|r| r.snapshot.request_id == id && !r.extend_deadline(extra).is_zero())
     }
     /// # Errors
     /// Rejects a stale identity, expiry, cancellation, or a second decision.
@@ -205,30 +235,51 @@ impl Debug for SharedPreview {
     }
 }
 impl SharedPreview {
-    fn effective_expires_unix_ms(&self) -> u64 {
-        self.snapshot
-            .expires_unix_ms
-            .saturating_add(self.extended_by_ms.load(Ordering::Acquire))
+    /// Return the shared authoritative server deadline owned by this approval request.
+    #[must_use]
+    pub fn deadline(&self) -> Arc<ApprovalDeadline> {
+        Arc::clone(&self.deadline)
     }
+
+    /// Build a live snapshot reflecting the authoritative server deadline and extension counters.
+    #[must_use]
+    pub fn current_snapshot(&self) -> SharedPreviewSnapshot {
+        let mut snapshot = self.snapshot.clone();
+        let timing = self.deadline.snapshot();
+        snapshot.started_unix_ms = timing.started_unix_ms;
+        snapshot.expires_unix_ms = timing.expires_unix_ms;
+        snapshot.extension_count = timing.extension_count;
+        snapshot.extension_added_secs = timing.extension_added_secs;
+        if let Some(c) = snapshot.credential.as_mut() {
+            c.provider_state = if self.provider_failed.load(Ordering::Acquire) {
+                "failed"
+            } else if self.provider_requested.load(Ordering::Acquire) {
+                "waiting"
+            } else {
+                "idle"
+            }
+            .into();
+        }
+        snapshot
+    }
+
     fn terminal(&self) -> Option<ApprovalPreviewDisposition> {
         if self.cancel.load(Ordering::SeqCst) {
             Some(ApprovalPreviewDisposition::Cancelled)
-        } else if Instant::now() >= *self.deadline.lock().expect("deadline lock")
-            || wire::unix_ms().is_ok_and(|now| now >= self.effective_expires_unix_ms())
-        {
+        } else if self.deadline.is_expired() {
             Some(ApprovalPreviewDisposition::TimedOut)
         } else {
             None
         }
     }
-    /// Extend the local desktop approval deadline by up to `extra`, bounded by
-    /// `APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS`, while keeping the phone wire snapshot's
-    /// `expires_unix_ms` strictly immutable.
+
+    /// Extend the authoritative server deadline by up to `extra`, bounded by
+    /// `APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS`. Updates both desktop and phone snapshots atomically.
     ///
     /// # Panics
     /// Panics if internal approval state mutexes are poisoned.
     #[must_use]
-    pub fn extend_local_deadline(&self, extra: Duration) -> Duration {
+    pub fn extend_deadline(&self, extra: Duration) -> Duration {
         if extra.is_zero() {
             return Duration::ZERO;
         }
@@ -237,40 +288,31 @@ impl SharedPreview {
             *outcome = self.terminal();
         }
         if outcome.is_some() {
+            self.deadline.close();
             return Duration::ZERO;
         }
-        let mut deadline = self.deadline.lock().expect("deadline lock");
-        let next = (*deadline + extra).min(self.max_deadline);
-        let added = next.saturating_duration_since(*deadline);
-        if added.is_zero() {
-            return Duration::ZERO;
-        }
-        *deadline = next;
-        let add_ms = u64::try_from(added.as_millis()).unwrap_or(0);
-        let _ = self
-            .extended_by_ms
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                Some(current.saturating_add(add_ms).min(MAX_LOCAL_EXTENSION_MS))
-            });
-        added
+        self.deadline.extend(extra)
     }
-    /// Whether this local approval window can still be extended below the hard timeout cap.
+
+    /// Whether this approval window can still be extended below the hard server timeout cap.
     ///
     /// # Panics
     /// Panics if internal approval state mutexes are poisoned.
     #[must_use]
-    pub fn can_extend_local_deadline(&self) -> bool {
+    pub fn can_extend_deadline(&self) -> bool {
         let outcome = self.outcome.lock().expect("preview outcome lock");
-        outcome.is_none()
-            && self.terminal().is_none()
-            && *self.deadline.lock().expect("deadline lock") < self.max_deadline
+        outcome.is_none() && self.terminal().is_none() && self.deadline.can_extend()
     }
+
     /// # Panics
     /// Panics if another thread poisoned the internal state mutex.
     pub fn outcome(&self) -> Option<ApprovalPreviewDisposition> {
         let mut outcome = self.outcome.lock().expect("preview outcome lock");
         if outcome.is_none() {
             *outcome = self.terminal();
+            if outcome.is_some() {
+                self.deadline.close();
+            }
         }
         *outcome
     }
@@ -411,19 +453,19 @@ impl SharedPreview {
         *self.resolved_at.lock().expect("resolution lock") = Some((now, Instant::now()));
         *self.supplied.lock().expect("approval secret lock") = Some(bytes);
         *outcome = Some(ApprovalPreviewDisposition::ApprovedTest);
+        self.deadline.close();
         true
     }
     /// # Panics
     /// Panics if approval state mutexes are poisoned.
     #[cfg(test)]
     pub(crate) fn expire_original_deadline(&self) {
-        *self.deadline.lock().unwrap() = Instant::now()
-            .checked_sub(Duration::from_millis(1))
-            .unwrap();
+        self.deadline.expire_monotonic_for_test();
     }
     pub(crate) fn invalidate(&self) {
         self.cancel.store(true, Ordering::SeqCst);
         self.resolve(ApprovalPreviewDisposition::Cancelled);
+        self.deadline.close();
         self.clear_value();
     }
     pub(crate) fn resolution_time(&self) -> eyre::Result<(u64, Instant)> {
@@ -437,11 +479,7 @@ impl SharedPreview {
             !self.cancel.load(Ordering::SeqCst),
             FailureKind::RequestCancelled
         );
-        eyre::ensure!(
-            Instant::now() < *self.deadline.lock().expect("deadline lock")
-                && wire::unix_ms()? < self.effective_expires_unix_ms(),
-            FailureKind::ApprovalTimedOut
-        );
+        self.deadline.ensure_live()?;
         eyre::ensure!(
             self.outcome() == Some(ApprovalPreviewDisposition::ApprovedTest),
             FailureKind::ApprovalUnavailable
@@ -492,25 +530,29 @@ impl SharedPreview {
             *outcome = self.terminal();
         }
         if outcome.is_some() {
+            self.deadline.close();
             return false;
         }
         *outcome = Some(disposition);
+        self.deadline.close();
         true
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS;
+    use crate::protocol::APPROVAL_DIALOG_TIMEOUT_SECONDS;
     use std::sync::Barrier;
     use std::thread;
     #[test]
     fn winner_cannot_publish_after_original_wall_deadline() {
         let hub = SharedPreviewHub::default();
-        let mut request = hub.begin(Arc::new(AtomicBool::new(false))).unwrap();
+        let request = hub.begin(Arc::new(AtomicBool::new(false))).unwrap();
         assert!(request.resolve(ApprovalPreviewDisposition::ApprovedTest));
         drop(hub);
-        Arc::get_mut(&mut request).unwrap().snapshot.expires_unix_ms = 0;
-        assert!(Instant::now() < *request.deadline.lock().unwrap());
+        request.deadline.expire_wall_clock_for_test();
+        assert!(Instant::now() < request.deadline.snapshot().deadline);
         let mut called = false;
         assert!(
             request
@@ -577,31 +619,8 @@ mod tests {
             Some(ApprovalPreviewDisposition::Cancelled)
         );
         assert!(hub.snapshot().is_none());
-        let expired = SharedPreview {
-            snapshot: SharedPreviewSnapshot {
-                kind: "no-vault-preview-v1".into(),
-                credential: None,
-                update_manifest: None,
-                signing: None,
-                request_id: id,
-                expires_unix_ms: 0,
-            },
-            deadline: Mutex::new(Instant::now()),
-            max_deadline: Instant::now(),
-            extended_by_ms: AtomicU64::new(0),
-            authorization: None,
-            resolved_at: Mutex::new(None),
-            cancel: Arc::new(AtomicBool::new(false)),
-            outcome: Mutex::new(None),
-            supplied: Mutex::new(None),
-            selected_duration: Mutex::new(ApprovalDuration::Once15m),
-            supplied_manually: AtomicBool::new(false),
-            provider_requested: AtomicBool::new(false),
-            provider_failed: AtomicBool::new(false),
-        };
-        *expired.deadline.lock().unwrap() = Instant::now()
-            .checked_sub(Duration::from_millis(1))
-            .unwrap();
+        let expired = hub.begin(Arc::new(AtomicBool::new(false))).unwrap();
+        expired.deadline.expire_monotonic_for_test();
         assert!(!expired.resolve(ApprovalPreviewDisposition::ApprovedTest));
         assert_eq!(
             expired.outcome(),
@@ -609,47 +628,89 @@ mod tests {
         );
     }
     #[test]
-    fn local_deadline_extension_preserves_phone_snapshot_and_enforces_hard_cap() {
+    fn authoritative_deadline_extension_syncs_phone_snapshot_and_enforces_hard_cap() {
         let hub = SharedPreviewHub::default();
         let request = hub.begin(Arc::new(AtomicBool::new(false))).unwrap();
         let initial_snapshot = hub.snapshot().unwrap();
-        let initial_deadline = *request.deadline.lock().unwrap();
+        let initial_deadline = request.deadline.snapshot().deadline;
 
-        assert!(request.can_extend_local_deadline());
-        let first = request.extend_local_deadline(Duration::from_secs(30));
+        assert!(request.can_extend_deadline());
+        assert_eq!(initial_snapshot.extension_count, 0);
+        assert_eq!(initial_snapshot.extension_added_secs, 0);
+        assert!(initial_snapshot.started_unix_ms > 0);
+
+        let first = request.extend_deadline(Duration::from_secs(30));
         assert_eq!(first, Duration::from_secs(30));
         assert_eq!(
-            *request.deadline.lock().unwrap(),
+            request.deadline.snapshot().deadline,
             initial_deadline + Duration::from_secs(30)
         );
-        // Phone snapshot expires_unix_ms stays strictly immutable so remote clients never reject it.
+        // Phone snapshot immediately reflects the authoritative extended deadline & counters.
+        let synced = hub.snapshot().unwrap();
+        assert_eq!(synced.started_unix_ms, initial_snapshot.started_unix_ms);
         assert_eq!(
-            hub.snapshot().unwrap().expires_unix_ms,
-            initial_snapshot.expires_unix_ms
-        );
-        assert_eq!(
-            request.effective_expires_unix_ms(),
+            synced.expires_unix_ms,
             initial_snapshot.expires_unix_ms + 30_000
         );
+        assert_eq!(synced.extension_count, 1);
+        assert_eq!(synced.extension_added_secs, 30);
 
         // Extending past the hard cap clamps cleanly and disables further extensions.
-        let rest = request.extend_local_deadline(Duration::from_secs(600));
+        let rest = request.extend_deadline(Duration::from_secs(600));
         assert_eq!(
             rest,
             Duration::from_secs(
                 APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS - APPROVAL_DIALOG_TIMEOUT_SECONDS - 30
             )
         );
-        assert!(!request.can_extend_local_deadline());
+        assert!(!request.can_extend_deadline());
         assert_eq!(
-            request.extend_local_deadline(Duration::from_secs(30)),
+            request.extend_deadline(Duration::from_secs(30)),
             Duration::ZERO
+        );
+        let capped = hub.snapshot().unwrap();
+        assert_eq!(capped.extension_count, 2);
+        assert_eq!(
+            capped.extension_added_secs,
+            APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS - APPROVAL_DIALOG_TIMEOUT_SECONDS
+        );
+        assert_eq!(
+            capped.expires_unix_ms,
+            initial_snapshot.started_unix_ms + APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS * 1_000
         );
     }
     #[test]
-    fn expired_remote_window_hides_phone_snapshot_while_extended_local_window_stays_live() {
+    fn extended_request_stays_live_for_phone_and_desktop_past_original_deadline() {
         let now = wire::unix_ms().unwrap();
-        let started = Instant::now();
+        let started_instant = Instant::now()
+            .checked_sub(Duration::from_secs(61))
+            .unwrap_or_else(Instant::now);
+        let started_unix_ms = now.saturating_sub(61_000);
+        let deadline = Arc::new(
+            ApprovalDeadline::from_parts(
+                started_instant,
+                started_unix_ms,
+                Duration::from_secs(60),
+                Duration::from_secs(APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS),
+            )
+            .unwrap(),
+        );
+        // Simulate an extension that occurred before the original 60s expired.
+        let fresh = Arc::new(
+            ApprovalDeadline::from_parts(
+                Instant::now(),
+                now,
+                Duration::from_secs(1),
+                Duration::from_secs(APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            fresh.extend(Duration::from_secs(30)),
+            Duration::from_secs(30)
+        );
+        assert!(deadline.is_expired());
+        let initial = fresh.snapshot();
         let request = Arc::new(SharedPreview {
             snapshot: SharedPreviewSnapshot {
                 kind: "no-vault-preview-v1".into(),
@@ -657,11 +718,12 @@ mod tests {
                 update_manifest: None,
                 signing: None,
                 request_id: uuid::Uuid::new_v4().to_string(),
-                expires_unix_ms: now.saturating_sub(1_000),
+                started_unix_ms: initial.started_unix_ms,
+                expires_unix_ms: initial.expires_unix_ms,
+                extension_count: initial.extension_count,
+                extension_added_secs: initial.extension_added_secs,
             },
-            deadline: Mutex::new(started + Duration::from_secs(30)),
-            max_deadline: started + Duration::from_secs(240),
-            extended_by_ms: AtomicU64::new(30_000),
+            deadline: fresh,
             authorization: None,
             resolved_at: Mutex::new(None),
             cancel: Arc::new(AtomicBool::new(false)),
@@ -674,9 +736,11 @@ mod tests {
         });
         let hub = SharedPreviewHub::default();
         *hub.current.lock().unwrap() = Some(Arc::clone(&request));
-        // Remote phone polling no longer receives an already-expired wire timestamp.
-        assert!(hub.snapshot().is_none());
-        // Local desktop approval remains live through the extended window.
+        let snap = hub
+            .snapshot()
+            .expect("extended snapshot stays live on phone");
+        assert_eq!(snap.extension_count, 1);
+        assert_eq!(snap.extension_added_secs, 30);
         assert!(request.outcome().is_none());
         assert!(request.resolve(ApprovalPreviewDisposition::ApprovedTest));
         request.publication_valid().unwrap();

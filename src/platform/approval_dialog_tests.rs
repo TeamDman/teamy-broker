@@ -77,7 +77,7 @@ fn custom_window_opens_paints_captures_metadata_and_cancels_cleanly() {
         thread::sleep(Duration::from_millis(250));
         cancel_trigger.store(true, Ordering::SeqCst);
     });
-    let outcome = show_shared(&spec, 4242, &cancel, Some(work), true, None).unwrap();
+    let outcome = show_shared(&spec, 4242, &cancel, Some(work), true, None, None).unwrap();
     let result = outcome.preview;
     stopper.join().unwrap();
 
@@ -201,7 +201,7 @@ fn check_enter(cooldowns: ApprovalCooldowns) {
         }
         success
     });
-    let outcome = show_shared(&spec, 4242, &cancel, None, true, None).unwrap();
+    let outcome = show_shared(&spec, 4242, &cancel, None, true, None, None).unwrap();
     let result = outcome.preview;
     assert!(
         driver.join().unwrap(),
@@ -301,7 +301,7 @@ fn credential_dialog_keyboard_selects_duration_blocks_enter_on_selector_and_retu
         }
         success
     });
-    let outcome = show_shared(&spec, 4242, &cancel, None, true, None).unwrap();
+    let outcome = show_shared(&spec, 4242, &cancel, None, true, None, None).unwrap();
     assert!(
         driver.join().unwrap(),
         "Window did not follow expected duration keyboard flow"

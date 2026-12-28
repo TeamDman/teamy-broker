@@ -18,6 +18,7 @@ final class ApprovalNotifications {
     private final Context activity;
     private final NotificationManager manager;
     private String shown;
+    private long shownExpires;
 
     ApprovalNotifications(Context activity) {
         this.activity = activity;
@@ -34,9 +35,11 @@ final class ApprovalNotifications {
         }
     }
 
-    void pending(String id, long remaining, boolean signing, boolean cosign) {
-        if (id.equals(shown)) return;
-        clear();
+    void pending(String id, long expiresUnixMs, long remaining, boolean signing, boolean cosign, long maxTimeout) {
+        if (id.equals(shown) && expiresUnixMs == shownExpires) return;
+        if (!id.equals(shown)) {
+            clear();
+        }
         if (remaining <= 0
             || !manager.areNotificationsEnabled()
             || (Build.VERSION.SDK_INT >= 33 && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)) {
@@ -50,7 +53,6 @@ final class ApprovalNotifications {
             : (signing
                 ? "Open the app to approve or supply a signing passphrase."
                 : "Open the app to review a desktop request.");
-        long maxTimeout = signing ? 185000L : 60000L;
         Intent intent = new Intent(activity, BrokerActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent open = PendingIntent.getActivity(activity, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification notification = new Notification.Builder(activity, CHANNEL)
@@ -66,6 +68,7 @@ final class ApprovalNotifications {
         try {
             manager.notify(TAG, ID, notification);
             shown = id;
+            shownExpires = expiresUnixMs;
         } catch (SecurityException ignored) {
             clear();
         }
@@ -74,5 +77,6 @@ final class ApprovalNotifications {
     void clear() {
         manager.cancel(TAG, ID);
         shown = null;
+        shownExpires = 0L;
     }
 }

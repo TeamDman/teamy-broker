@@ -5,6 +5,7 @@ use super::approval_dialog_outcome::ApprovalDialogOutcome;
 use super::caller_process_tree::CallerProcessTree;
 use super::fullscreen_guard;
 use super::fullscreen_guard::FullscreenGameState;
+use crate::broker::approval_deadline::ApprovalDeadline;
 use crate::broker::grants::ApprovalDuration;
 use crate::broker::op_display_names::OpDisplayNames;
 use crate::broker::preferences::ApprovalCooldowns;
@@ -131,6 +132,10 @@ pub(crate) fn approve_signing_tracked_with_duration_and_caller(
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Explicitly passes request, OS-verified caller chain, preferences, shared mode, and authoritative deadline"
+)]
 pub(crate) fn show_signing_dialog_with_caller(
     request: &SignArtifactRequest,
     pid: u32,
@@ -139,6 +144,7 @@ pub(crate) fn show_signing_dialog_with_caller(
     work: Option<WorkGuard>,
     preferences: UserPreferences,
     shared_mode: bool,
+    authoritative_deadline: Option<Arc<ApprovalDeadline>>,
 ) -> eyre::Result<ApprovalDialogOutcome> {
     request.validate()?;
     eyre::ensure!(
@@ -161,7 +167,15 @@ pub(crate) fn show_signing_dialog_with_caller(
             "Raw signing keys stay inside teamy-broker. Esc closes desktop only. Deny cancels both devices."
                 .into();
     }
-    super::approval_dialog::show_shared(&spec, pid, cancel, work, false, None)
+    super::approval_dialog::show_shared(
+        &spec,
+        pid,
+        cancel,
+        work,
+        false,
+        None,
+        authoritative_deadline,
+    )
 }
 
 pub(crate) fn approve_signing_tracked_with_duration_using_guard(
@@ -190,6 +204,7 @@ pub(crate) fn approve_signing_tracked_with_duration_using_guard(
         work,
         preferences,
         false,
+        None,
     )?;
     eyre::ensure!(
         outcome.preview.task_dialog_hresult >= 0,
@@ -493,7 +508,7 @@ fn credential_shared_inner(
     )
     .with_cooldowns(preferences.approval_cooldowns)
     .with_max_grant_duration(preferences.max_grant_duration);
-    super::approval_dialog::show_shared(&spec, pid, cancel, work, false, shared)
+    super::approval_dialog::show_shared(&spec, pid, cancel, work, false, shared, None)
 }
 
 #[cfg(test)]
@@ -684,7 +699,7 @@ pub(crate) fn preview_shared_with_caller(
 ) -> eyre::Result<ApprovalPreviewResult> {
     let cooldowns = UserPreferences::load_for_dialog().approval_cooldowns;
     let spec = build_preview_spec_with_caller(pid, caller_tree).with_cooldowns(cooldowns);
-    super::approval_dialog::show_shared(&spec, pid, cancel, Some(work), true, Some(shared))
+    super::approval_dialog::show_shared(&spec, pid, cancel, Some(work), true, Some(shared), None)
         .map(|outcome| outcome.preview)
 }
 

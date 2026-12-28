@@ -40,6 +40,7 @@ use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::BitBlt;
 use windows_sys::Win32::Graphics::Gdi::CreateCompatibleBitmap;
 use windows_sys::Win32::Graphics::Gdi::CreateCompatibleDC;
+use windows_sys::Win32::Graphics::Gdi::DT_CALCRECT;
 use windows_sys::Win32::Graphics::Gdi::DT_CENTER;
 use windows_sys::Win32::Graphics::Gdi::DT_EDITCONTROL;
 use windows_sys::Win32::Graphics::Gdi::DT_LEFT;
@@ -212,7 +213,7 @@ fn draw_header(
     }
 
     let countdown_secs = state.countdown_seconds();
-    let countdown_text = format!("{countdown_secs}s");
+    let countdown_text = state.countdown_label();
     let countdown_fg = if countdown_secs <= 7 {
         COLOR_DANGER_RED
     } else if countdown_secs <= 15 {
@@ -243,6 +244,41 @@ fn draw_header(
         layout.subtitle_rect,
         COLOR_TEXT_SECONDARY,
     );
+    let started_text = state.started_elapsed_label();
+    if let Some(ext) = state.extension_label() {
+        let prefix = format!("{started_text} \u{00b7} ");
+        let prefix_w = measure_single_line_width(hdc, fonts.footer.0, &prefix);
+        draw_text_single_left(
+            hdc,
+            fonts.footer.0,
+            &prefix,
+            layout.timing_rect,
+            COLOR_TEXT_MUTED,
+        );
+        let ext_left = (layout.timing_rect.left + prefix_w).min(layout.timing_rect.right);
+        if ext_left < layout.timing_rect.right {
+            draw_text_single_left(
+                hdc,
+                fonts.notice.0,
+                &ext,
+                rect(
+                    ext_left,
+                    layout.timing_rect.top,
+                    layout.timing_rect.right,
+                    layout.timing_rect.bottom,
+                ),
+                palette.progress_accent,
+            );
+        }
+    } else {
+        draw_text_single_left(
+            hdc,
+            fonts.footer.0,
+            &started_text,
+            layout.timing_rect,
+            COLOR_TEXT_MUTED,
+        );
+    }
     fill_solid(
         hdc,
         rect(
@@ -772,6 +808,27 @@ fn draw_text_centered(hdc: HDC, font: HFONT, text: &str, mut area: RECT, color: 
     };
     // SAFETY: restores the DC's prior font.
     unsafe { SelectObject(hdc, old_font) };
+}
+
+fn measure_single_line_width(hdc: HDC, font: HFONT, text: &str) -> i32 {
+    let wide = identity::wide(text);
+    // SAFETY: selects our owned font into our owned DC.
+    let old_font = unsafe { SelectObject(hdc, font) };
+    let mut bounds = RECT::default();
+    let len = i32::try_from(wide.len().saturating_sub(1)).unwrap_or(0);
+    // SAFETY: `wide` is live UTF-16 and `bounds` is writable; `DT_CALCRECT` measures without drawing.
+    let _ = unsafe {
+        DrawTextW(
+            hdc,
+            wide.as_ptr(),
+            len,
+            &raw mut bounds,
+            DT_SINGLELINE | DT_CALCRECT | DT_NOPREFIX,
+        )
+    };
+    // SAFETY: restores the DC's prior font.
+    unsafe { SelectObject(hdc, old_font) };
+    (bounds.right - bounds.left).max(0)
 }
 
 fn draw_text_single_left(hdc: HDC, font: HFONT, text: &str, mut area: RECT, color: u32) {

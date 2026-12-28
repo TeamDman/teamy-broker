@@ -1,16 +1,14 @@
-use super::approval_dialog_model::MAX_TOTAL_TIMEOUT_MS;
-use super::approval_dialog_model::TOTAL_TIMEOUT_MS;
-use crate::broker::preferences::APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS;
-use crate::broker::preferences::APPROVAL_DIALOG_TIMEOUT_SECONDS;
+use crate::broker::approval_deadline::ApprovalDeadline;
+use crate::broker::approval_deadline_snapshot::ApprovalDeadlineSnapshot;
 use crate::broker::work_guard::WorkGuard;
 use crate::broker::work_kind::WorkKind;
 use crate::protocol::FailureKind;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+#[cfg(test)]
 use std::time::Instant;
 #[derive(Debug)]
 pub(crate) struct ApprovalDialogState {
@@ -18,25 +16,34 @@ pub(crate) struct ApprovalDialogState {
     pub dialog: Mutex<Option<WorkGuard>>,
     pub cancel: Arc<AtomicBool>,
     pub timed_out: AtomicBool,
-    pub deadline: Mutex<Instant>,
-    pub max_deadline: Instant,
-    pub limit_ms: AtomicU64,
-    pub max_limit_ms: u64,
+    pub deadline: Arc<ApprovalDeadline>,
 }
 impl ApprovalDialogState {
     #[must_use]
-    pub fn new(work: Option<WorkGuard>, cancel: Arc<AtomicBool>, started: Instant) -> Self {
+    pub fn with_deadline(
+        work: Option<WorkGuard>,
+        cancel: Arc<AtomicBool>,
+        deadline: Arc<ApprovalDeadline>,
+    ) -> Self {
         Self {
             work,
             dialog: Mutex::new(None),
             cancel,
             timed_out: AtomicBool::new(false),
-            deadline: Mutex::new(started + Duration::from_secs(APPROVAL_DIALOG_TIMEOUT_SECONDS)),
-            max_deadline: started + Duration::from_secs(APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS),
-            limit_ms: AtomicU64::new(TOTAL_TIMEOUT_MS),
-            max_limit_ms: MAX_TOTAL_TIMEOUT_MS,
+            deadline,
         }
     }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn new(work: Option<WorkGuard>, cancel: Arc<AtomicBool>, started: Instant) -> Self {
+        let deadline = Arc::new(
+            ApprovalDeadline::standard_dialog_at(started)
+                .expect("wall clock available for approval dialog state"),
+        );
+        Self::with_deadline(work, cancel, deadline)
+    }
+
     pub fn created(&self) {
         if let Some(work) = &self.work {
             let mut dialog = self.dialog.lock().expect("dialog state lock");
@@ -49,7 +56,13 @@ impl ApprovalDialogState {
         self.dialog.lock().expect("dialog state lock").take();
     }
 
-    /// Extend the active approval deadline by up to `extra`, clamped to `max_deadline`.
+    /// Return the live authoritative server deadline snapshot.
+    #[must_use]
+    pub fn deadline_snapshot(&self) -> ApprovalDeadlineSnapshot {
+        self.deadline.snapshot()
+    }
+
+    /// Extend the active authoritative deadline by up to `extra`, clamped to `max_deadline`.
     #[must_use]
     pub fn extend_timeout(&self, extra: Duration) -> Duration {
         if extra.is_zero()
@@ -58,24 +71,11 @@ impl ApprovalDialogState {
         {
             return Duration::ZERO;
         }
-        let mut deadline = self.deadline.lock().expect("dialog deadline lock");
-        if Instant::now() >= *deadline {
+        if self.deadline.is_expired() {
             self.timed_out.store(true, Ordering::SeqCst);
             return Duration::ZERO;
         }
-        let next = (*deadline + extra).min(self.max_deadline);
-        let added = next.saturating_duration_since(*deadline);
-        if added.is_zero() {
-            return Duration::ZERO;
-        }
-        *deadline = next;
-        let add_ms = u64::try_from(added.as_millis()).unwrap_or(0);
-        let _ = self
-            .limit_ms
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
-                Some(current.saturating_add(add_ms).min(self.max_limit_ms))
-            });
-        added
+        self.deadline.extend(extra)
     }
 
     #[must_use]
@@ -83,19 +83,7 @@ impl ApprovalDialogState {
         if self.cancel.load(Ordering::SeqCst) || self.timed_out.load(Ordering::SeqCst) {
             return false;
         }
-        let deadline = *self.deadline.lock().expect("dialog deadline lock");
-        Instant::now() < deadline && deadline < self.max_deadline
-    }
-
-    #[must_use]
-    pub fn remaining_us(&self) -> u64 {
-        let deadline = *self.deadline.lock().expect("dialog deadline lock");
-        u64::try_from(
-            deadline
-                .saturating_duration_since(Instant::now())
-                .as_micros(),
-        )
-        .unwrap_or(u64::MAX)
+        self.deadline.can_extend()
     }
 
     pub fn should_close(&self, milliseconds: usize) -> bool {
@@ -103,9 +91,7 @@ impl ApprovalDialogState {
             return true;
         }
         let elapsed_ms = u64::try_from(milliseconds).unwrap_or(u64::MAX);
-        if elapsed_ms >= self.limit_ms.load(Ordering::SeqCst)
-            || Instant::now() >= *self.deadline.lock().expect("dialog deadline lock")
-        {
+        if elapsed_ms >= self.deadline.current_limit_ms() || self.deadline.is_expired() {
             self.timed_out.store(true, Ordering::SeqCst);
             return true;
         }
@@ -125,8 +111,7 @@ impl ApprovalDialogState {
             FailureKind::RequestCancelled
         );
         eyre::ensure!(
-            !self.timed_out.load(Ordering::SeqCst)
-                && Instant::now() < *self.deadline.lock().expect("dialog deadline lock"),
+            !self.timed_out.load(Ordering::SeqCst) && !self.deadline.is_expired(),
             FailureKind::ApprovalTimedOut
         );
         Ok(approved)
@@ -136,22 +121,27 @@ impl ApprovalDialogState {
 mod tests {
     use super::*;
     use crate::broker::preferences::APPROVAL_DIALOG_EXTENSION_STEP_SECONDS;
+    use crate::broker::preferences::APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS;
+    use crate::broker::preferences::APPROVAL_DIALOG_TIMEOUT_SECONDS;
     use crate::broker::work_state::WorkState;
+    use crate::platform::approval_dialog_model::MAX_TOTAL_TIMEOUT_MS;
+    use crate::protocol::wire;
     use std::cell::Cell;
     fn timer_state(deadline: Instant) -> ApprovalDialogState {
-        let max_extra = Duration::from_secs(
-            APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS - APPROVAL_DIALOG_TIMEOUT_SECONDS,
+        let now = Instant::now();
+        let auth = Arc::new(
+            ApprovalDeadline::from_parts(
+                now,
+                wire::unix_ms().unwrap(),
+                Duration::from_secs(APPROVAL_DIALOG_TIMEOUT_SECONDS),
+                Duration::from_secs(APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS),
+            )
+            .unwrap(),
         );
-        ApprovalDialogState {
-            work: None,
-            dialog: Mutex::new(None),
-            cancel: Arc::new(AtomicBool::new(false)),
-            timed_out: AtomicBool::new(false),
-            deadline: Mutex::new(deadline),
-            max_deadline: deadline + max_extra,
-            limit_ms: AtomicU64::new(TOTAL_TIMEOUT_MS),
-            max_limit_ms: MAX_TOTAL_TIMEOUT_MS,
+        if deadline <= now {
+            auth.expire_monotonic_for_test();
         }
+        ApprovalDialogState::with_deadline(None, Arc::new(AtomicBool::new(false)), auth)
     }
     #[test]
     fn cancellation_precedes_timer_attention() {

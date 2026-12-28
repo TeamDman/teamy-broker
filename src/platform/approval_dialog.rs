@@ -22,9 +22,10 @@ use super::approval_window_theme::WindowFonts;
 use super::approval_window_theme::mode_palette;
 use super::extend_timeout_button_state::ExtendTimeoutButtonState;
 use super::identity;
+use crate::broker::approval_deadline::ApprovalDeadline;
+use crate::broker::approval_deadline_snapshot::ApprovalDeadlineSnapshot;
 use crate::broker::grants::ApprovalDuration;
 use crate::broker::preferences::APPROVAL_DIALOG_EXTENSION_STEP_SECONDS;
-use crate::broker::preferences::APPROVAL_DIALOG_TIMEOUT_SECONDS;
 use crate::broker::shared_preview::SharedPreview;
 use crate::broker::work_guard::WorkGuard;
 use crate::protocol::ApprovalPreviewDisposition;
@@ -192,6 +193,9 @@ struct WindowMutState {
     closing: bool,
     tracking_mouse: bool,
     last_countdown_secs: u64,
+    last_elapsed_secs: u64,
+    last_extension_count: u32,
+    last_extension_added_secs: u64,
     last_approve_arming_secs: u64,
     last_deny_arming_secs: u64,
     last_progress_subpixel: (i32, u8),
@@ -200,7 +204,6 @@ struct WindowMutState {
 struct WindowRuntime<'a> {
     spec: &'a ApprovalDialogSpec,
     context: &'a ApprovalDialogContext<'a>,
-    started: Instant,
     edit_bg_brush: OwnedBrush,
     inner: RefCell<WindowMutState>,
 }
@@ -454,25 +457,32 @@ fn sync_window_geometry_to_layout(hwnd: HWND, runtime: &WindowRuntime<'_>, recen
 }
 
 fn handle_timer(hwnd: HWND, runtime: &WindowRuntime<'_>) {
-    let elapsed = runtime.started.elapsed();
-    let elapsed_ms = usize::try_from(elapsed.as_millis()).unwrap_or(usize::MAX);
-    let remaining_us = runtime.context.state.remaining_us();
+    let now = Instant::now();
+    let deadline_snap = runtime.context.state.deadline_snapshot();
+    let elapsed_ms = usize::try_from(
+        now.saturating_duration_since(deadline_snap.started_instant)
+            .as_millis(),
+    )
+    .unwrap_or(usize::MAX);
     let can_extend = runtime.context.state.can_extend_timeout()
         && runtime
             .context
             .shared
             .as_ref()
-            .is_none_or(|shared| shared.can_extend_local_deadline());
+            .is_none_or(|shared| shared.can_extend_deadline());
 
     let (full_repaint, progress_rect_to_repaint, needs_relayout, just_armed) = {
         let mut state = runtime.inner.borrow_mut();
         let prev_can_extend = state.ui.extend_timeout.is_enabled();
-        state.ui.sync_timeout(remaining_us, can_extend);
+        state.ui.sync_deadline(&deadline_snap, now, can_extend);
         let visible_micros = state.shown_at.map_or(0, |shown| {
             u64::try_from(shown.elapsed().as_micros()).unwrap_or(u64::MAX)
         });
         state.ui.update_visible_elapsed_us(visible_micros);
         let secs = state.ui.countdown_seconds();
+        let elapsed_secs = state.ui.elapsed_secs;
+        let extension_count = state.ui.extension_count;
+        let extension_added_secs = state.ui.extension_added_secs;
         let approve_arming_secs = state.ui.approve_arming_seconds();
         let deny_arming_secs = state.ui.deny_arming_seconds();
         let track_w =
@@ -481,11 +491,17 @@ fn handle_timer(hwnd: HWND, runtime: &WindowRuntime<'_>) {
         let armed_now = (state.last_approve_arming_secs > 0 && approve_arming_secs == 0)
             || (state.last_deny_arming_secs > 0 && deny_arming_secs == 0);
         let mut full = secs != state.last_countdown_secs
+            || elapsed_secs != state.last_elapsed_secs
+            || extension_count != state.last_extension_count
+            || extension_added_secs != state.last_extension_added_secs
             || approve_arming_secs != state.last_approve_arming_secs
             || deny_arming_secs != state.last_deny_arming_secs
             || prev_can_extend != state.ui.extend_timeout.is_enabled();
         let progress_changed = subpixel != state.last_progress_subpixel;
         state.last_countdown_secs = secs;
+        state.last_elapsed_secs = elapsed_secs;
+        state.last_extension_count = extension_count;
+        state.last_extension_added_secs = extension_added_secs;
         state.last_approve_arming_secs = approve_arming_secs;
         state.last_deny_arming_secs = deny_arming_secs;
         state.last_progress_subpixel = subpixel;
@@ -534,26 +550,25 @@ fn handle_timer(hwnd: HWND, runtime: &WindowRuntime<'_>) {
 fn activate_extend_timeout(hwnd: HWND, runtime: &WindowRuntime<'_>) {
     let step = Duration::from_secs(APPROVAL_DIALOG_EXTENSION_STEP_SECONDS);
     let added = if let Some(shared) = &runtime.context.shared {
-        let allowed = shared.extend_local_deadline(step);
-        if allowed.is_zero() {
-            Duration::ZERO
-        } else {
-            runtime.context.state.extend_timeout(allowed)
-        }
+        shared.extend_deadline(step)
     } else {
         runtime.context.state.extend_timeout(step)
     };
-    let remaining_us = runtime.context.state.remaining_us();
+    let now = Instant::now();
+    let deadline_snap = runtime.context.state.deadline_snapshot();
     let can_extend = runtime.context.state.can_extend_timeout()
         && runtime
             .context
             .shared
             .as_ref()
-            .is_none_or(|shared| shared.can_extend_local_deadline());
+            .is_none_or(|shared| shared.can_extend_deadline());
     let mut state = runtime.inner.borrow_mut();
-    state.ui.sync_timeout(remaining_us, can_extend);
+    state.ui.sync_deadline(&deadline_snap, now, can_extend);
     let track_w = state.layout.progress_track_rect.right - state.layout.progress_track_rect.left;
     state.last_countdown_secs = state.ui.countdown_seconds();
+    state.last_elapsed_secs = state.ui.elapsed_secs;
+    state.last_extension_count = state.ui.extension_count;
+    state.last_extension_added_secs = state.ui.extension_added_secs;
     state.last_progress_subpixel = state.ui.progress_subpixel(track_w);
     drop(state);
     if !added.is_zero() || !can_extend {
@@ -1157,14 +1172,23 @@ fn prepare_and_run_modal(hwnd: HWND, runtime: &WindowRuntime<'_>) {
     }
 }
 
-fn initial_window_state(spec: &ApprovalDialogSpec) -> WindowMutState {
+fn initial_window_state(
+    spec: &ApprovalDialogSpec,
+    initial_deadline: &ApprovalDeadlineSnapshot,
+    can_extend: bool,
+) -> WindowMutState {
     let fonts = WindowFonts::for_dpi(96);
-    let ui = DialogUiState::new(spec, spec.show_supply_section);
+    let mut ui = DialogUiState::new(spec, spec.show_supply_section);
+    ui.sync_deadline(initial_deadline, Instant::now(), can_extend);
     let layout = WindowLayout::compute(spec, &ui, 96, &fonts);
     let track_w = layout.progress_track_rect.right - layout.progress_track_rect.left;
     let subpixel = ui.progress_subpixel(track_w);
     let approve_arming_secs = ui.approve_arming_seconds();
     let deny_arming_secs = ui.deny_arming_seconds();
+    let countdown_secs = ui.countdown_seconds();
+    let elapsed_secs = ui.elapsed_secs;
+    let extension_count = ui.extension_count;
+    let extension_added_secs = ui.extension_added_secs;
     WindowMutState {
         ui,
         fonts,
@@ -1173,7 +1197,10 @@ fn initial_window_state(spec: &ApprovalDialogSpec) -> WindowMutState {
         selected: DENY,
         closing: false,
         tracking_mouse: false,
-        last_countdown_secs: APPROVAL_DIALOG_TIMEOUT_SECONDS,
+        last_countdown_secs: countdown_secs,
+        last_elapsed_secs: elapsed_secs,
+        last_extension_count: extension_count,
+        last_extension_added_secs: extension_added_secs,
         last_approve_arming_secs: approve_arming_secs,
         last_deny_arming_secs: deny_arming_secs,
         last_progress_subpixel: subpixel,
@@ -1187,11 +1214,27 @@ pub(crate) fn show_shared(
     work: Option<WorkGuard>,
     preview: bool,
     shared: Option<Arc<SharedPreview>>,
+    authoritative_deadline: Option<Arc<ApprovalDeadline>>,
 ) -> eyre::Result<ApprovalDialogOutcome> {
-    let started_unix_ms = wire::unix_ms()?;
     let started = Instant::now();
-    let state =
-        super::approval_dialog_state::ApprovalDialogState::new(work, Arc::clone(cancel), started);
+    let deadline = if let Some(shared_ref) = &shared {
+        shared_ref.deadline()
+    } else if let Some(external) = authoritative_deadline {
+        external
+    } else {
+        Arc::new(ApprovalDeadline::standard_dialog_at(started)?)
+    };
+    let initial_deadline = deadline.snapshot();
+    let started_unix_ms = initial_deadline.started_unix_ms;
+    let state = super::approval_dialog_state::ApprovalDialogState::with_deadline(
+        work,
+        Arc::clone(cancel),
+        deadline,
+    );
+    let can_extend = state.can_extend_timeout()
+        && shared
+            .as_ref()
+            .is_none_or(|item| item.can_extend_deadline());
     let context = ApprovalDialogContext {
         state: &state,
         secret_input: Mutex::new(None),
@@ -1218,9 +1261,8 @@ pub(crate) fn show_shared(
     let runtime = WindowRuntime {
         spec,
         context: &context,
-        started,
         edit_bg_brush: OwnedBrush::solid(COLOR_INPUT_BG),
-        inner: RefCell::new(initial_window_state(spec)),
+        inner: RefCell::new(initial_window_state(spec, &initial_deadline, can_extend)),
     };
 
     let class_name = identity::wide(WINDOW_CLASS_NAME);

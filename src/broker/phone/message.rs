@@ -103,6 +103,21 @@ impl Message {
             }
             "register-cosigner" => self.validate_register_cosigner()?,
             "cosign" => self.validate_cosign()?,
+            "extend" => {
+                uuid::Uuid::parse_str(
+                    self.request_id
+                        .as_deref()
+                        .ok_or_else(|| eyre::eyre!("missing request ID"))?,
+                )?;
+                eyre::ensure!(
+                    self.decision.is_none()
+                        && self.duration_seconds.is_none()
+                        && self.cosigner_spki_b64.is_none()
+                        && self.cosignature_b64.is_none()
+                        && self.includes_pfx.is_none(),
+                    "phone operation rejected"
+                );
+            }
             _ => return Err(eyre::eyre!("phone operation rejected")),
         }
         Ok(())

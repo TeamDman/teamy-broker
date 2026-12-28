@@ -98,6 +98,22 @@ final class PhoneConnection implements AutoCloseable {
         return sendRequest(request, next, value, null);
     }
 
+    JSONObject extend(String id) throws Exception {
+        if (id == null) {
+            throw new Exception("extend request ID required");
+        }
+        long next = Math.addExact(sequence, 1);
+        JSONObject request = new JSONObject()
+            .put("version", 1)
+            .put("scope", PhoneIdentity.SCOPE)
+            .put("session_id", session)
+            .put("sequence", next)
+            .put("operation", "extend")
+            .put("request_id", id)
+            .put("decision", JSONObject.NULL);
+        return sendRequest(request, next, null, null);
+    }
+
     JSONObject supplySigning(String id, byte[] passphrase, byte[] pfxBase64, Long durationSeconds) throws Exception {
         try {
             if (id == null || passphrase == null || passphrase.length == 0 || passphrase.length > SigningSupplyInput.MAX_PASSPHRASE_BYTES) {

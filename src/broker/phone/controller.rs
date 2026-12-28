@@ -23,6 +23,7 @@ use crate::broker::signing::p256_cosignature::validate_and_fingerprint_p256_spki
 use crate::broker::signing::p256_cosignature::verify_p256_cosignature;
 use crate::broker::synthetic_credential_fixture;
 use crate::paths::AppHome;
+use crate::protocol::APPROVAL_DIALOG_EXTENSION_STEP_SECONDS;
 use crate::protocol::AcquireRequest;
 use crate::protocol::ApprovalPreviewDisposition;
 use crate::protocol::PhoneCosignManifestResult;
@@ -46,6 +47,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU8;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 use std::time::Instant;
 
 #[derive(Debug)]
@@ -866,6 +868,30 @@ impl Controller {
             "phone revoked or replaced"
         );
         Ok(self.credential_hub().supply(id, bytes))
+    }
+
+    /// Extend the authoritative server deadline of an active preview, credential, or signing
+    /// request matching `id` by one bounded `+30s` step (never exceeding the 300s ceiling).
+    ///
+    /// Hardware co-sign requests retain their fixed 60-second window and reject extension.
+    pub(super) fn extend_deadline(
+        &self,
+        generation: &str,
+        certificate: &[u8],
+        id: &str,
+    ) -> eyre::Result<bool> {
+        eyre::ensure!(
+            self.authorized(generation, certificate)?,
+            "phone revoked or replaced"
+        );
+        let step = Duration::from_secs(APPROVAL_DIALOG_EXTENSION_STEP_SECONDS);
+        if let Some(pending) = self.signing_hub.active(id) {
+            if pending.generation() != generation {
+                return Ok(false);
+            }
+            return Ok(!pending.extend_deadline(step).is_zero());
+        }
+        Ok(self.credential_hub().extend_deadline(id, step) || self.hub().extend_deadline(id, step))
     }
     pub(super) fn pairing_live(&self) -> eyre::Result<bool> {
         Ok(self

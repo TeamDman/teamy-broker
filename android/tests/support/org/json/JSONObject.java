@@ -50,4 +50,12 @@ public class JSONObject {
     public JSONObject put(String name, long value) throws JSONException {
         return put(name, Long.valueOf(value));
     }
+
+    public JSONObject put(String name, boolean value) throws JSONException {
+        return put(name, Boolean.valueOf(value));
+    }
+
+    public java.util.Iterator<String> keys() {
+        return fields.keySet().iterator();
+    }
 }

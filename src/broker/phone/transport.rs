@@ -136,97 +136,122 @@ async fn apply_message<S: AsyncRead + AsyncWrite + Unpin>(
     certificate: &[u8],
     peer: &impl PeerCheck,
 ) -> eyre::Result<Option<bool>> {
-    let accepted = if message.operation == "supply" {
-        let bytes = time::timeout(super::timing::WRITE, wire::read_secret(tls)).await??;
-        peer.verify().await?;
-        Some(
-            controller.supply(
+    match message.operation.as_str() {
+        "supply" => {
+            let bytes = time::timeout(super::timing::WRITE, wire::read_secret(tls)).await??;
+            peer.verify().await?;
+            let id = message
+                .request_id
+                .as_deref()
+                .ok_or_else(|| eyre::eyre!("missing request ID"))?;
+            Ok(Some(controller.supply(
                 &record.generation,
                 certificate,
-                message
-                    .request_id
-                    .as_deref()
-                    .ok_or_else(|| eyre::eyre!("missing request ID"))?,
+                id,
                 bytes,
-            )?,
-        )
-    } else if message.operation == "supply-signing" {
-        let passphrase = time::timeout(super::timing::WRITE, wire::read_secret(tls)).await??;
-        let pfx_base64 = if message.includes_pfx == Some(true) {
-            Some(
-                time::timeout(
-                    super::timing::WRITE,
-                    wire::read_bounded_secret(tls, MAX_SIGNING_PFX_BASE64),
-                )
-                .await??,
-            )
-        } else {
-            None
-        };
-        peer.verify().await?;
-        let duration = message.explicit_approval_duration()?;
-        Some(
-            controller.supply_signing(
+            )?))
+        }
+        "supply-signing" => {
+            apply_supply_signing(message, tls, controller, record, certificate, peer).await
+        }
+        "decide" => {
+            let decision = parse_disposition(message.decision.as_deref())?;
+            let duration = message.explicit_approval_duration()?;
+            let id = message
+                .request_id
+                .as_deref()
+                .ok_or_else(|| eyre::eyre!("missing preview ID"))?;
+            Ok(Some(controller.resolve(
                 &record.generation,
                 certificate,
-                message
-                    .request_id
-                    .as_deref()
-                    .ok_or_else(|| eyre::eyre!("missing signing request ID"))?,
-                passphrase,
-                pfx_base64,
-                duration,
-            )?,
-        )
-    } else if message.operation == "decide" {
-        let decision = match message.decision.as_deref() {
-            Some("approve") => ApprovalPreviewDisposition::ApprovedTest,
-            Some("deny") => ApprovalPreviewDisposition::DeniedTest,
-            Some("cancel") => ApprovalPreviewDisposition::Cancelled,
-            _ => return Err(eyre::eyre!("phone operation rejected")),
-        };
-        let duration = message.explicit_approval_duration()?;
-        Some(
-            controller.resolve(
-                &record.generation,
-                certificate,
-                message
-                    .request_id
-                    .as_deref()
-                    .ok_or_else(|| eyre::eyre!("missing preview ID"))?,
+                id,
                 decision,
                 duration,
-            )?,
-        )
-    } else if message.operation == "register-cosigner" {
-        let spki = message
-            .cosigner_spki_b64
-            .as_deref()
-            .ok_or_else(|| eyre::eyre!("missing cosigner SPKI"))?;
-        Some(controller.register_cosigner(&record.generation, certificate, spki)?)
-    } else if message.operation == "cosign" {
-        let decision = match message.decision.as_deref() {
-            Some("approve") => ApprovalPreviewDisposition::ApprovedTest,
-            Some("deny") => ApprovalPreviewDisposition::DeniedTest,
-            Some("cancel") => ApprovalPreviewDisposition::Cancelled,
-            _ => return Err(eyre::eyre!("phone operation rejected")),
-        };
-        Some(
-            controller.resolve_cosign(
+            )?))
+        }
+        "register-cosigner" => {
+            let spki = message
+                .cosigner_spki_b64
+                .as_deref()
+                .ok_or_else(|| eyre::eyre!("missing cosigner SPKI"))?;
+            Ok(Some(controller.register_cosigner(
                 &record.generation,
                 certificate,
-                message
-                    .request_id
-                    .as_deref()
-                    .ok_or_else(|| eyre::eyre!("missing cosign ID"))?,
+                spki,
+            )?))
+        }
+        "cosign" => {
+            let decision = parse_disposition(message.decision.as_deref())?;
+            let id = message
+                .request_id
+                .as_deref()
+                .ok_or_else(|| eyre::eyre!("missing cosign ID"))?;
+            Ok(Some(controller.resolve_cosign(
+                &record.generation,
+                certificate,
+                id,
                 decision,
                 message.cosignature_b64.as_deref(),
-            )?,
+            )?))
+        }
+        "extend" => {
+            let id = message
+                .request_id
+                .as_deref()
+                .ok_or_else(|| eyre::eyre!("missing request ID"))?;
+            Ok(Some(controller.extend_deadline(
+                &record.generation,
+                certificate,
+                id,
+            )?))
+        }
+        _ => Ok(None),
+    }
+}
+
+async fn apply_supply_signing<S: AsyncRead + AsyncWrite + Unpin>(
+    message: &Message,
+    tls: &mut TlsStream<S>,
+    controller: &Controller,
+    record: &Record,
+    certificate: &[u8],
+    peer: &impl PeerCheck,
+) -> eyre::Result<Option<bool>> {
+    let passphrase = time::timeout(super::timing::WRITE, wire::read_secret(tls)).await??;
+    let pfx_base64 = if message.includes_pfx == Some(true) {
+        Some(
+            time::timeout(
+                super::timing::WRITE,
+                wire::read_bounded_secret(tls, MAX_SIGNING_PFX_BASE64),
+            )
+            .await??,
         )
     } else {
         None
     };
-    Ok(accepted)
+    peer.verify().await?;
+    let duration = message.explicit_approval_duration()?;
+    let id = message
+        .request_id
+        .as_deref()
+        .ok_or_else(|| eyre::eyre!("missing signing request ID"))?;
+    Ok(Some(controller.supply_signing(
+        &record.generation,
+        certificate,
+        id,
+        passphrase,
+        pfx_base64,
+        duration,
+    )?))
+}
+
+fn parse_disposition(decision: Option<&str>) -> eyre::Result<ApprovalPreviewDisposition> {
+    match decision {
+        Some("approve") => Ok(ApprovalPreviewDisposition::ApprovedTest),
+        Some("deny") => Ok(ApprovalPreviewDisposition::DeniedTest),
+        Some("cancel") => Ok(ApprovalPreviewDisposition::Cancelled),
+        _ => Err(eyre::eyre!("phone operation rejected")),
+    }
 }
 async fn accept_tls<S: AsyncRead + AsyncWrite + Unpin>(
     socket: S,

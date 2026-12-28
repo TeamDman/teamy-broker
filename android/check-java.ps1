@@ -112,3 +112,13 @@ if ($LASTEXITCODE) { throw 'Signing supply input contract failed' }
 if ($LASTEXITCODE) { throw 'OnePassword helper compile failed' }
 & java -cp $out dev.teamy.broker.dummy.OnePasswordHelperTest
 if ($LASTEXITCODE) { throw 'OnePassword helper contract failed' }
+
+& javac -d $out (Join-Path $root 'tests/support/org/json/JSONException.java') (Join-Path $root 'tests/support/org/json/JSONObject.java') (Join-Path $root 'src/dev/teamy/broker/dummy/ApprovalTimeline.java') (Join-Path $root 'tests/ApprovalTimelineTest.java')
+if ($LASTEXITCODE) { throw 'Approval timeline compile failed' }
+& java -cp $out dev.teamy.broker.dummy.ApprovalTimelineTest
+if ($LASTEXITCODE) { throw 'Approval timeline contract failed' }
+
+& javac -d $out (Join-Path $root 'src/dev/teamy/broker/dummy/ScreenCapturePolicy.java') (Join-Path $root 'tests/ScreenCapturePolicyTest.java')
+if ($LASTEXITCODE) { throw 'Screen capture policy compile failed' }
+& java -cp $out dev.teamy.broker.dummy.ScreenCapturePolicyTest
+if ($LASTEXITCODE) { throw 'Screen capture policy contract failed' }

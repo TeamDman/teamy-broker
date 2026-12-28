@@ -159,6 +159,7 @@ fn spawn_desktop_signing_race(
     let cancel_for_dialog = Arc::clone(desktop_cancel);
     let request_for_dialog = request.clone();
     let controller_for_dialog = Arc::clone(controller);
+    let authoritative_deadline = pending.deadline();
     task::spawn_blocking(move || {
         match native_approval::show_signing_dialog_with_caller(
             &request_for_dialog,
@@ -168,6 +169,7 @@ fn spawn_desktop_signing_race(
             None,
             preferences,
             true,
+            Some(authoritative_deadline),
         ) {
             Ok(outcome) if outcome.preview.task_dialog_hresult >= 0 => {
                 match outcome.preview.disposition {

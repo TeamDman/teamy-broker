@@ -1,4 +1,7 @@
 use super::extend_timeout_button_state::ExtendTimeoutButtonState;
+use crate::broker::approval_deadline_snapshot::ApprovalDeadlineSnapshot;
+use crate::broker::approval_deadline_snapshot::format_extension_label;
+use crate::broker::approval_deadline_snapshot::format_started_clock_local;
 use crate::broker::grants::ApprovalDuration;
 use crate::broker::preferences::APPROVAL_DIALOG_EXTENSION_STEP_SECONDS;
 use crate::broker::preferences::APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS;
@@ -9,6 +12,7 @@ use crate::broker::preferences::UserPreferences;
 use crate::broker::shared_preview::SharedPreview;
 use crate::protocol::SensitivityTier;
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 pub(crate) const APPROVE: i32 = 100;
 pub(crate) const DENY: i32 = 101;
@@ -16,6 +20,7 @@ pub(crate) const SUPPLY: i32 = 102;
 pub(crate) const CLOSED: i32 = 2;
 pub(crate) const TOTAL_TIMEOUT_MS: u64 = APPROVAL_DIALOG_TIMEOUT_SECONDS * 1_000;
 pub(crate) const TOTAL_TIMEOUT_US: u64 = TOTAL_TIMEOUT_MS * 1_000;
+#[cfg(test)]
 pub(crate) const MAX_TOTAL_TIMEOUT_MS: u64 = APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS * 1_000;
 pub(crate) const EXTEND_TIMEOUT_LABEL: &str = "+30s";
 const _: () = assert!(APPROVAL_DIALOG_EXTENSION_STEP_SECONDS == 30);
@@ -214,6 +219,10 @@ pub(crate) struct DialogUiState {
     pub hovered: Option<ApprovalButtonKind>,
     pub pressed: Option<ApprovalButtonKind>,
     pub status_banner: Option<ApprovalStatusBanner>,
+    pub started_unix_ms: u64,
+    pub elapsed_secs: u64,
+    pub extension_count: u32,
+    pub extension_added_secs: u64,
     pub remaining_us: u64,
     pub progress_scale_us: u64,
     pub extend_timeout: ExtendTimeoutButtonState,
@@ -262,6 +271,10 @@ impl DialogUiState {
             hovered: None,
             pressed: None,
             status_banner: spec.initial_banner.clone(),
+            started_unix_ms: 0,
+            elapsed_secs: 0,
+            extension_count: 0,
+            extension_added_secs: 0,
             remaining_us: TOTAL_TIMEOUT_US,
             progress_scale_us: TOTAL_TIMEOUT_US,
             extend_timeout: if APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS > APPROVAL_DIALOG_TIMEOUT_SECONDS
@@ -431,6 +444,47 @@ impl DialogUiState {
         self.remaining_us = remaining_us;
         self.progress_scale_us = self.progress_scale_us.max(remaining_us);
         self.set_can_extend_timeout(can_extend_timeout);
+    }
+
+    /// Synchronize countdown, progress scale, started time, elapsed age, extension counters, and
+    /// `+30s` availability from the authoritative server deadline snapshot.
+    pub fn sync_deadline(
+        &mut self,
+        snapshot: &ApprovalDeadlineSnapshot,
+        now: Instant,
+        can_extend_timeout: bool,
+    ) {
+        let initial_us =
+            u64::try_from(snapshot.initial_duration.as_micros()).unwrap_or(TOTAL_TIMEOUT_US);
+        let remaining_us = snapshot.remaining_us_at(now);
+        self.started_unix_ms = snapshot.started_unix_ms;
+        self.elapsed_secs = snapshot.elapsed_secs_at(now);
+        self.extension_count = snapshot.extension_count;
+        self.extension_added_secs = snapshot.extension_added_secs;
+        self.progress_scale_us = self.progress_scale_us.max(initial_us).max(remaining_us);
+        self.sync_timeout(remaining_us, can_extend_timeout);
+    }
+
+    /// Formatted remaining countdown label (e.g. `138s left`).
+    #[must_use]
+    pub fn countdown_label(&self) -> String {
+        format!("{}s left", self.countdown_seconds())
+    }
+
+    /// Formatted request start time and elapsed age (e.g. `Started 17:27:01 · 42s ago`).
+    #[must_use]
+    pub fn started_elapsed_label(&self) -> String {
+        format!(
+            "Started {} \u{00b7} {}s ago",
+            format_started_clock_local(self.started_unix_ms),
+            self.elapsed_secs
+        )
+    }
+
+    /// Formatted extension indicator whenever extended (e.g. `+90s added (3× +30s)`).
+    #[must_use]
+    pub fn extension_label(&self) -> Option<String> {
+        format_extension_label(self.extension_count, self.extension_added_secs)
     }
 
     pub fn set_can_extend_timeout(&mut self, enabled: bool) {

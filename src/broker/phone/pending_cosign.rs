@@ -1,8 +1,8 @@
 use super::cosign_outcome::CosignOutcome;
+use crate::broker::approval_deadline::ApprovalDeadline;
 use crate::protocol::PhoneCosignManifestResult;
 use crate::protocol::SharedPreviewSnapshot;
 use crate::protocol::SignedUpdateManifest;
-use crate::protocol::wire;
 use std::fmt::Debug;
 use std::fmt::Formatter;
 use std::fmt::Result as FmtResult;
@@ -20,7 +20,7 @@ pub struct PendingCosign {
     snapshot: SharedPreviewSnapshot,
     generation: String,
     manifest: SignedUpdateManifest,
-    deadline: Mutex<Instant>,
+    deadline: Arc<ApprovalDeadline>,
     cancel: Arc<AtomicBool>,
     outcome: Mutex<Option<CosignOutcome>>,
     notify: Notify,
@@ -39,13 +39,15 @@ impl PendingCosign {
         cancel: Arc<AtomicBool>,
     ) -> eyre::Result<Self> {
         manifest.validate()?;
-        let expires_unix_ms = wire::unix_ms()?
-            .checked_add(60_000)
-            .ok_or_else(|| eyre::eyre!("invalid clock"))?;
+        let deadline = Arc::new(ApprovalDeadline::fixed(Duration::from_mins(1))?);
+        let initial = deadline.snapshot();
         let snapshot = SharedPreviewSnapshot {
             kind: "update-cosign-v1".into(),
             request_id: uuid::Uuid::new_v4().to_string(),
-            expires_unix_ms,
+            started_unix_ms: initial.started_unix_ms,
+            expires_unix_ms: initial.expires_unix_ms,
+            extension_count: 0,
+            extension_added_secs: 0,
             credential: None,
             update_manifest: Some(Box::new(manifest.clone())),
             signing: None,
@@ -54,7 +56,7 @@ impl PendingCosign {
             snapshot,
             generation,
             manifest,
-            deadline: Mutex::new(Instant::now() + Duration::from_mins(1)),
+            deadline,
             cancel,
             outcome: Mutex::new(None),
             notify: Notify::new(),
@@ -84,9 +86,7 @@ impl PendingCosign {
     fn terminal(&self) -> Option<CosignOutcome> {
         if self.cancel.load(Ordering::SeqCst) {
             Some(CosignOutcome::Cancelled)
-        } else if Instant::now() >= *self.deadline.lock().expect("cosign deadline lock")
-            || wire::unix_ms().is_ok_and(|now| now >= self.snapshot.expires_unix_ms)
-        {
+        } else if self.deadline.is_expired() {
             Some(CosignOutcome::TimedOut)
         } else {
             None
@@ -102,6 +102,9 @@ impl PendingCosign {
         let mut guard = self.outcome.lock().expect("cosign outcome lock");
         if guard.is_none() {
             *guard = self.terminal();
+            if guard.is_some() {
+                self.deadline.close();
+            }
         }
         guard.clone()
     }
@@ -116,9 +119,11 @@ impl PendingCosign {
             *guard = self.terminal();
         }
         if guard.is_some() {
+            self.deadline.close();
             return false;
         }
         *guard = Some(CosignOutcome::Approved(result));
+        self.deadline.close();
         drop(guard);
         self.notify.notify_waiters();
         true
@@ -137,9 +142,11 @@ impl PendingCosign {
             *guard = self.terminal();
         }
         if guard.is_some() {
+            self.deadline.close();
             return false;
         }
         *guard = Some(terminal);
+        self.deadline.close();
         drop(guard);
         self.notify.notify_waiters();
         true
@@ -152,6 +159,7 @@ impl PendingCosign {
     pub fn invalidate(&self) {
         self.cancel.store(true, Ordering::SeqCst);
         let _ = self.resolve_terminal(CosignOutcome::Cancelled);
+        self.deadline.close();
         self.notify.notify_waiters();
     }
 
@@ -165,10 +173,11 @@ impl PendingCosign {
             if let Some(outcome) = self.outcome() {
                 return outcome;
             }
-            let remaining = {
-                let deadline = *self.deadline.lock().expect("cosign deadline lock");
-                deadline.saturating_duration_since(Instant::now())
-            };
+            let remaining = self
+                .deadline
+                .snapshot()
+                .deadline
+                .saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return self.outcome().unwrap_or(CosignOutcome::TimedOut);
             }
@@ -179,9 +188,7 @@ impl PendingCosign {
 
     #[cfg(test)]
     pub(crate) fn expire_for_test(&self) {
-        *self.deadline.lock().expect("cosign deadline lock") = Instant::now()
-            .checked_sub(Duration::from_millis(1))
-            .expect("monotonic instant");
+        self.deadline.expire_monotonic_for_test();
         self.notify.notify_waiters();
     }
 }

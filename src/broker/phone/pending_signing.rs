@@ -1,13 +1,11 @@
 use super::signing_approval_outcome::SigningApprovalOutcome;
+use crate::broker::approval_deadline::ApprovalDeadline;
 use crate::broker::grants::ApprovalDuration;
 use crate::protocol::MAX_SECRET;
 use crate::protocol::MAX_SIGNING_PFX_BASE64;
-use crate::protocol::SIGNING_APPROVAL_CACHED_TIMEOUT_SECONDS;
-use crate::protocol::SIGNING_APPROVAL_UNCACHED_TIMEOUT_SECONDS;
 use crate::protocol::SensitivityTier;
 use crate::protocol::SharedPreviewSnapshot;
 use crate::protocol::SigningContext;
-use crate::protocol::wire;
 use std::fmt::Debug;
 use std::fmt::Formatter;
 use std::fmt::Result as FmtResult;
@@ -31,7 +29,7 @@ pub struct PendingSigning {
     generation: String,
     tier: SensitivityTier,
     pfx_cached: bool,
-    deadline: Mutex<Instant>,
+    deadline: Arc<ApprovalDeadline>,
     cancel: Arc<AtomicBool>,
     resolved: AtomicBool,
     outcome: Mutex<Option<SigningApprovalOutcome>>,
@@ -50,40 +48,58 @@ impl PendingSigning {
         context: SigningContext,
         cancel: Arc<AtomicBool>,
     ) -> eyre::Result<Self> {
-        let timeout_secs = if context.pfx_cached {
-            SIGNING_APPROVAL_CACHED_TIMEOUT_SECONDS
-        } else {
-            SIGNING_APPROVAL_UNCACHED_TIMEOUT_SECONDS
-        };
-        let expires_unix_ms = wire::unix_ms()?
-            .checked_add(timeout_secs * 1_000)
-            .ok_or_else(|| eyre::eyre!("invalid clock"))?;
+        let deadline = Arc::new(ApprovalDeadline::signing(context.pfx_cached)?);
+        Ok(Self::with_deadline(generation, context, cancel, deadline))
+    }
+
+    pub(super) fn with_deadline(
+        generation: String,
+        context: SigningContext,
+        cancel: Arc<AtomicBool>,
+        deadline: Arc<ApprovalDeadline>,
+    ) -> Self {
+        let initial = deadline.snapshot();
         let tier = context.tier;
         let pfx_cached = context.pfx_cached;
         let snapshot = SharedPreviewSnapshot {
             kind: "sign-artifact-v1".into(),
             request_id: uuid::Uuid::new_v4().to_string(),
-            expires_unix_ms,
+            started_unix_ms: initial.started_unix_ms,
+            expires_unix_ms: initial.expires_unix_ms,
+            extension_count: initial.extension_count,
+            extension_added_secs: initial.extension_added_secs,
             credential: None,
             update_manifest: None,
             signing: Some(Box::new(context)),
         };
-        Ok(Self {
+        Self {
             snapshot,
             generation,
             tier,
             pfx_cached,
-            deadline: Mutex::new(Instant::now() + Duration::from_secs(timeout_secs)),
+            deadline,
             cancel,
             resolved: AtomicBool::new(false),
             outcome: Mutex::new(None),
             notify: Notify::new(),
-        })
+        }
+    }
+
+    /// Return the authoritative server deadline shared with the racing desktop signing dialog.
+    #[must_use]
+    pub fn deadline(&self) -> Arc<ApprovalDeadline> {
+        Arc::clone(&self.deadline)
     }
 
     #[must_use]
     pub fn snapshot(&self) -> SharedPreviewSnapshot {
-        self.snapshot.clone()
+        let mut snapshot = self.snapshot.clone();
+        let timing = self.deadline.snapshot();
+        snapshot.started_unix_ms = timing.started_unix_ms;
+        snapshot.expires_unix_ms = timing.expires_unix_ms;
+        snapshot.extension_count = timing.extension_count;
+        snapshot.extension_added_secs = timing.extension_added_secs;
+        snapshot
     }
 
     #[must_use]
@@ -109,13 +125,42 @@ impl PendingSigning {
     fn terminal(&self) -> Option<SigningApprovalOutcome> {
         if self.cancel.load(Ordering::SeqCst) {
             Some(SigningApprovalOutcome::Cancelled)
-        } else if Instant::now() >= *self.deadline.lock().expect("signing deadline lock")
-            || wire::unix_ms().is_ok_and(|now| now >= self.snapshot.expires_unix_ms)
-        {
+        } else if self.deadline.is_expired() {
             Some(SigningApprovalOutcome::TimedOut)
         } else {
             None
         }
+    }
+
+    /// Extend the authoritative signing approval deadline by up to `extra` (bounded by server cap),
+    /// immediately waking `wait()` and updating both desktop and phone views.
+    ///
+    /// # Panics
+    /// Panics if internal synchronization mutexes are poisoned.
+    #[must_use]
+    pub fn extend_deadline(&self, extra: Duration) -> Duration {
+        if extra.is_zero() || self.resolved.load(Ordering::Acquire) {
+            return Duration::ZERO;
+        }
+        let mut guard = self.outcome.lock().expect("signing outcome lock");
+        if self.resolved.load(Ordering::Acquire) || guard.is_some() {
+            self.deadline.close();
+            return Duration::ZERO;
+        }
+        if let Some(terminal) = self.terminal() {
+            *guard = Some(terminal);
+            self.resolved.store(true, Ordering::Release);
+            self.deadline.close();
+            drop(guard);
+            self.notify.notify_waiters();
+            return Duration::ZERO;
+        }
+        let added = self.deadline.extend(extra);
+        drop(guard);
+        if !added.is_zero() {
+            self.notify.notify_waiters();
+        }
+        added
     }
 
     /// Returns `true` once a terminal outcome has been recorded or deadline/cancellation elapsed.
@@ -133,6 +178,7 @@ impl PendingSigning {
         {
             *guard = Some(terminal);
             self.resolved.store(true, Ordering::Release);
+            self.deadline.close();
             drop(guard);
             self.notify.notify_waiters();
             return true;
@@ -150,6 +196,7 @@ impl PendingSigning {
         {
             *guard = Some(terminal);
             self.resolved.store(true, Ordering::Release);
+            self.deadline.close();
             drop(guard);
             self.notify.notify_waiters();
             return false;
@@ -159,6 +206,7 @@ impl PendingSigning {
         }
         *guard = Some(value);
         self.resolved.store(true, Ordering::Release);
+        self.deadline.close();
         drop(guard);
         self.notify.notify_waiters();
         true
@@ -212,15 +260,20 @@ impl PendingSigning {
         let mut guard = self.outcome.lock().expect("signing outcome lock");
         *guard = Some(SigningApprovalOutcome::Cancelled);
         self.resolved.store(true, Ordering::Release);
+        self.deadline.close();
         drop(guard);
         self.notify.notify_waiters();
     }
 
     /// Await and consume the terminal signing approval outcome without duplicating secret buffers.
     ///
+    /// Subscribes to authoritative deadline updates so any `+30s` extension from desktop or phone
+    /// immediately extends this server wait without timing out on the prior deadline.
+    ///
     /// # Panics
     /// Panics if internal synchronization mutexes are poisoned.
     pub async fn wait(&self) -> SigningApprovalOutcome {
+        let mut deadline_updates = self.deadline.subscribe();
         loop {
             let notified = self.notify.notified();
             {
@@ -231,6 +284,7 @@ impl PendingSigning {
                 {
                     *guard = Some(terminal);
                     self.resolved.store(true, Ordering::Release);
+                    self.deadline.close();
                 }
                 if let Some(outcome) = guard.take() {
                     return outcome;
@@ -239,25 +293,28 @@ impl PendingSigning {
                     return SigningApprovalOutcome::Cancelled;
                 }
             }
-            let remaining = {
-                let deadline = *self.deadline.lock().expect("signing deadline lock");
-                deadline.saturating_duration_since(Instant::now())
-            };
+            let remaining = self
+                .deadline
+                .snapshot()
+                .deadline
+                .saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 let _ = self.is_resolved();
                 let mut guard = self.outcome.lock().expect("signing outcome lock");
                 return guard.take().unwrap_or(SigningApprovalOutcome::TimedOut);
             }
             let poll = remaining.min(Duration::from_millis(25));
-            let _ = time::timeout(poll, notified).await;
+            tokio::select! {
+                () = notified => {}
+                _ = deadline_updates.changed() => {}
+                () = time::sleep(poll) => {}
+            }
         }
     }
 
     #[cfg(test)]
     pub(crate) fn expire_for_test(&self) {
-        *self.deadline.lock().expect("signing deadline lock") = Instant::now()
-            .checked_sub(Duration::from_millis(1))
-            .expect("monotonic instant");
+        self.deadline.expire_monotonic_for_test();
         self.notify.notify_waiters();
     }
 }

@@ -3,6 +3,8 @@ pub mod adapter;
 pub mod app_request;
 pub mod app_result;
 pub mod approval;
+pub mod approval_deadline;
+pub mod approval_deadline_snapshot;
 pub mod approval_decision;
 mod approval_preview_session;
 pub mod cancel_guard;

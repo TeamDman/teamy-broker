@@ -2,6 +2,7 @@ package dev.teamy.broker.dummy;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.Dialog;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.ClipData;
@@ -13,6 +14,7 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
@@ -20,11 +22,15 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PersistableBundle;
 import android.os.SystemClock;
+import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.text.method.PasswordTransformationMethod;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
 import android.view.WindowManager;
 import android.view.autofill.AutofillManager;
 import android.view.inputmethod.EditorInfo;
@@ -32,6 +38,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.util.List;
@@ -66,13 +73,13 @@ public final class BrokerActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private float density;
-    private TextView statusPill, statusDetail, requestBadge, requestCountdown, requestIdle, durationHint, pfxStatusNote;
+    private TextView statusPill, statusDetail, requestBadge, requestCountdown, requestStarted, requestExtensionBadge, requestIdle, durationHint, pfxStatusNote;
     private TextView step1Badge, configStatus, pairingHeadline, comparisonCodeView, cosignerInfo;
-    private LinearLayout notificationBanner, approvalCard, requestRowsContainer, durationRow, actionRow;
-    private LinearLayout pfxContainer, supplyHelperRow;
+    private LinearLayout notificationBanner, approvalCard, requestTimingRow, requestRowsContainer, durationRow, actionRow;
+    private LinearLayout pfxContainer, supplyHelperRow, bottomDock;
     private LinearLayout setupCard, manualFieldsContainer, comparisonCard, comparisonButtonRow;
-    private Button connectionToggle, setupToggle, manualToggle, pfxToggle, pastePfx, openOnePassword, pasteSecret;
-    private Button pair, replace, match, reject, approve, deny, cancel, send, autofill, copyCosignerSpki;
+    private Button connectionToggle, settingsButton, setupToggle, manualToggle, pfxToggle, pastePfx, openOnePassword, pasteSecret;
+    private Button pair, replace, match, reject, approve, extendTimeout, deny, cancel, send, autofill, copyCosignerSpki;
     private EditText input, pfxInput, connectionStringInput;
 
     private volatile String cachedCosignerSpki;
@@ -81,6 +88,12 @@ public final class BrokerActivity extends Activity {
     private boolean manualExpanded;
     private boolean pfxExpandedByUser;
     private boolean accountRevealed;
+    private boolean alwaysBlockScreenshots;
+    private boolean flagSecureApplied;
+    private Dialog settingsSheet;
+    private String installedAppVersion = "";
+    private long installedAppCode;
+    private boolean installedPrivateRelease;
     private String renderedRequestKey = "";
     private String lastPairingFeedback = "";
     private boolean lastPairingFeedbackIsError;
@@ -127,16 +140,20 @@ public final class BrokerActivity extends Activity {
     private final Runnable refresh = new Runnable() {
         public void run() {
             render();
-            if (foreground) ui.postDelayed(this, 500);
+            if (foreground) {
+                long delay = PhoneService.snapshot().pending != null ? 250L : 500L;
+                ui.postDelayed(this, delay);
+            }
         }
     };
 
     @Override
     public void onCreate(Bundle ignored) {
         super.onCreate(null);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         notifications = new ApprovalNotifications(this);
         density = getResources().getDisplayMetrics().density;
+        alwaysBlockScreenshots = getSharedPreferences(ScreenCapturePolicy.PREFS_NAME, MODE_PRIVATE)
+            .getBoolean(ScreenCapturePolicy.KEY_ALWAYS_SECURE, false);
 
         SharedPreferences diagnosticPrefs = getSharedPreferences("safe_pairing_diagnostics", MODE_PRIVATE);
         long prior = diagnosticPrefs.getLong("creations", 0);
@@ -157,10 +174,14 @@ public final class BrokerActivity extends Activity {
         } catch (PackageManager.NameNotFoundException impossible) {
             throw new IllegalStateException(impossible);
         }
-        final String appVersion = installed.versionName;
-        final long appCode = installed.getLongVersionCode();
-        final boolean privateRelease = "dev.teamy.broker.release".equals(getPackageName())
+        installedAppVersion = installed.versionName;
+        installedAppCode = installed.getLongVersionCode();
+        installedPrivateRelease = "dev.teamy.broker.release".equals(getPackageName())
             && (installed.applicationInfo.flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0;
+
+        LinearLayout shell = new LinearLayout(this);
+        shell.setOrientation(LinearLayout.VERTICAL);
+        shell.setBackgroundColor(BG_CANVAS);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(BG_CANVAS);
@@ -169,14 +190,22 @@ public final class BrokerActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG_CANVAS);
-        int outerPad = dp(18);
-        root.setPadding(outerPad, dp(20), outerPad, dp(36));
+        int outerPad = dp(16);
+        root.setPadding(outerPad, dp(16), outerPad, dp(24));
         scroll.addView(root);
-        viewport = KeyboardViewport.install(this, scroll);
+        shell.addView(scroll, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        ));
 
-        buildHeaderCard(root, appVersion, appCode, privateRelease);
+        bottomDock = buildBottomDock();
+        shell.addView(bottomDock, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        viewport = KeyboardViewport.install(this, shell, scroll, bottomDock);
+
+        buildHeaderCard(root, installedAppVersion, installedAppCode, installedPrivateRelease);
         buildApprovalCard(root);
-        buildSetupToggleAndCard(root, appVersion, appCode, privateRelease);
+        buildSetupToggleAndCard(root, installedAppVersion, installedAppCode, installedPrivateRelease);
 
         setupExpandedByUser = !PhoneIdentity.paired(this);
         handleDeepLink(getIntent());
@@ -242,13 +271,38 @@ public final class BrokerActivity extends Activity {
         notificationBanner.addView(enableBannerBtn, bannerBtnParams);
         notificationBanner.setVisibility(View.GONE);
         card.addView(notificationBanner, bannerParams);
+    }
+
+    private LinearLayout buildBottomDock() {
+        LinearLayout dock = new LinearLayout(this);
+        dock.setOrientation(LinearLayout.VERTICAL);
+        dock.setBackgroundColor(Color.WHITE);
+        dock.setElevation(dp(6));
+
+        View topRule = new View(this);
+        topRule.setBackgroundColor(CARD_BORDER);
+        dock.addView(topRule, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+
+        LinearLayout row = horizontalRow();
+        row.setPadding(dp(14), dp(10), dp(14), dp(10));
+        row.setGravity(Gravity.CENTER_VERTICAL);
 
         connectionToggle = styledButton(
-            "Start Approval Connection", ACCENT_BLUE, Color.WHITE, 0, this::toggleApprovalConnection
+            "Start Connection", ACCENT_BLUE, Color.WHITE, 0, this::toggleApprovalConnection
         );
-        LinearLayout.LayoutParams connParams = new LinearLayout.LayoutParams(-1, -2);
-        connParams.setMargins(0, dp(10), 0, 0);
-        card.addView(connectionToggle, connParams);
+        LinearLayout.LayoutParams connParams = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.35f);
+        connParams.setMargins(0, 0, dp(6), 0);
+        row.addView(connectionToggle, connParams);
+
+        settingsButton = styledButton(
+            "Settings", NEUTRAL_BG, TEXT_PRIMARY, CARD_BORDER, this::showSettingsSheet
+        );
+        LinearLayout.LayoutParams settingsParams = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        settingsParams.setMargins(dp(4), 0, 0, 0);
+        row.addView(settingsButton, settingsParams);
+
+        dock.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return dock;
     }
 
     private void buildApprovalCard(LinearLayout root) {
@@ -257,15 +311,29 @@ public final class BrokerActivity extends Activity {
         LinearLayout headerRow = horizontalRow();
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
         requestBadge = pill("IDLE", NEUTRAL_BG, CARD_BORDER, TEXT_MUTED);
-        headerRow.addView(requestBadge);
-
-        View spacer = new View(this);
-        headerRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        badgeParams.setMargins(0, 0, dp(8), 0);
+        headerRow.addView(requestBadge, badgeParams);
 
         requestCountdown = pill("", ACCENT_BLUE_SOFT, ACCENT_BLUE, ACCENT_BLUE_TEXT);
         requestCountdown.setVisibility(View.GONE);
         headerRow.addView(requestCountdown);
         approvalCard.addView(headerRow);
+
+        requestTimingRow = new LinearLayout(this);
+        requestTimingRow.setOrientation(LinearLayout.VERTICAL);
+        requestTimingRow.setPadding(0, dp(8), 0, dp(2));
+        requestTimingRow.setVisibility(View.GONE);
+        requestStarted = label("", 12, TEXT_MUTED, false);
+        requestTimingRow.addView(requestStarted);
+        requestExtensionBadge = pill("", ACCENT_BLUE_SOFT, ACCENT_BLUE, ACCENT_BLUE_TEXT);
+        requestExtensionBadge.setVisibility(View.GONE);
+        LinearLayout.LayoutParams extBadgeParams = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        extBadgeParams.setMargins(0, dp(5), 0, 0);
+        requestTimingRow.addView(requestExtensionBadge, extBadgeParams);
+        approvalCard.addView(requestTimingRow);
 
         requestIdle = label(
             "All caught up. New desktop approval and update co-sign requests appear here automatically.",
@@ -336,6 +404,14 @@ public final class BrokerActivity extends Activity {
         approvalCard.addView(input, inputParams);
         viewport.watch(input);
 
+        TextWatcher captureWatcher = new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) { syncScreenCaptureProtection(); }
+        };
+        input.addTextChangedListener(captureWatcher);
+        pfxInput.addTextChangedListener(captureWatcher);
+
         supplyHelperRow = horizontalRow();
         openOnePassword = styledButton(
             "Open 1Password", ACCENT_BLUE_SOFT, ACCENT_BLUE_TEXT, ACCENT_BLUE,
@@ -382,20 +458,30 @@ public final class BrokerActivity extends Activity {
         approvalCard.addView(approve, marginTopParams(8));
 
         actionRow = horizontalRow();
+        extendTimeout = styledButton(
+            "+30s", ACCENT_BLUE_SOFT, ACCENT_BLUE_TEXT, ACCENT_BLUE,
+            this::extendTimeout
+        );
+        extendTimeout.setPadding(dp(8), dp(12), dp(8), dp(12));
         deny = styledButton(
             "Deny", DANGER_BG, DANGER_TEXT, DANGER_BORDER,
             () -> submit("deny", null)
         );
+        deny.setPadding(dp(8), dp(12), dp(8), dp(12));
         cancel = styledButton(
             "Cancel", NEUTRAL_BG, TEXT_PRIMARY, CARD_BORDER,
             () -> submit("cancel", null)
         );
-        LinearLayout.LayoutParams halfLeft = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
-        halfLeft.setMargins(0, dp(8), dp(4), 0);
-        LinearLayout.LayoutParams halfRight = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
-        halfRight.setMargins(dp(4), dp(8), 0, 0);
-        actionRow.addView(deny, halfLeft);
-        actionRow.addView(cancel, halfRight);
+        cancel.setPadding(dp(8), dp(12), dp(8), dp(12));
+        LinearLayout.LayoutParams actionExt = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.9f);
+        actionExt.setMargins(0, dp(8), dp(4), 0);
+        LinearLayout.LayoutParams actionMid = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        actionMid.setMargins(dp(3), dp(8), dp(3), 0);
+        LinearLayout.LayoutParams actionRight = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        actionRight.setMargins(dp(4), dp(8), 0, 0);
+        actionRow.addView(extendTimeout, actionExt);
+        actionRow.addView(deny, actionMid);
+        actionRow.addView(cancel, actionRight);
         approvalCard.addView(actionRow, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         TextView footnote = label(
@@ -961,16 +1047,18 @@ public final class BrokerActivity extends Activity {
         renderDurationPills(showDurations, activeTier, showDurations ? activeCap : 0L);
         styleApprovalCard(cosign, signing && pending.signingPayload.isTier1(), signing && !pending.signingPayload.isTier1());
 
-        long seconds = available ? Math.max(0, (pending.deadline - SystemClock.elapsedRealtime() + 999) / 1000) : 0;
+        long remainingMs = available ? Math.max(0L, pending.deadline - SystemClock.elapsedRealtime()) : 0L;
         if (!available) {
             stylePill(requestBadge, "IDLE", NEUTRAL_BG, CARD_BORDER, TEXT_MUTED);
             requestCountdown.setVisibility(View.GONE);
+            requestTimingRow.setVisibility(View.GONE);
             requestIdle.setVisibility(View.VISIBLE);
             requestRowsContainer.setVisibility(View.GONE);
             renderedRequestKey = "";
         } else {
             requestIdle.setVisibility(View.GONE);
             requestRowsContainer.setVisibility(View.VISIBLE);
+            requestTimingRow.setVisibility(View.VISIBLE);
             if (cosign) {
                 stylePill(requestBadge, "SERVICE UPDATE CO-SIGN (HARDWARE KEY)", ACCENT_AMBER_BG, ACCENT_AMBER_BORDER, ACCENT_AMBER_TEXT);
             } else if (signing) {
@@ -985,7 +1073,26 @@ public final class BrokerActivity extends Activity {
                 stylePill(requestBadge, "PREVIEW", ACCENT_EMERALD_SOFT, ACCENT_EMERALD, ACCENT_EMERALD_TEXT);
             }
             requestCountdown.setVisibility(View.VISIBLE);
-            requestCountdown.setText(waiting ? (cosign ? "Signing…" : (signing ? "Submitting…" : "Sending…")) : seconds + "s left");
+            requestCountdown.setText(waiting
+                ? (cosign ? "Signing…" : (signing ? "Submitting…" : "Sending…"))
+                : ApprovalTimeline.formatRemainingSeconds(remainingMs));
+
+            ApprovalTimeline timeline = pending.timeline;
+            requestStarted.setText(timeline.formatStartedAndElapsed(System.currentTimeMillis()));
+            String extLabel = timeline.formatExtensionLabel();
+            if (extLabel != null) {
+                boolean warm = cosign || (signing && pending.signingPayload.isTier1());
+                stylePill(
+                    requestExtensionBadge,
+                    extLabel,
+                    warm ? ACCENT_AMBER_BG : ACCENT_BLUE_SOFT,
+                    warm ? ACCENT_AMBER_BORDER : ACCENT_BLUE,
+                    warm ? ACCENT_AMBER_TEXT : ACCENT_BLUE_TEXT
+                );
+                requestExtensionBadge.setVisibility(View.VISIBLE);
+            } else {
+                requestExtensionBadge.setVisibility(View.GONE);
+            }
 
             String key = pending.id + "|" + pending.providerState + "|" + cosign + "|" + signing + "|" + credential + "|" + supply + "|" + pending.syntheticFixture + "|" + accountRevealed;
             if (!key.equals(renderedRequestKey)) {
@@ -1041,12 +1148,29 @@ public final class BrokerActivity extends Activity {
             approve.setBackground(roundedBox(ACCENT_BLUE, 0, 0, 12));
         }
         approve.setEnabled(available && !waiting && (cosign || signing || !credential || "idle".equals(pending.providerState)));
+        boolean showExtend = available && !cosign;
+        extendTimeout.setVisibility(showExtend ? View.VISIBLE : View.GONE);
+        if (showExtend) {
+            boolean extendingNow = pending.extending.get();
+            boolean canExtend = !waiting && !extendingNow && pending.timeline.canExtend();
+            extendTimeout.setEnabled(canExtend);
+            extendTimeout.setText(extendingNow ? "+30s…" : (pending.timeline.canExtend() ? "+30s" : "Max"));
+            if (canExtend) {
+                extendTimeout.setBackground(roundedBox(ACCENT_BLUE_SOFT, ACCENT_BLUE, 1, 12));
+                extendTimeout.setTextColor(ACCENT_BLUE_TEXT);
+            } else {
+                extendTimeout.setBackground(roundedBox(NEUTRAL_BG, CARD_BORDER, 1, 12));
+                extendTimeout.setTextColor(TEXT_MUTED);
+            }
+        }
         deny.setEnabled(available && !waiting);
         cancel.setEnabled(available && !waiting);
         if (waiting || !available) {
             clearInput();
             clearPfxInput();
         }
+        syncScreenCaptureProtection();
+        settingsButton.setText(flagSecureApplied ? "Settings · Locked" : "Settings");
 
         // Guided Setup & Pairing Card visibility (always expanded when unpaired; collapsible when paired)
         boolean showSetup = !paired || pairing != null || setupExpandedByUser;
@@ -1395,6 +1519,182 @@ public final class BrokerActivity extends Activity {
         if (!ok) statusDetail.setText("Request unavailable; wait for authoritative state.");
     }
 
+    private void extendTimeout() {
+        String id = selected;
+        if (id == null) return;
+        if (!PhoneService.submitExtend(id)) {
+            statusDetail.setText("Maximum timeout reached or request unavailable.");
+        }
+        render();
+    }
+
+    private boolean isSecretInputUnmasked() {
+        if (input == null || input.getVisibility() != View.VISIBLE) {
+            return false;
+        }
+        return !(input.getTransformationMethod() instanceof PasswordTransformationMethod);
+    }
+
+    private boolean isScreenCaptureBlockedNow() {
+        boolean secretNonEmpty = input != null && input.getText().length() > 0;
+        boolean pfxNonEmpty = pfxInput != null && pfxInput.getText().length() > 0;
+        return ScreenCapturePolicy.shouldBlockScreenshots(
+            alwaysBlockScreenshots,
+            secretNonEmpty,
+            isSecretInputUnmasked(),
+            pfxNonEmpty,
+            accountRevealed
+        );
+    }
+
+    private void syncScreenCaptureProtection() {
+        boolean shouldBlock = isScreenCaptureBlockedNow();
+        if (shouldBlock != flagSecureApplied) {
+            if (shouldBlock) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            } else {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            }
+            flagSecureApplied = shouldBlock;
+        }
+        if (settingsSheet != null && settingsSheet.isShowing() && settingsSheet.getWindow() != null) {
+            if (shouldBlock) {
+                settingsSheet.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            } else {
+                settingsSheet.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            }
+        }
+    }
+
+    private void showSettingsSheet() {
+        if (settingsSheet != null && settingsSheet.isShowing()) {
+            settingsSheet.dismiss();
+        }
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout sheet = new LinearLayout(this);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setPadding(dp(20), dp(12), dp(20), dp(22));
+        GradientDrawable sheetBg = new GradientDrawable();
+        sheetBg.setColor(Color.WHITE);
+        float topRadius = dp(20);
+        sheetBg.setCornerRadii(new float[]{topRadius, topRadius, topRadius, topRadius, 0f, 0f, 0f, 0f});
+        sheet.setBackground(sheetBg);
+
+        View handle = new View(this);
+        handle.setBackground(roundedBox(CARD_BORDER, 0, 0, 999));
+        LinearLayout.LayoutParams handleParams = new LinearLayout.LayoutParams(dp(40), dp(4));
+        handleParams.gravity = Gravity.CENTER_HORIZONTAL;
+        handleParams.setMargins(0, 0, 0, dp(12));
+        sheet.addView(handle, handleParams);
+
+        TextView heading = label("Display & Settings", 19, TEXT_PRIMARY, true);
+        sheet.addView(heading);
+
+        boolean blockingNow = isScreenCaptureBlockedNow();
+        final TextView protectionBadge = pill(
+            ScreenCapturePolicy.statusBadge(blockingNow, alwaysBlockScreenshots),
+            blockingNow ? ACCENT_AMBER_BG : ACCENT_EMERALD_SOFT,
+            blockingNow ? ACCENT_AMBER_BORDER : ACCENT_EMERALD,
+            blockingNow ? ACCENT_AMBER_TEXT : ACCENT_EMERALD_TEXT
+        );
+        LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        badgeParams.setMargins(0, dp(8), 0, dp(6));
+        sheet.addView(protectionBadge, badgeParams);
+
+        final TextView protectionDesc = label(
+            ScreenCapturePolicy.statusDescription(blockingNow, alwaysBlockScreenshots),
+            13, TEXT_MUTED, false
+        );
+        sheet.addView(protectionDesc);
+
+        LinearLayout toggleRow = horizontalRow();
+        toggleRow.setGravity(Gravity.CENTER_VERTICAL);
+        toggleRow.setPadding(dp(12), dp(12), dp(12), dp(12));
+        toggleRow.setBackground(roundedBox(BG_CANVAS, CARD_BORDER, 1, 12));
+        TextView toggleLabel = label("Block screenshots everywhere", 15, TEXT_PRIMARY, true);
+        toggleRow.addView(toggleLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Switch alwaysSecureSwitch = new Switch(this);
+        alwaysSecureSwitch.setChecked(alwaysBlockScreenshots);
+        alwaysSecureSwitch.setSaveEnabled(false);
+        alwaysSecureSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            alwaysBlockScreenshots = isChecked;
+            getSharedPreferences(ScreenCapturePolicy.PREFS_NAME, MODE_PRIVATE)
+                .edit()
+                .putBoolean(ScreenCapturePolicy.KEY_ALWAYS_SECURE, isChecked)
+                .apply();
+            syncScreenCaptureProtection();
+            boolean nowBlocking = isScreenCaptureBlockedNow();
+            stylePill(
+                protectionBadge,
+                ScreenCapturePolicy.statusBadge(nowBlocking, alwaysBlockScreenshots),
+                nowBlocking ? ACCENT_AMBER_BG : ACCENT_EMERALD_SOFT,
+                nowBlocking ? ACCENT_AMBER_BORDER : ACCENT_EMERALD,
+                nowBlocking ? ACCENT_AMBER_TEXT : ACCENT_EMERALD_TEXT
+            );
+            protectionDesc.setText(ScreenCapturePolicy.statusDescription(nowBlocking, alwaysBlockScreenshots));
+            settingsButton.setText(flagSecureApplied ? "Settings · Locked" : "Settings");
+        });
+        toggleRow.addView(alwaysSecureSwitch);
+        sheet.addView(toggleRow, marginTopParams(12));
+
+        LinearLayout quickRow = horizontalRow();
+        Button toggleSetupBtn = styledButton(
+            setupExpandedByUser ? "Hide Setup & Pairing" : "Setup & Pairing",
+            NEUTRAL_BG, TEXT_PRIMARY, CARD_BORDER,
+            () -> {
+                setupExpandedByUser = !setupExpandedByUser;
+                dialog.dismiss();
+                render();
+            }
+        );
+        Button copyDebugSheetBtn = styledButton(
+            "Copy Debug Info", NEUTRAL_BG, TEXT_PRIMARY, CARD_BORDER,
+            () -> {
+                copySafeDebugInfo();
+                dialog.dismiss();
+            }
+        );
+        LinearLayout.LayoutParams qLeft = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        qLeft.setMargins(0, dp(12), dp(4), 0);
+        LinearLayout.LayoutParams qRight = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        qRight.setMargins(dp(4), dp(12), 0, 0);
+        quickRow.addView(toggleSetupBtn, qLeft);
+        quickRow.addView(copyDebugSheetBtn, qRight);
+        sheet.addView(quickRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Button doneBtn = styledButton("Done", ACCENT_BLUE, Color.WHITE, 0, dialog::dismiss);
+        sheet.addView(doneBtn, marginTopParams(12));
+
+        dialog.setContentView(sheet);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            window.setGravity(Gravity.BOTTOM);
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            if (isScreenCaptureBlockedNow()) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            }
+        }
+        settingsSheet = dialog;
+        dialog.show();
+    }
+
+    private void copySafeDebugInfo() {
+        String report = SafeDebugInfo.format(installedAppVersion, installedAppCode, PhoneService.snapshot().status, installedPrivateRelease)
+            + "\n" + PairingDiagnostics.format(creationCount, pairingStage, lastPairingClose)
+            + "\n" + (pairing == null ? lastPairingTiming : pairing.safeTiming());
+        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+        ClipData clip = ClipData.newPlainText("Teamy Broker safe debug info", report);
+        PersistableBundle extras = new PersistableBundle();
+        extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+        clip.getDescription().setExtras(extras);
+        clipboard.setPrimaryClip(clip);
+        Toast.makeText(this, "Safe debug info copied", Toast.LENGTH_SHORT).show();
+    }
+
     private void pair() {
         if (busy || pairing != null || PhoneService.snapshot().service != null) return;
         final PrivatePhoneConfig profile;
@@ -1673,6 +1973,10 @@ public final class BrokerActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (settingsSheet != null && settingsSheet.isShowing()) {
+            settingsSheet.dismiss();
+        }
+        settingsSheet = null;
         clearInput();
         clearPfxInput();
         ui.removeCallbacks(refresh);

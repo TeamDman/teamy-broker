@@ -47,11 +47,12 @@ public final class PhoneService extends Service {
     };
     private ExecutorService actor;
     private ApprovalNotifications notifications;
-    private final ArrayBlockingQueue<Decision> decisions = new ArrayBlockingQueue<>(1);
+    private final ArrayBlockingQueue<Decision> decisions = new ArrayBlockingQueue<>(4);
 
     static final class Pending implements SupplyRequest {
         final String id;
-        final long expires, deadline;
+        volatile ApprovalTimeline timeline;
+        volatile long deadline;
         String app, reference, purpose, destination, account;
         String displayLabel, callerChain;
         boolean supply, credential, syntheticFixture, cosign, signing;
@@ -60,11 +61,12 @@ public final class PhoneService extends Service {
         long maxGrantDurationSeconds;
         String providerState = "idle";
         final AtomicBoolean submitted = new AtomicBoolean();
+        final AtomicBoolean extending = new AtomicBoolean();
 
-        Pending(String id, long expires, long remaining) {
+        Pending(String id, ApprovalTimeline timeline, long remaining) {
             this.id = id;
-            this.expires = expires;
-            deadline = SystemClock.elapsedRealtime() + remaining;
+            this.timeline = timeline;
+            this.deadline = SystemClock.elapsedRealtime() + remaining;
         }
 
         public String id() { return id; }
@@ -72,7 +74,13 @@ public final class PhoneService extends Service {
         public boolean fixture() { return syntheticFixture; }
         public boolean submitted() { return submitted.get(); }
         public void markSubmitted() { submitted.set(true); }
-        public boolean live() { return System.currentTimeMillis() < expires && SystemClock.elapsedRealtime() < deadline; }
+        public boolean live() {
+            return System.currentTimeMillis() < timeline.expiresUnixMs
+                && SystemClock.elapsedRealtime() < deadline;
+        }
+        boolean canExtend() {
+            return live() && !submitted.get() && !extending.get() && timeline.canExtend();
+        }
     }
 
     private static final class Decision {
@@ -82,15 +90,16 @@ public final class PhoneService extends Service {
         final Long durationSeconds;
         final boolean cosign;
         final boolean signingSupply;
+        final boolean extend;
         final boolean followUpFastPoll;
         final UpdateManifestPayload manifest;
 
         Decision(String i, String v, Long d, boolean fastPoll) {
-            this(i, v, null, null, d, false, false, fastPoll, null);
+            this(i, v, null, null, d, false, false, false, fastPoll, null);
         }
 
         Decision(String i, String v, byte[] s, Long d) {
-            this(i, v, s, null, d, false, false, false, null);
+            this(i, v, s, null, d, false, false, false, false, null);
         }
 
         private Decision(
@@ -101,6 +110,7 @@ public final class PhoneService extends Service {
             Long d,
             boolean c,
             boolean ss,
+            boolean ext,
             boolean fastPoll,
             UpdateManifestPayload m
         ) {
@@ -111,22 +121,52 @@ public final class PhoneService extends Service {
             durationSeconds = d;
             cosign = c;
             signingSupply = ss;
+            extend = ext;
             followUpFastPoll = fastPoll;
             manifest = m;
         }
 
         static Decision cosign(String i, String v, UpdateManifestPayload m) {
-            return new Decision(i, v, null, null, null, true, false, false, m);
+            return new Decision(i, v, null, null, null, true, false, false, false, m);
         }
 
         static Decision signingSupply(String i, byte[] passphrase, byte[] pfx, Long d, boolean fastPoll) {
-            return new Decision(i, null, passphrase, pfx, d, false, true, fastPoll, null);
+            return new Decision(i, null, passphrase, pfx, d, false, true, false, fastPoll, null);
+        }
+
+        static Decision extend(String i) {
+            return new Decision(i, null, null, null, null, false, false, true, false, null);
         }
 
         void clear() {
             if (secret != null) Arrays.fill(secret, (byte) 0);
             if (pfxBase64 != null) Arrays.fill(pfxBase64, (byte) 0);
         }
+    }
+
+    static boolean submitExtend(String id) {
+        State state = STATE.snapshot();
+        PhoneService service = state.service;
+        if (service == null || id == null) {
+            return false;
+        }
+        final boolean[] queued = {false};
+        STATE.update(service.generation, current -> {
+            Pending request = current.pending;
+            if (service.stopped
+                || service.connection == null
+                || request == null
+                || !request.id.equals(id)
+                || !request.canExtend()) {
+                return null;
+            }
+            queued[0] = service.decisions.offer(Decision.extend(id));
+            if (queued[0]) {
+                request.extending.set(true);
+            }
+            return current;
+        }, ignored -> {});
+        return queued[0];
     }
 
     static boolean submit(String id, String decision) {
@@ -387,27 +427,23 @@ public final class PhoneService extends Service {
 
     private void publish(JSONObject reply) throws Exception {
         final Pending value;
+        final long remainingForUpdate;
         if (reply.isNull("pending")) {
             value = null;
+            remainingForUpdate = 0L;
         } else {
             JSONObject record = reply.getJSONObject("pending");
             String id = record.getString("request_id");
             java.util.UUID.fromString(id);
-            long remaining = record.getLong("expires_unix_ms") - System.currentTimeMillis();
             String kind = record.getString("kind");
+            long nowMs = System.currentTimeMillis();
+            ApprovalTimeline timeline = ApprovalTimeline.fromSnapshot(record, kind, nowMs);
+            long remaining = timeline.expiresUnixMs - nowMs;
+            remainingForUpdate = remaining;
             boolean credential = "credential-use-v1".equals(kind);
             boolean cosign = "update-cosign-v1".equals(kind);
             boolean signing = "sign-artifact-v1".equals(kind);
-            boolean preview = "no-vault-preview-v1".equals(kind);
-            long maxRemaining = signing ? 185000L : 60000L;
-            if (remaining <= 0
-                || remaining > maxRemaining
-                || (preview && record.length() != 3)
-                || ((credential || cosign || signing) && record.length() != 4)
-                || (!preview && !credential && !cosign && !signing)) {
-                throw new Exception("approval metadata rejected");
-            }
-            value = new Pending(id, record.getLong("expires_unix_ms"), remaining);
+            value = new Pending(id, timeline, remaining);
             value.credential = credential;
             value.cosign = cosign;
             value.signing = signing;
@@ -459,8 +495,7 @@ public final class PhoneService extends Service {
             if (stopped) return null;
             Pending prior = current.pending;
             if (prior != null && value != null && prior.id.equals(value.id)) {
-                if (prior.expires != value.expires
-                    || prior.credential != value.credential
+                boolean immutableChanged = prior.credential != value.credential
                     || prior.cosign != value.cosign
                     || prior.signing != value.signing
                     || !Objects.equals(prior.updateManifest, value.updateManifest)
@@ -474,14 +509,32 @@ public final class PhoneService extends Service {
                     || !Objects.equals(prior.reference, value.reference)
                     || !Objects.equals(prior.purpose, value.purpose)
                     || !Objects.equals(prior.destination, value.destination)
-                    || !Objects.equals(prior.account, value.account)) {
+                    || !Objects.equals(prior.account, value.account);
+                if (immutableChanged) {
                     invalid[0] = true;
+                } else {
+                    try {
+                        ApprovalTimeline.validateMonotonicUpdate(prior.timeline, value.timeline);
+                    } catch (Exception rejected) {
+                        invalid[0] = true;
+                    }
+                }
+                if (invalid[0]) {
+                    return null;
                 }
                 prior.providerState = value.providerState;
+                prior.extending.set(false);
                 if (reply.has("accepted") && !reply.isNull("accepted") && !reply.optBoolean("accepted")) {
                     prior.submitted.set(false);
                 }
-                return null; // Existing deadline never renews on repeated polling.
+                boolean extended = value.timeline.expiresUnixMs > prior.timeline.expiresUnixMs
+                    || value.timeline.extensionCount > prior.timeline.extensionCount;
+                if (extended) {
+                    prior.timeline = value.timeline;
+                    prior.deadline = SystemClock.elapsedRealtime() + remainingForUpdate;
+                    return new State(this, current.status, prior);
+                }
+                return null;
             }
             return new State(this, current.status, value);
         }, current -> {
@@ -490,9 +543,11 @@ public final class PhoneService extends Service {
             } else {
                 notifications.pending(
                     current.pending.id,
+                    current.pending.timeline.expiresUnixMs,
                     current.pending.deadline - SystemClock.elapsedRealtime(),
                     current.pending.signing,
-                    current.pending.cosign
+                    current.pending.cosign,
+                    current.pending.timeline.maxNotificationTimeoutMs()
                 );
             }
         });
@@ -530,14 +585,31 @@ public final class PhoneService extends Service {
                         requestStop();
                         return;
                     }
-                    int pollWaitMs = fastPollsRemaining > 0 ? 350 : PhoneTiming.POLL_MS;
+                    State beforePoll = STATE.snapshot();
+                    boolean hasActivePending = beforePoll.service == this
+                        && beforePoll.pending != null
+                        && beforePoll.pending.live();
+                    int pollWaitMs = (fastPollsRemaining > 0 || hasActivePending)
+                        ? PhoneTiming.ACTIVE_POLL_MS
+                        : PhoneTiming.POLL_MS;
                     if (fastPollsRemaining > 0) fastPollsRemaining--;
                     Decision decision = decisions.poll(pollWaitMs, TimeUnit.MILLISECONDS);
                     State state = STATE.snapshot();
                     if (state.service == this && state.pending != null && !state.pending.live()) {
                         clearPending();
                     }
-                    if (decision != null && decision.cosign) {
+                    if (decision != null && decision.extend) {
+                        try {
+                            publish(owned.extend(decision.id));
+                        } finally {
+                            STATE.update(generation, current -> {
+                                if (current.pending != null && current.pending.id.equals(decision.id)) {
+                                    current.pending.extending.set(false);
+                                }
+                                return null;
+                            }, ignored -> {});
+                        }
+                    } else if (decision != null && decision.cosign) {
                         if ("approve".equals(decision.value)) {
                             String signatureB64;
                             try {

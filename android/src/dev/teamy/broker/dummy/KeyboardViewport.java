@@ -19,16 +19,26 @@ import java.util.List;
 
 /** Reconciles focus against the actual visible viewport after layout/IME events. */
 final class KeyboardViewport implements ViewTreeObserver.OnPreDrawListener {
+    private final View insetTarget;
     private final ScrollView scroll;
+    private final View hideWhenImeOpen;
     private final FocusReveal reveal = new FocusReveal();
     private final Rect windowVisible = new Rect();
     private final int[] viewportPosition = new int[2], fieldPosition = new int[2];
     private boolean active;
 
-    private KeyboardViewport(ScrollView scroll) { this.scroll = scroll; }
+    private KeyboardViewport(View insetTarget, ScrollView scroll, View hideWhenImeOpen) {
+        this.insetTarget = insetTarget;
+        this.scroll = scroll;
+        this.hideWhenImeOpen = hideWhenImeOpen;
+    }
 
     static KeyboardViewport install(Activity activity, ScrollView scroll) {
-        KeyboardViewport controller = new KeyboardViewport(scroll);
+        return install(activity, scroll, scroll, null);
+    }
+
+    static KeyboardViewport install(Activity activity, View contentRoot, ScrollView scroll, View hideWhenImeOpen) {
+        KeyboardViewport controller = new KeyboardViewport(contentRoot, scroll, hideWhenImeOpen);
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
         scroll.setSaveEnabled(false);
@@ -36,30 +46,30 @@ final class KeyboardViewport implements ViewTreeObserver.OnPreDrawListener {
         activity.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         if (Build.VERSION.SDK_INT >= 30) {
             activity.getWindow().setDecorFitsSystemWindows(false);
-            scroll.setOnApplyWindowInsetsListener((view, insets) -> {
+            contentRoot.setOnApplyWindowInsetsListener((view, insets) -> {
                 controller.insets(insets);
                 return WindowInsets.CONSUMED;
             });
-            scroll.setWindowInsetsAnimationCallback(new WindowInsetsAnimation.Callback(WindowInsetsAnimation.Callback.DISPATCH_MODE_STOP) {
+            contentRoot.setWindowInsetsAnimationCallback(new WindowInsetsAnimation.Callback(WindowInsetsAnimation.Callback.DISPATCH_MODE_STOP) {
                 @Override public WindowInsets onProgress(WindowInsets insets, List<WindowInsetsAnimation> running) {
                     controller.insets(insets);
                     return insets;
                 }
                 @Override public void onEnd(WindowInsetsAnimation animation) {
-                    WindowInsets finalInsets = scroll.getRootWindowInsets();
+                    WindowInsets finalInsets = contentRoot.getRootWindowInsets();
                     if (finalInsets != null) controller.insets(finalInsets);
                     controller.request();
                 }
             });
         } else {
-            scroll.setFitsSystemWindows(true);
+            contentRoot.setFitsSystemWindows(true);
         }
         scroll.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> controller.request());
         scroll.getViewTreeObserver().addOnGlobalFocusChangeListener((oldFocus, newFocus) -> controller.request());
         scroll.getViewTreeObserver().addOnPreDrawListener(controller);
-        activity.setContentView(scroll, new ViewGroup.LayoutParams(
+        activity.setContentView(contentRoot, new ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        scroll.requestApplyInsets();
+        contentRoot.requestApplyInsets();
         return controller;
     }
 
@@ -68,7 +78,11 @@ final class KeyboardViewport implements ViewTreeObserver.OnPreDrawListener {
         Insets safe = insets.getInsets(WindowInsets.Type.systemBars()
             | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
         // Use the union's maximum per edge, never add overlapping IME/navigation space.
-        scroll.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+        insetTarget.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+        if (hideWhenImeOpen != null) {
+            boolean imeVisible = insets.isVisible(WindowInsets.Type.ime());
+            hideWhenImeOpen.setVisibility(imeVisible ? View.GONE : View.VISIBLE);
+        }
         request();
     }
 

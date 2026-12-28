@@ -304,6 +304,26 @@ impl MobileSigningHarness {
         Ok(reply)
     }
 
+    async fn extend(&mut self, id: &str) -> eyre::Result<message::Reply> {
+        let msg = message::Message {
+            version: 1,
+            scope: SCOPE.into(),
+            session_id: self.session_id.clone(),
+            sequence: self.seq,
+            operation: "extend".into(),
+            request_id: Some(id.to_owned()),
+            decision: None,
+            duration_seconds: None,
+            cosigner_spki_b64: None,
+            cosignature_b64: None,
+            includes_pfx: None,
+        };
+        self.seq += 1;
+        wire::write(&mut self.tls, &msg).await?;
+        self.tls.flush().await?;
+        wire::read(&mut self.tls).await
+    }
+
     async fn cosign(
         &mut self,
         id: &str,
@@ -943,4 +963,315 @@ async fn phone_signing_handles_timeout_and_revocation_fail_closed() -> eyre::Res
     );
 
     harness.shutdown().await
+}
+
+#[tokio::test]
+async fn acquire_deadline_extensions_sync_between_desktop_server_and_phone() -> eyre::Result<()> {
+    let mut harness = MobileSigningHarness::start().await?;
+    let acquire_req = AcquireRequest {
+        account: "synthetic-account".into(),
+        secret_ref: "op://Synthetic/DeadlineSync/token".into(),
+        requesting_app: "synthetic-cli".into(),
+        purpose: "Verify authoritative acquire deadline sync".into(),
+        destination: "https://api.example.invalid/v1/sync".into(),
+        backend: Backend::Memory,
+    };
+    let acquire_call = tokio::spawn({
+        let client = harness.client.clone();
+        async move { client.acquire(acquire_req).await }
+    });
+    let initial = harness.poll_pending().await?;
+    assert_eq!(initial.kind, "credential-use-v1");
+    assert!(initial.started_unix_ms > 0);
+    assert_eq!(initial.extension_count, 0);
+    assert_eq!(initial.extension_added_secs, 0);
+
+    // Desktop +30s updates the authoritative server deadline and phone snapshot immediately.
+    assert!(
+        harness
+            .controller
+            .credential_hub()
+            .extend_deadline(&initial.request_id, Duration::from_secs(30))
+    );
+    let after_desktop = harness.poll_pending().await?;
+    assert_eq!(after_desktop.request_id, initial.request_id);
+    assert_eq!(after_desktop.started_unix_ms, initial.started_unix_ms);
+    assert_eq!(
+        after_desktop.expires_unix_ms,
+        initial.expires_unix_ms + 30_000
+    );
+    assert_eq!(after_desktop.extension_count, 1);
+    assert_eq!(after_desktop.extension_added_secs, 30);
+
+    // Phone +30s extends and immediately returns the updated snapshot in the reply.
+    let after_phone = harness.extend(&initial.request_id).await?;
+    assert_eq!(after_phone.accepted, Some(true));
+    let phone_snap = after_phone.pending.expect("active acquire snapshot");
+    assert_eq!(phone_snap.started_unix_ms, initial.started_unix_ms);
+    assert_eq!(phone_snap.expires_unix_ms, initial.expires_unix_ms + 60_000);
+    assert_eq!(phone_snap.extension_count, 2);
+    assert_eq!(phone_snap.extension_added_secs, 60);
+
+    let supply_msg = message::Message {
+        version: 1,
+        scope: SCOPE.into(),
+        session_id: harness.session_id.clone(),
+        sequence: harness.seq,
+        operation: "supply".into(),
+        request_id: Some(initial.request_id.clone()),
+        decision: None,
+        duration_seconds: None,
+        cosigner_spki_b64: None,
+        cosignature_b64: None,
+        includes_pfx: None,
+    };
+    harness.seq += 1;
+    wire::write(&mut harness.tls, &supply_msg).await?;
+    wire::write_secret(&mut harness.tls, b"synthetic-extended-secret").await?;
+    harness.tls.flush().await?;
+    let supply_reply: message::Reply = wire::read(&mut harness.tls).await?;
+    assert_eq!(supply_reply.accepted, Some(true));
+    let secret = acquire_call.await??;
+    assert_eq!(secret.expose(<[u8]>::to_vec)?, b"synthetic-extended-secret");
+
+    harness.shutdown().await
+}
+
+#[tokio::test]
+async fn signing_deadline_extensions_sync_up_to_cap() -> eyre::Result<()> {
+    let mut harness = MobileSigningHarness::start().await?;
+    let (exe, hash) = write_synthetic_artifact(&harness.dir, "tier1-sync.exe", b"tier1-v1");
+    let sign_req = SignArtifactRequest {
+        account: "synthetic-account".into(),
+        pfx_secret_ref: "op://Synthetic/ServiceSync/pfx_base64".into(),
+        passphrase_secret_ref: "op://Synthetic/ServiceSync/pfx_passphrase".into(),
+        tier: SensitivityTier::PrivilegedServiceUpdate,
+        artifact_path: exe.to_string_lossy().into_owned(),
+        expected_sha256: hash,
+        target_app: "teamy-mft-daemon".into(),
+        purpose: "Verify Tier 1 signing deadline sync".into(),
+        requesting_app: "teamy-broker-cli".into(),
+        timestamp_url: None,
+        apk_signing_alias: None,
+        apk_expected_signer_sha256: None,
+        apk_output_path: None,
+    };
+    let sign_call = tokio::spawn({
+        let client = harness.client.clone();
+        async move { client.sign_artifact(sign_req).await }
+    });
+    let initial = harness.poll_pending().await?;
+    assert_eq!(initial.kind, "sign-artifact-v1");
+    assert_eq!(initial.expires_unix_ms, initial.started_unix_ms + 180_000);
+
+    let pending_signing = harness
+        .controller
+        .signing_hub
+        .active(&initial.request_id)
+        .expect("active signing request");
+    assert_eq!(
+        pending_signing.extend_deadline(Duration::from_secs(30)),
+        Duration::from_secs(30)
+    );
+    let after_desktop = harness.poll_pending().await?;
+    assert_eq!(after_desktop.started_unix_ms, initial.started_unix_ms);
+    assert_eq!(
+        after_desktop.expires_unix_ms,
+        initial.expires_unix_ms + 30_000
+    );
+    assert_eq!(after_desktop.extension_count, 1);
+    assert_eq!(after_desktop.extension_added_secs, 30);
+
+    for expected_count in 2_u32..=4 {
+        let reply = harness.extend(&initial.request_id).await?;
+        assert_eq!(reply.accepted, Some(true));
+        let snap = reply.pending.expect("active signing snapshot");
+        assert_eq!(snap.started_unix_ms, initial.started_unix_ms);
+        assert_eq!(snap.extension_count, expected_count);
+        assert_eq!(snap.extension_added_secs, u64::from(expected_count) * 30);
+        assert_eq!(
+            snap.expires_unix_ms,
+            initial.expires_unix_ms + u64::from(expected_count) * 30_000
+        );
+    }
+    let capped = harness.extend(&initial.request_id).await?;
+    assert_eq!(capped.accepted, Some(false));
+    let capped_snap = capped.pending.expect("capped signing snapshot");
+    assert_eq!(capped_snap.extension_count, 4);
+    assert_eq!(capped_snap.extension_added_secs, 120);
+    assert_eq!(
+        capped_snap.expires_unix_ms,
+        initial.started_unix_ms + 300_000
+    );
+
+    assert_eq!(
+        harness
+            .supply_signing(
+                &initial.request_id,
+                b"synthetic-pass",
+                Some(b"SYNTHETIC_PFX_BASE64"),
+                None,
+            )
+            .await?
+            .accepted,
+        Some(true)
+    );
+    let _signed = sign_call.await??;
+    harness.shutdown().await
+}
+
+#[tokio::test]
+async fn cosign_keeps_fixed_deadline_and_rejects_extend() -> eyre::Result<()> {
+    let mut harness = MobileSigningHarness::start().await?;
+    let manifest = SignedUpdateManifest {
+        schema_version: SignedUpdateManifest::SCHEMA_VERSION,
+        target_service: "teamy-mft-daemon".into(),
+        app_version: "0.30.0".into(),
+        git_revision: "deadbeef".into(),
+        build_unix_ms: wire::unix_ms()?,
+        update_sequence: 1,
+        exe_sha256: "b".repeat(64),
+    };
+    let cosign_pending = harness
+        .controller
+        .begin_cosign(manifest, Arc::new(AtomicBool::new(false)))?;
+    let cosign_snap = harness.poll_pending().await?;
+    assert_eq!(cosign_snap.kind, "update-cosign-v1");
+    assert!(cosign_snap.started_unix_ms > 0);
+    let cosign_ext = harness.extend(&cosign_snap.request_id).await?;
+    assert_eq!(cosign_ext.accepted, Some(false));
+    assert_eq!(
+        cosign_ext
+            .pending
+            .expect("cosign still active")
+            .expires_unix_ms,
+        cosign_snap.expires_unix_ms
+    );
+    cosign_pending.invalidate();
+    harness.shutdown().await
+}
+
+#[tokio::test]
+async fn extended_signing_session_stays_alive_past_original_deadline() -> eyre::Result<()> {
+    use crate::broker::approval_deadline::ApprovalDeadline;
+    use crate::protocol::SigningContext;
+
+    let signing_deadline = Arc::new(ApprovalDeadline::new(
+        Duration::from_millis(150),
+        Duration::from_secs(300),
+    )?);
+    let sign_req = SignArtifactRequest {
+        account: "synthetic-account".into(),
+        pfx_secret_ref: "op://Synthetic/ShortSign/pfx_base64".into(),
+        passphrase_secret_ref: "op://Synthetic/ShortSign/pfx_passphrase".into(),
+        tier: SensitivityTier::PrivilegedServiceUpdate,
+        artifact_path: r"C:\Temp\short-sign.exe".into(),
+        expected_sha256: "c".repeat(64),
+        target_app: "teamy-mft-daemon".into(),
+        purpose: "Prove signing wait honors extension past original deadline".into(),
+        requesting_app: "teamy-broker-cli".into(),
+        timestamp_url: None,
+        apk_signing_alias: None,
+        apk_expected_signer_sha256: None,
+        apk_output_path: None,
+    };
+    let sign_ctx = SigningContext::from_request(&sign_req, 1234, true, None, None, Some(1800))?;
+    let pending_sign = Arc::new(PendingSigning::with_deadline(
+        "gen-1".into(),
+        sign_ctx,
+        Arc::new(AtomicBool::new(false)),
+        signing_deadline,
+    ));
+    let initial = pending_sign.snapshot();
+    let sign_waiter = tokio::spawn({
+        let pending = Arc::clone(&pending_sign);
+        async move { pending.wait().await }
+    });
+    time::sleep(Duration::from_millis(40)).await;
+    assert_eq!(
+        pending_sign.extend_deadline(Duration::from_secs(30)),
+        Duration::from_secs(30)
+    );
+    time::sleep(Duration::from_millis(220)).await;
+    assert!(
+        !pending_sign.is_resolved(),
+        "extended signing session must stay alive past its original deadline"
+    );
+    let extended = pending_sign.snapshot();
+    assert_eq!(extended.started_unix_ms, initial.started_unix_ms);
+    assert_eq!(extended.expires_unix_ms, initial.expires_unix_ms + 30_000);
+    assert_eq!(extended.extension_count, 1);
+    assert_eq!(extended.extension_added_secs, 30);
+    assert!(pending_sign.resolve_desktop_read(ApprovalDuration::Once15m));
+    assert!(matches!(
+        sign_waiter.await?,
+        SigningApprovalOutcome::DesktopRead(ApprovalDuration::Once15m)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn extended_acquire_session_stays_alive_past_original_deadline() -> eyre::Result<()> {
+    use crate::broker::approval_deadline::ApprovalDeadline;
+    use crate::protocol::credential_context::CredentialContext;
+
+    let acquire_deadline = Arc::new(ApprovalDeadline::new(
+        Duration::from_millis(150),
+        Duration::from_secs(300),
+    )?);
+    let hub = SharedPreviewHub::default();
+    let acquire_ctx = CredentialContext {
+        request: AcquireRequest {
+            account: "synthetic-account".into(),
+            secret_ref: "op://Synthetic/ShortAcquire/token".into(),
+            requesting_app: "synthetic-cli".into(),
+            purpose: "Prove acquire resolve honors extension past original deadline".into(),
+            destination: "https://api.example.invalid/short".into(),
+            backend: Backend::Memory,
+        },
+        supply: true,
+        synthetic_fixture: false,
+        connected_process_id: 5678,
+        provider_state: "idle".into(),
+        max_grant_duration_seconds: Some(3600),
+        sensitivity_tier: Some(SensitivityTier::StandardSecret),
+        display_label: None,
+        caller_chain: None,
+    };
+    let shared = hub.begin_credential_with_deadline(
+        Arc::new(AtomicBool::new(false)),
+        acquire_ctx,
+        acquire_deadline,
+    )?;
+    let initial = hub.snapshot().expect("initial acquire snapshot");
+    let resolver = tokio::spawn({
+        let shared = Arc::clone(&shared);
+        async move {
+            credential_approvals::resolve(shared, async {
+                Err(eyre::eyre!("unused desktop provider"))
+            })
+            .await
+        }
+    });
+    time::sleep(Duration::from_millis(40)).await;
+    assert_eq!(
+        shared.extend_deadline(Duration::from_secs(30)),
+        Duration::from_secs(30)
+    );
+    time::sleep(Duration::from_millis(220)).await;
+    let extended = hub
+        .snapshot()
+        .expect("extended acquire snapshot must stay live on phone past original deadline");
+    assert_eq!(extended.started_unix_ms, initial.started_unix_ms);
+    assert_eq!(extended.expires_unix_ms, initial.expires_unix_ms + 30_000);
+    assert_eq!(extended.extension_count, 1);
+    assert_eq!(extended.extension_added_secs, 30);
+    assert!(hub.supply(
+        &initial.request_id,
+        zeroize::Zeroizing::new(b"synthetic-late-supply".to_vec()),
+    ));
+    let supplied_secret = resolver.await??;
+    assert_eq!(supplied_secret.as_slice(), b"synthetic-late-supply");
+    shared.publication_valid()?;
+    Ok(())
 }
