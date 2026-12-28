@@ -37,10 +37,22 @@ impl CredentialGrant {
             .ok_or_else(|| eyre::eyre!("relationship unavailable"))?
             .with_generation(&self.generation, action)
     }
+    #[cfg(test)]
     pub(crate) fn begin(
         self: &Arc<Self>,
         request: AcquireRequest,
         pid: u32,
+        cancel: Arc<AtomicBool>,
+    ) -> eyre::Result<Arc<super::shared_preview::SharedPreview>> {
+        self.begin_with_context(request, pid, None, None, cancel)
+    }
+
+    pub(crate) fn begin_with_context(
+        self: &Arc<Self>,
+        request: AcquireRequest,
+        pid: u32,
+        caller_chain: Option<String>,
+        display_label: Option<String>,
         cancel: Arc<AtomicBool>,
     ) -> eyre::Result<Arc<super::shared_preview::SharedPreview>> {
         eyre::ensure!(request == self.request, "exact permission changed");
@@ -63,6 +75,8 @@ impl CredentialGrant {
                     provider_state: "idle".into(),
                     max_grant_duration_seconds,
                     sensitivity_tier,
+                    display_label,
+                    caller_chain,
                 },
                 Arc::clone(self),
             )

@@ -11,6 +11,11 @@ pub enum ApprovalDecision {
         bytes: Zeroizing<Vec<u8>>,
         duration: ApprovalDuration,
     },
+    SuppliedSigning {
+        passphrase: Zeroizing<Vec<u8>>,
+        pfx_base64: Option<Zeroizing<Vec<u8>>>,
+        duration: ApprovalDuration,
+    },
     Shared(Arc<super::shared_preview::SharedPreview>),
 }
 impl Debug for ApprovalDecision {

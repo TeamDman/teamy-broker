@@ -38,6 +38,9 @@ pub struct ConfigResetArgs {
         args::alias = "suppress-desktop-dialog-in-fullscreen"
     )]
     pub suppress_fullscreen: bool,
+    /// Reset automatic routing to a connected paired phone back to its built-in default (true).
+    #[facet(args::named, default, args::alias = "auto-route-to-connected-phone")]
+    pub auto_route_phone: bool,
     /// Explicit absolute configuration directory; defaults to the application home.
     #[facet(args::named)]
     pub app_home: Option<String>,
@@ -57,6 +60,7 @@ impl ConfigResetArgs {
                 self.max_app_signing_grant_duration,
                 self.max_service_update_grant_duration,
                 self.suppress_fullscreen,
+                self.auto_route_phone,
             )?),
         )
     }

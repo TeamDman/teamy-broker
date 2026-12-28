@@ -49,6 +49,8 @@ async fn explicit_supply_terminates_the_owned_synthetic_op_child() -> eyre::Resu
             synthetic_fixture: false,
             max_grant_duration_seconds: None,
             sensitivity_tier: None,
+            display_label: None,
+            caller_chain: None,
         },
     )?;
     assert!(shared.request_provider());

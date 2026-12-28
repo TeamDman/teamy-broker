@@ -1,11 +1,14 @@
 use super::approval_decision::ApprovalDecision as A;
 use super::grants::ApprovalDuration;
+use super::op_display_names::OpDisplayNames;
 use super::preferences::UserPreferences;
 use super::shared_preview::SharedPreview;
 use super::shared_preview::SharedPreviewHub;
+use super::signing_profile::SigningProfile;
 use crate::platform::caller_process_tree::CallerProcessTree;
 use crate::platform::fullscreen_guard;
 use crate::platform::fullscreen_guard::FullscreenGameState;
+use crate::platform::interactive_desktop;
 use crate::platform::native_approval;
 use crate::protocol::AcquireRequest;
 use crate::protocol::ApprovalPreviewDisposition as D;
@@ -77,17 +80,32 @@ pub(crate) fn approve_with_fullscreen_state(
     preferences: UserPreferences,
     fullscreen_state: FullscreenGameState,
 ) -> eyre::Result<super::approval_decision::ApprovalDecision> {
-    if preferences.suppress_desktop_dialog_in_fullscreen && fullscreen_state.is_fullscreen() {
+    let profile = SigningProfile::load_for_dialog();
+    let display_names = OpDisplayNames::load_for_dialog();
+    let display_label = (!grant.synthetic_fixture).then(|| {
+        native_approval::resolve_friendly_reference(
+            &request.secret_ref,
+            profile.as_ref(),
+            &display_names,
+        )
+    });
+    let display_label = display_label.flatten();
+    let caller_chain = caller_tree.format_chain();
+
+    let suppress_desktop = (preferences.suppress_desktop_dialog_in_fullscreen
+        && fullscreen_state.is_fullscreen())
+        || !interactive_desktop::is_current_interactive_default();
+    if suppress_desktop {
         let phone_available = grant.phone_connected();
         tracing::info!(
             fullscreen_state = ?fullscreen_state,
             phone_available,
-            "Suppressed desktop approval dialog during fullscreen application"
+            "Skipping desktop approval dialog and routing solely to connected phone"
         );
         if !phone_available {
             return Err(F::ApprovalUnavailable.into());
         }
-        let shared = grant.begin(request, pid, cancel)?;
+        let shared = grant.begin_with_context(request, pid, caller_chain, display_label, cancel)?;
         let watched = Arc::clone(&shared);
         tokio::spawn(async move {
             let _work = work;
@@ -98,8 +116,15 @@ pub(crate) fn approve_with_fullscreen_state(
         return Ok(super::approval_decision::ApprovalDecision::Shared(shared));
     }
 
-    let shared = grant.begin(request.clone(), pid, Arc::clone(&cancel))?;
+    let shared = grant.begin_with_context(
+        request.clone(),
+        pid,
+        caller_chain,
+        display_label,
+        Arc::clone(&cancel),
+    )?;
     let native = Arc::clone(&shared);
+    let grant_for_desktop = Arc::clone(grant);
     task::spawn_blocking(move || {
         match native_approval::credential_shared_with_caller(
             &request,
@@ -111,7 +136,13 @@ pub(crate) fn approve_with_fullscreen_state(
         ) {
             Ok(result) if result.task_dialog_hresult >= 0 => {}
             _ => {
-                native.resolve(D::Unavailable);
+                if grant_for_desktop.phone_connected() {
+                    tracing::warn!(
+                        "Desktop approval dialog unavailable while paired phone is connected; keeping phone request live"
+                    );
+                } else {
+                    native.resolve(D::Unavailable);
+                }
             }
         }
     });

@@ -97,3 +97,18 @@ if ($LASTEXITCODE) { throw 'Co-signer key policy contract failed' }
 if ($LASTEXITCODE) { throw 'Update manifest payload compile failed' }
 & java -cp $out dev.teamy.broker.dummy.UpdateManifestPayloadTest
 if ($LASTEXITCODE) { throw 'Update manifest payload contract failed' }
+
+& javac -d $out (Join-Path $root 'tests/support/org/json/JSONException.java') (Join-Path $root 'tests/support/org/json/JSONObject.java') (Join-Path $root 'src/dev/teamy/broker/dummy/ApprovalDuration.java') (Join-Path $root 'src/dev/teamy/broker/dummy/SigningPayload.java') (Join-Path $root 'tests/SigningPayloadTest.java')
+if ($LASTEXITCODE) { throw 'Signing payload compile failed' }
+& java -cp $out dev.teamy.broker.dummy.SigningPayloadTest
+if ($LASTEXITCODE) { throw 'Signing payload contract failed' }
+
+& javac -d $out (Join-Path $root 'src/dev/teamy/broker/dummy/SigningSupplyInput.java') (Join-Path $root 'tests/SigningSupplyInputTest.java')
+if ($LASTEXITCODE) { throw 'Signing supply input compile failed' }
+& java -cp $out dev.teamy.broker.dummy.SigningSupplyInputTest
+if ($LASTEXITCODE) { throw 'Signing supply input contract failed' }
+
+& javac -d $out (Join-Path $root 'src/dev/teamy/broker/dummy/OnePasswordHelper.java') (Join-Path $root 'tests/OnePasswordHelperTest.java')
+if ($LASTEXITCODE) { throw 'OnePassword helper compile failed' }
+& java -cp $out dev.teamy.broker.dummy.OnePasswordHelperTest
+if ($LASTEXITCODE) { throw 'OnePassword helper contract failed' }

@@ -17,6 +17,7 @@ use super::purge_scope::PurgeScope;
 use super::sign_apk_command_request::SignApkCommandRequest;
 use super::sign_command_report::SignCommandReport;
 use super::sign_command_request::SignCommandRequest;
+use super::signing::EncryptedKeystoreCache;
 use super::signing::SignedUpdateManifest;
 use super::signing::artifact_integrity::verify_regular_file_and_hash;
 use super::signing_profile::SigningProfile;
@@ -657,6 +658,7 @@ async fn serve(
     );
     tracing::info!(phase = "engine-create", "Broker startup");
     let grants = Arc::new(GrantStore::current_user()?);
+    let keystore_cache = Arc::new(EncryptedKeystoreCache::current_user()?);
     let engine = Arc::new(
         super::engine::Engine::new(
             Arc::new(super::one_password::OnePassword {
@@ -666,6 +668,7 @@ async fn serve(
             Arc::new(super::native_storage::NativeStorage),
         )
         .with_grant_store(grants)
+        .with_keystore_cache(keystore_cache)
         .with_live_preferences(),
     );
     tracing::info!(phase = "engine-ready", "Broker startup");

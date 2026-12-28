@@ -131,6 +131,39 @@ pub(crate) fn approve_signing_tracked_with_duration_and_caller(
     )
 }
 
+pub(crate) fn show_signing_dialog_with_caller(
+    request: &SignArtifactRequest,
+    pid: u32,
+    caller_tree: &CallerProcessTree,
+    cancel: &Arc<AtomicBool>,
+    work: Option<WorkGuard>,
+    preferences: UserPreferences,
+    shared_mode: bool,
+) -> eyre::Result<ApprovalDialogOutcome> {
+    request.validate()?;
+    eyre::ensure!(
+        super::interactive_desktop::is_current_interactive_default(),
+        FailureKind::ApprovalUnavailable
+    );
+    let profile = SigningProfile::load_for_dialog();
+    let display_names = OpDisplayNames::load_for_dialog();
+    let mut spec = build_signing_spec_with_context(
+        request,
+        pid,
+        caller_tree,
+        profile.as_ref(),
+        &display_names,
+    )
+    .with_cooldowns(preferences.approval_cooldowns)
+    .with_tier_preferences(preferences);
+    if shared_mode {
+        spec.footer_note =
+            "Raw signing keys stay inside teamy-broker. Esc closes desktop only. Deny cancels both devices."
+                .into();
+    }
+    super::approval_dialog::show_shared(&spec, pid, cancel, work, false, None)
+}
+
 pub(crate) fn approve_signing_tracked_with_duration_using_guard(
     request: &SignArtifactRequest,
     pid: u32,
@@ -149,22 +182,15 @@ pub(crate) fn approve_signing_tracked_with_duration_using_guard(
         );
         return Err(FailureKind::ApprovalUnavailable.into());
     }
-    eyre::ensure!(
-        super::interactive_desktop::is_current_interactive_default(),
-        FailureKind::ApprovalUnavailable
-    );
-    let profile = SigningProfile::load_for_dialog();
-    let display_names = OpDisplayNames::load_for_dialog();
-    let spec = build_signing_spec_with_context(
+    let outcome = show_signing_dialog_with_caller(
         request,
         pid,
         caller_tree,
-        profile.as_ref(),
-        &display_names,
-    )
-    .with_cooldowns(preferences.approval_cooldowns)
-    .with_tier_preferences(preferences);
-    let outcome = super::approval_dialog::show_shared(&spec, pid, cancel, work, false, None)?;
+        cancel,
+        work,
+        preferences,
+        false,
+    )?;
     eyre::ensure!(
         outcome.preview.task_dialog_hresult >= 0,
         FailureKind::ApprovalUnavailable
@@ -187,7 +213,7 @@ pub(crate) fn approve_signing_tracked_with_duration_using_guard(
     }
 }
 
-fn resolve_friendly_reference(
+pub(crate) fn resolve_friendly_reference(
     reference: &str,
     profile: Option<&SigningProfile>,
     display_names: &OpDisplayNames,

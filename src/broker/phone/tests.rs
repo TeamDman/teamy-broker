@@ -95,6 +95,7 @@ impl Fixture {
             preferences_home,
             hub: PreviewHub::Isolated(Arc::clone(&self.1)),
             credential_hub: PreviewHub::Isolated(Arc::new(SharedPreviewHub::default())),
+            signing_hub: signing_hub::SigningHub::default(),
             cosign_hub: cosign_hub::CosignHub::default(),
             record: Mutex::new(record),
             pair_until: Mutex::new(None),
@@ -188,6 +189,7 @@ fn strict_scope_version_sequence_session_and_preview_allowlist() {
         duration_seconds: None,
         cosigner_spki_b64: None,
         cosignature_b64: None,
+        includes_pfx: None,
     };
     message.validate("session", 1).unwrap();
     drop(message.validate("another-session", 1).unwrap_err());
@@ -257,6 +259,7 @@ async fn send(
         duration_seconds: None,
         cosigner_spki_b64: None,
         cosignature_b64: None,
+        includes_pfx: None,
     };
     wire::write(tls, &message).await?;
     tls.flush().await?;
@@ -648,6 +651,7 @@ async fn request_bound_supply_binary_tls_frame_and_one_use_permission() -> eyre:
         duration_seconds: None,
         cosigner_spki_b64: None,
         cosignature_b64: None,
+        includes_pfx: None,
     };
     wire::write(&mut tls, &message).await?;
     wire::write_secret(&mut tls, b"synthetic-tls-value").await?;
@@ -936,6 +940,7 @@ async fn idle_scheduling_slack_does_not_allow_slow_partial_frames() -> eyre::Res
             duration_seconds: None,
             cosigner_spki_b64: None,
             cosignature_b64: None,
+            includes_pfx: None,
         },
     )
     .await?;
@@ -1018,6 +1023,7 @@ async fn slow_authorized_tls_supply_and_graceful_reconnect_keep_deadlines_and_se
         duration_seconds: None,
         cosigner_spki_b64: None,
         cosignature_b64: None,
+        includes_pfx: None,
     };
     let reply: message::Reply = time::timeout(super::timing::CLIENT_EXCHANGE, async {
         wire::write(&mut tls, &supply).await?;
@@ -1097,6 +1103,7 @@ async fn slow_exchange_never_renews_request_deadline_or_accepts_cancelled_supply
             duration_seconds: None,
             cosigner_spki_b64: None,
             cosignature_b64: None,
+            includes_pfx: None,
         };
         let (exchange, ()) = tokio::join!(
             async {
@@ -1398,6 +1405,7 @@ fn legacy_decide_payload_omitting_duration_defaults_to_once_15m_and_rejects_bad_
             duration_seconds: Some(duration.consent_secs()),
             cosigner_spki_b64: None,
             cosignature_b64: None,
+            includes_pfx: None,
         };
         message.validate("session", 1).unwrap();
         assert_eq!(
@@ -1418,6 +1426,7 @@ fn legacy_decide_payload_omitting_duration_defaults_to_once_15m_and_rejects_bad_
             duration_seconds: Some(invalid_secs),
             cosigner_spki_b64: None,
             cosignature_b64: None,
+            includes_pfx: None,
         };
         drop(invalid.validate("session", 1).unwrap_err());
     }
@@ -1439,6 +1448,7 @@ fn legacy_decide_payload_omitting_duration_defaults_to_once_15m_and_rejects_bad_
             duration_seconds: Some(3_600),
             cosigner_spki_b64: None,
             cosignature_b64: None,
+            includes_pfx: None,
         };
         drop(invalid.validate("session", 1).unwrap_err());
     }
@@ -1480,6 +1490,7 @@ async fn send_decide_with_duration(
         duration_seconds,
         cosigner_spki_b64: None,
         cosignature_b64: None,
+        includes_pfx: None,
     };
     wire::write(tls, &message).await?;
     tls.flush().await?;
@@ -1746,6 +1757,7 @@ async fn manual_supply_overrides_phone_selected_duration_and_never_remembers() -
         duration_seconds: None,
         cosigner_spki_b64: None,
         cosignature_b64: None,
+        includes_pfx: None,
     };
     wire::write(&mut tls, &supply_msg).await?;
     wire::write_secret(&mut tls, b"synthetic-manual-value").await?;
@@ -1849,6 +1861,7 @@ async fn send_register_cosigner(
         duration_seconds: None,
         cosigner_spki_b64: Some(spki_b64.to_owned()),
         cosignature_b64: None,
+        includes_pfx: None,
     };
     wire::write(tls, &msg).await?;
     tls.flush().await?;
@@ -1874,6 +1887,7 @@ async fn send_cosign(
         duration_seconds: None,
         cosigner_spki_b64: None,
         cosignature_b64: cosignature_b64.map(str::to_owned),
+        includes_pfx: None,
     };
     wire::write(tls, &msg).await?;
     tls.flush().await?;
@@ -2381,3 +2395,6 @@ async fn fullscreen_suppression_bails_when_phone_disconnected_and_approves_via_c
     assert_eq!(&*value, b"synthetic-phone-approved");
     Ok(())
 }
+
+#[path = "mobile_signing_tests.rs"]
+mod mobile_signing_tests;

@@ -66,18 +66,21 @@ public final class BrokerActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private float density;
-    private TextView statusPill, statusDetail, requestBadge, requestCountdown, requestIdle, durationHint;
+    private TextView statusPill, statusDetail, requestBadge, requestCountdown, requestIdle, durationHint, pfxStatusNote;
     private TextView step1Badge, configStatus, pairingHeadline, comparisonCodeView, cosignerInfo;
     private LinearLayout notificationBanner, approvalCard, requestRowsContainer, durationRow, actionRow;
+    private LinearLayout pfxContainer, supplyHelperRow;
     private LinearLayout setupCard, manualFieldsContainer, comparisonCard, comparisonButtonRow;
-    private Button connectionToggle, setupToggle, manualToggle;
+    private Button connectionToggle, setupToggle, manualToggle, pfxToggle, pastePfx, openOnePassword, pasteSecret;
     private Button pair, replace, match, reject, approve, deny, cancel, send, autofill, copyCosignerSpki;
-    private EditText input, connectionStringInput;
+    private EditText input, pfxInput, connectionStringInput;
 
     private volatile String cachedCosignerSpki;
     private volatile boolean configPresent;
     private boolean setupExpandedByUser;
     private boolean manualExpanded;
+    private boolean pfxExpandedByUser;
+    private boolean accountRevealed;
     private String renderedRequestKey = "";
     private String lastPairingFeedback = "";
     private boolean lastPairingFeedbackIsError;
@@ -86,6 +89,7 @@ public final class BrokerActivity extends Activity {
     private String inputRequest;
     private ApprovalDuration selectedDuration = ApprovalDuration.ONCE_15M;
     private long renderedDurationCap = -1L;
+    private String renderedDurationTier = "";
     private volatile PairingClient pairing;
     private boolean foreground, busy;
     private int generation;
@@ -276,6 +280,47 @@ public final class BrokerActivity extends Activity {
         requestRowsContainer.setVisibility(View.GONE);
         approvalCard.addView(requestRowsContainer);
 
+        pfxToggle = styledButton(
+            "▸ Supply / replace PFX Base64 (optional)", NEUTRAL_BG, TEXT_PRIMARY, CARD_BORDER,
+            () -> {
+                pfxExpandedByUser = !pfxExpandedByUser;
+                render();
+            }
+        );
+        pfxToggle.setVisibility(View.GONE);
+        approvalCard.addView(pfxToggle, marginTopParams(6));
+
+        pfxContainer = new LinearLayout(this);
+        pfxContainer.setOrientation(LinearLayout.VERTICAL);
+        pfxContainer.setVisibility(View.GONE);
+
+        pfxStatusNote = label(
+            "Paste encrypted PFX / PKCS#12 Base64 from mobile 1Password (staged encrypted on desktop after signing).",
+            12, TEXT_MUTED, false
+        );
+        pfxStatusNote.setPadding(0, dp(6), 0, dp(4));
+        pfxContainer.addView(pfxStatusNote);
+
+        pfxInput = new EditText(this);
+        pfxInput.setHint("Encrypted PFX / Keystore Base64");
+        pfxInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        pfxInput.setMaxLines(3);
+        pfxInput.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        pfxInput.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        pfxInput.setSaveEnabled(false);
+        pfxInput.setTypeface(Typeface.MONOSPACE);
+        pfxInput.setFilters(new InputFilter[]{new InputFilter.LengthFilter(SigningSupplyInput.MAX_PFX_BASE64_BYTES)});
+        styleInput(pfxInput);
+        pfxContainer.addView(pfxInput, marginTopParams(4));
+        viewport.watch(pfxInput);
+
+        pastePfx = styledButton(
+            "Paste PFX Base64 from Clipboard", NEUTRAL_BG, TEXT_PRIMARY, CARD_BORDER,
+            this::pastePfxFromClipboard
+        );
+        pfxContainer.addView(pastePfx, marginTopParams(6));
+        approvalCard.addView(pfxContainer, marginTopParams(2));
+
         input = new EditText(this);
         input.setHint("Credential value · stays on this request");
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -291,14 +336,32 @@ public final class BrokerActivity extends Activity {
         approvalCard.addView(input, inputParams);
         viewport.watch(input);
 
+        supplyHelperRow = horizontalRow();
+        openOnePassword = styledButton(
+            "Open 1Password", ACCENT_BLUE_SOFT, ACCENT_BLUE_TEXT, ACCENT_BLUE,
+            this::openOnePasswordApp
+        );
+        openOnePassword.setPadding(dp(8), dp(10), dp(8), dp(10));
         autofill = styledButton(
-            "Choose with Password Manager", NEUTRAL_BG, TEXT_PRIMARY, CARD_BORDER,
+            "Autofill", NEUTRAL_BG, TEXT_PRIMARY, CARD_BORDER,
             () -> getSystemService(AutofillManager.class).requestAutofill(input)
         );
-        approvalCard.addView(autofill, marginTopParams(6));
-
-        send = styledButton("Send to Paired Desktop", ACCENT_BLUE, Color.WHITE, 0, this::send);
-        approvalCard.addView(send, marginTopParams(6));
+        autofill.setPadding(dp(8), dp(10), dp(8), dp(10));
+        pasteSecret = styledButton(
+            "Paste", NEUTRAL_BG, TEXT_PRIMARY, CARD_BORDER,
+            this::pasteSecretFromClipboard
+        );
+        pasteSecret.setPadding(dp(8), dp(10), dp(8), dp(10));
+        LinearLayout.LayoutParams thirdLeft = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        thirdLeft.setMargins(0, dp(4), dp(3), 0);
+        LinearLayout.LayoutParams thirdMid = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        thirdMid.setMargins(dp(3), dp(4), dp(3), 0);
+        LinearLayout.LayoutParams thirdRight = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        thirdRight.setMargins(dp(3), dp(4), 0, 0);
+        supplyHelperRow.addView(openOnePassword, thirdLeft);
+        supplyHelperRow.addView(autofill, thirdMid);
+        supplyHelperRow.addView(pasteSecret, thirdRight);
+        approvalCard.addView(supplyHelperRow, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         durationHint = label("", 13, TEXT_MUTED, false);
         durationHint.setPadding(0, dp(8), 0, dp(4));
@@ -309,11 +372,14 @@ public final class BrokerActivity extends Activity {
         durationRow.setVisibility(View.GONE);
         approvalCard.addView(durationRow);
 
+        send = styledButton("Send Secret from Phone", ACCENT_EMERALD, Color.WHITE, 0, this::send);
+        approvalCard.addView(send, marginTopParams(8));
+
         approve = styledButton(
-            "Approve Desktop Read", ACCENT_BLUE, Color.WHITE, 0,
+            "Use Desktop 1Password", ACCENT_BLUE, Color.WHITE, 0,
             () -> submit("approve", selectedDuration)
         );
-        approvalCard.addView(approve, marginTopParams(10));
+        approvalCard.addView(approve, marginTopParams(8));
 
         actionRow = horizontalRow();
         deny = styledButton(
@@ -333,7 +399,7 @@ public final class BrokerActivity extends Activity {
         approvalCard.addView(actionRow, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         TextView footnote = label(
-            "Phone supply is always explicit. No automatic op:// lookup. Remembered durations apply only to eligible desktop 1Password reads.",
+            "Phone supply is always explicit. No automatic op:// lookup. Encrypted PFX blobs never store passphrases; passphrases are zeroized immediately after signing.",
             12, TEXT_MUTED, false
         );
         footnote.setPadding(0, dp(10), 0, 0);
@@ -790,9 +856,11 @@ public final class BrokerActivity extends Activity {
         });
     }
 
-    private void styleApprovalCard(boolean cosign) {
-        if (cosign) {
+    private void styleApprovalCard(boolean cosign, boolean tier1Signing, boolean tier2Signing) {
+        if (cosign || tier1Signing) {
             approvalCard.setBackground(roundedBox(COSIGN_CARD_BG, ACCENT_AMBER_BORDER, 2, 16));
+        } else if (tier2Signing) {
+            approvalCard.setBackground(roundedBox(Color.WHITE, ACCENT_BLUE, 2, 16));
         } else {
             approvalCard.setBackground(roundedBox(Color.WHITE, CARD_BORDER, 1, 16));
         }
@@ -871,17 +939,27 @@ public final class BrokerActivity extends Activity {
         selected = available ? pending.id : null;
         if (!Objects.equals(inputRequest, selected)) {
             clearInput();
+            clearPfxInput();
             inputRequest = selected;
             selectedDuration = ApprovalDuration.ONCE_15M;
             renderedDurationCap = -1L;
+            renderedDurationTier = "";
+            pfxExpandedByUser = false;
+            accountRevealed = false;
         }
         boolean cosign = available && pending.cosign && pending.updateManifest != null;
-        boolean credential = available && pending.credential && !cosign;
-        boolean supply = credential && pending.supply;
+        boolean signing = available && pending.signing && pending.signingPayload != null && !cosign;
+        boolean credential = available && pending.credential && !cosign && !signing;
+        boolean supply = (credential && pending.supply) || signing;
         boolean waiting = available && pending.submitted.get();
-        boolean showDurations = credential && !pending.syntheticFixture && !waiting && "idle".equals(pending.providerState);
-        renderDurationPills(showDurations, showDurations ? pending.maxGrantDurationSeconds : 0L);
-        styleApprovalCard(cosign);
+        boolean showDurations = !waiting && (
+            (credential && !pending.syntheticFixture && "idle".equals(pending.providerState))
+            || signing
+        );
+        String activeTier = signing ? pending.signingPayload.tier : ApprovalDuration.TIER_STANDARD;
+        long activeCap = signing ? pending.signingPayload.maxGrantDurationSeconds : (credential ? pending.maxGrantDurationSeconds : 0L);
+        renderDurationPills(showDurations, activeTier, showDurations ? activeCap : 0L);
+        styleApprovalCard(cosign, signing && pending.signingPayload.isTier1(), signing && !pending.signingPayload.isTier1());
 
         long seconds = available ? Math.max(0, (pending.deadline - SystemClock.elapsedRealtime() + 999) / 1000) : 0;
         if (!available) {
@@ -895,44 +973,80 @@ public final class BrokerActivity extends Activity {
             requestRowsContainer.setVisibility(View.VISIBLE);
             if (cosign) {
                 stylePill(requestBadge, "SERVICE UPDATE CO-SIGN (HARDWARE KEY)", ACCENT_AMBER_BG, ACCENT_AMBER_BORDER, ACCENT_AMBER_TEXT);
+            } else if (signing) {
+                if (pending.signingPayload.isTier1()) {
+                    stylePill(requestBadge, pending.signingPayload.badgeText(), ACCENT_AMBER_BG, ACCENT_AMBER_BORDER, ACCENT_AMBER_TEXT);
+                } else {
+                    stylePill(requestBadge, pending.signingPayload.badgeText(), ACCENT_INDIGO_BG, ACCENT_BLUE, ACCENT_INDIGO_TEXT);
+                }
             } else if (credential) {
                 stylePill(requestBadge, pending.syntheticFixture ? "ISOLATED FIXTURE" : "CREDENTIAL REQUEST", ACCENT_BLUE_SOFT, ACCENT_BLUE, ACCENT_BLUE_TEXT);
             } else {
                 stylePill(requestBadge, "PREVIEW", ACCENT_EMERALD_SOFT, ACCENT_EMERALD, ACCENT_EMERALD_TEXT);
             }
             requestCountdown.setVisibility(View.VISIBLE);
-            requestCountdown.setText(waiting ? (cosign ? "Signing…" : "Sending…") : seconds + "s left");
+            requestCountdown.setText(waiting ? (cosign ? "Signing…" : (signing ? "Submitting…" : "Sending…")) : seconds + "s left");
 
-            String key = pending.id + "|" + pending.providerState + "|" + cosign + "|" + credential + "|" + supply + "|" + pending.syntheticFixture;
+            String key = pending.id + "|" + pending.providerState + "|" + cosign + "|" + signing + "|" + credential + "|" + supply + "|" + pending.syntheticFixture + "|" + accountRevealed;
             if (!key.equals(renderedRequestKey)) {
-                rebuildRequestRows(pending, cosign, credential, supply);
+                rebuildRequestRows(pending, cosign, signing, credential, supply);
                 renderedRequestKey = key;
             }
         }
 
+        boolean showPfxToggle = signing && !waiting && pending.signingPayload.pfxCached;
+        boolean showPfxBox = signing && !waiting && (!pending.signingPayload.pfxCached || pfxExpandedByUser);
+        pfxToggle.setVisibility(showPfxToggle ? View.VISIBLE : View.GONE);
+        if (showPfxToggle) {
+            pfxToggle.setText(pfxExpandedByUser
+                ? "▾ Hide optional PFX Base64 override"
+                : "▸ Supply / replace cached PFX Base64 (optional)");
+        }
+        pfxContainer.setVisibility(showPfxBox ? View.VISIBLE : View.GONE);
+        if (showPfxBox && pfxInput != null) {
+            int stagedLen = pfxInput.getText().length();
+            pfxStatusNote.setText(stagedLen > 0
+                ? "Encrypted PFX Base64 staged (" + stagedLen + " chars) — now enter passphrase below."
+                : "Paste encrypted PFX / PKCS#12 Base64 from mobile 1Password (will be cached encrypted on desktop).");
+        }
+
+        input.setHint(signing
+            ? "Signing passphrase from mobile 1Password"
+            : "Credential value · stays on this request");
         input.setImportantForAutofill(credential && pending.syntheticFixture
             ? View.IMPORTANT_FOR_AUTOFILL_NO
             : View.IMPORTANT_FOR_AUTOFILL_YES);
         input.setVisibility(supply && !waiting ? View.VISIBLE : View.GONE);
-        autofill.setVisibility(supply && !waiting && !pending.syntheticFixture ? View.VISIBLE : View.GONE);
+        supplyHelperRow.setVisibility(supply && !waiting && !(credential && pending.syntheticFixture) ? View.VISIBLE : View.GONE);
         send.setVisibility(supply ? View.VISIBLE : View.GONE);
         send.setEnabled(supply && !waiting);
+        send.setText(signing
+            ? (pending.signingPayload.pfxCached && !pfxExpandedByUser
+                ? "Sign with Passphrase (Phone)"
+                : "Sign with PFX & Passphrase (Phone)")
+            : "Send Secret from Phone");
 
         approve.setVisibility(available ? View.VISIBLE : View.GONE);
         actionRow.setVisibility(available ? View.VISIBLE : View.GONE);
         if (cosign) {
             approve.setText("Co-Sign with Hardware Key");
             approve.setBackground(roundedBox(ACCENT_EMERALD, 0, 0, 12));
+        } else if (signing) {
+            approve.setText("Use Desktop 1Password");
+            approve.setBackground(roundedBox(ACCENT_BLUE, 0, 0, 12));
         } else {
             approve.setText(credential
                 ? (pending.syntheticFixture ? "Use Fixture Provider" : "Use Desktop 1Password")
                 : "Approve Harmless Preview");
             approve.setBackground(roundedBox(ACCENT_BLUE, 0, 0, 12));
         }
-        approve.setEnabled(available && !waiting && (cosign || !credential || "idle".equals(pending.providerState)));
+        approve.setEnabled(available && !waiting && (cosign || signing || !credential || "idle".equals(pending.providerState)));
         deny.setEnabled(available && !waiting);
         cancel.setEnabled(available && !waiting);
-        if (waiting || !available) clearInput();
+        if (waiting || !available) {
+            clearInput();
+            clearPfxInput();
+        }
 
         // Guided Setup & Pairing Card visibility (always expanded when unpaired; collapsible when paired)
         boolean showSetup = !paired || pairing != null || setupExpandedByUser;
@@ -993,7 +1107,7 @@ public final class BrokerActivity extends Activity {
         }
     }
 
-    private void rebuildRequestRows(PhoneService.Pending pending, boolean cosign, boolean credential, boolean supply) {
+    private void rebuildRequestRows(PhoneService.Pending pending, boolean cosign, boolean signing, boolean credential, boolean supply) {
         requestRowsContainer.removeAllViews();
         if (cosign) {
             UpdateManifestPayload m = pending.updateManifest;
@@ -1003,17 +1117,55 @@ public final class BrokerActivity extends Activity {
             addDetailRow("Update sequence", String.valueOf(m.updateSequence), false);
             addDetailRow("Build Unix ms", String.valueOf(m.buildUnixMs), true);
             addDetailRow("EXE SHA-256", m.exeSha256, true);
+        } else if (signing) {
+            SigningPayload s = pending.signingPayload;
+            addDetailRow("Target", s.targetApp + " · " + s.artifactName, false);
+            addDetailRow("Format", s.isApk ? "Android APK (apksigner)" : "Windows Authenticode (signtool)", false);
+            addDetailRow("Artifact SHA-256", s.expectedSha256, true);
+            if (s.isApk && s.apkSigningAlias != null) {
+                addDetailRow("APK Key Alias", s.apkSigningAlias, true);
+            }
+            if (s.isApk && s.apkExpectedSignerSha256 != null) {
+                addDetailRow("Expected Signer SHA-256", s.apkExpectedSignerSha256, true);
+            }
+            addItemHintRow("Signing Key", OnePasswordHelper.formatReferenceSummary(s.displayLabel, s.passphraseSecretRef), OnePasswordHelper.itemSearchHint(s.displayLabel, s.pfxSecretRef));
+            addDetailRow("Caller", s.requestingApp + " (PID " + s.connectedProcessId + ")", false);
+            if (s.callerChain != null && !s.callerChain.isEmpty()) {
+                addDetailRow("Caller chain", s.callerChain, false);
+            }
+            addDetailRow("Purpose", s.purpose, false);
+            addAccountRow(s.account);
+            String cacheBanner = s.pfxCached
+                ? "Encrypted PFX cached on desktop — paste passphrase from mobile 1Password (zeroized immediately after signing)."
+                : "Cold cache: paste encrypted PFX/keystore Base64 and passphrase from mobile 1Password (PFX will be cached encrypted for future passphrase-only signing).";
+            TextView noteView = label(
+                cacheBanner,
+                13,
+                s.pfxCached ? ACCENT_EMERALD_TEXT : ACCENT_AMBER_TEXT,
+                false
+            );
+            noteView.setPadding(dp(10), dp(8), dp(10), dp(8));
+            noteView.setBackground(roundedBox(
+                s.pfxCached ? ACCENT_EMERALD_SOFT : ACCENT_AMBER_BG,
+                s.pfxCached ? ACCENT_EMERALD : ACCENT_AMBER_BORDER,
+                1,
+                10
+            ));
+            requestRowsContainer.addView(noteView, marginTopParams(6));
         } else if (credential) {
+            addItemHintRow("Secret", OnePasswordHelper.formatReferenceSummary(pending.displayLabel, pending.reference), OnePasswordHelper.itemSearchHint(pending.displayLabel, pending.reference));
             addDetailRow("App (claimed)", pending.app, false);
-            addDetailRow("Reference", pending.reference, true);
+            if (pending.callerChain != null && !pending.callerChain.isEmpty()) {
+                addDetailRow("Caller chain", pending.callerChain, false);
+            }
             addDetailRow("Purpose", pending.purpose, false);
             addDetailRow("Destination", pending.destination, false);
-            addDetailRow("Account", pending.account, false);
+            addAccountRow(pending.account);
             addDetailRow("Provider state", pending.providerState, false);
             String note = pending.syntheticFixture
                 ? "ISOLATED TEST: no vault read. Enter only teamy-fixture-input-v1 or choose Use Fixture Provider."
                 : (supply
-                    ? "Supply this exact value from your phone, or use desktop 1Password."
+                    ? "Supply directly from mobile 1Password (no desktop Windows Hello), or approve desktop 1Password read."
                     : "Approves desktop 1Password read only. Does not unlock mobile 1Password.");
             TextView noteView = label(note, 13, ACCENT_BLUE_TEXT, false);
             noteView.setPadding(dp(10), dp(8), dp(10), dp(8));
@@ -1022,6 +1174,55 @@ public final class BrokerActivity extends Activity {
         } else {
             addDetailRow("Action", "Harmless preview · no vault or credential lease", false);
         }
+    }
+
+    private void addItemHintRow(String key, String value, final String searchHint) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(dp(10), dp(6), dp(10), dp(6));
+        row.setBackground(roundedBox(BG_CANVAS, CARD_BORDER, 1, 8));
+        LinearLayout top = horizontalRow();
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.addView(label(key, 11, TEXT_MUTED, true), new LinearLayout.LayoutParams(0, -2, 1f));
+        if (searchHint != null && !searchHint.isEmpty()) {
+            TextView copyHint = pill("Copy item name", ACCENT_BLUE_SOFT, ACCENT_BLUE, ACCENT_BLUE_TEXT);
+            copyHint.setOnClickListener(v -> {
+                ClipData clip = ClipData.newPlainText("1Password item name", searchHint);
+                getSystemService(ClipboardManager.class).setPrimaryClip(clip);
+                Toast.makeText(this, "Copied item name for 1Password search", Toast.LENGTH_SHORT).show();
+            });
+            top.addView(copyHint);
+        }
+        row.addView(top);
+        TextView v = label(value == null ? "" : value, 14, TEXT_PRIMARY, false);
+        v.setTypeface(Typeface.MONOSPACE);
+        row.addView(v);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.setMargins(0, dp(4), 0, 0);
+        requestRowsContainer.addView(row, params);
+    }
+
+    private void addAccountRow(String account) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(dp(10), dp(6), dp(10), dp(6));
+        row.setBackground(roundedBox(BG_CANVAS, CARD_BORDER, 1, 8));
+        LinearLayout top = horizontalRow();
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.addView(label("Account", 11, TEXT_MUTED, true), new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView toggle = pill(accountRevealed ? "Hide" : "Show", NEUTRAL_BG, CARD_BORDER, TEXT_PRIMARY);
+        toggle.setOnClickListener(v -> {
+            accountRevealed = !accountRevealed;
+            render();
+        });
+        top.addView(toggle);
+        row.addView(top);
+        TextView v = label(OnePasswordHelper.formatAccountValue(account, accountRevealed), 14, accountRevealed ? TEXT_PRIMARY : TEXT_MUTED, false);
+        if (accountRevealed) v.setTypeface(Typeface.MONOSPACE);
+        row.addView(v);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.setMargins(0, dp(4), 0, 0);
+        requestRowsContainer.addView(row, params);
     }
 
     private void addDetailRow(String key, String value, boolean monospace) {
@@ -1039,22 +1240,22 @@ public final class BrokerActivity extends Activity {
         requestRowsContainer.addView(row, params);
     }
 
-    private void renderDurationPills(boolean visible, long maxGrantSeconds) {
+    private void renderDurationPills(boolean visible, final String tier, long maxGrantSeconds) {
         if (!visible) {
             durationRow.setVisibility(View.GONE);
             durationHint.setVisibility(View.GONE);
             return;
         }
-        List<ApprovalDuration> options = ApprovalDuration.availableForCap(maxGrantSeconds);
+        List<ApprovalDuration> options = ApprovalDuration.availableForTier(tier, maxGrantSeconds);
         if (!options.contains(selectedDuration)) {
             selectedDuration = ApprovalDuration.ONCE_15M;
         }
-        if (renderedDurationCap != maxGrantSeconds) {
+        if (renderedDurationCap != maxGrantSeconds || !Objects.equals(renderedDurationTier, tier)) {
             durationRow.removeAllViews();
             int gap = dp(4);
             for (final ApprovalDuration option : options) {
                 Button pill = new Button(this);
-                pill.setText(option.label);
+                pill.setText(option.labelForTier(tier));
                 pill.setAllCaps(false);
                 pill.setSingleLine(false);
                 pill.setGravity(Gravity.CENTER);
@@ -1067,16 +1268,17 @@ public final class BrokerActivity extends Activity {
                 pill.setOnClickListener(v -> {
                     selectedDuration = option;
                     styleDurationPills();
-                    durationHint.setText(selectedDuration.subtitle);
+                    durationHint.setText(selectedDuration.subtitleForTier(tier));
                 });
                 LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
                 params.setMargins(gap, gap, gap, gap);
                 durationRow.addView(pill, params);
             }
             renderedDurationCap = maxGrantSeconds;
+            renderedDurationTier = tier;
         }
         styleDurationPills();
-        durationHint.setText(selectedDuration.subtitle);
+        durationHint.setText(selectedDuration.subtitleForTier(tier));
         durationHint.setVisibility(View.VISIBLE);
         durationRow.setVisibility(View.VISIBLE);
     }
@@ -1094,9 +1296,80 @@ public final class BrokerActivity extends Activity {
         if (input != null) input.getText().clear();
     }
 
+    private void clearPfxInput() {
+        if (pfxInput != null) pfxInput.getText().clear();
+    }
+
+    private void openOnePasswordApp() {
+        PackageManager pm = getPackageManager();
+        for (String pkg : OnePasswordHelper.ANDROID_PACKAGE_CANDIDATES) {
+            Intent launch = pm.getLaunchIntentForPackage(pkg);
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(launch);
+                return;
+            }
+        }
+        Toast.makeText(this, "1Password app not found; copy secret from your password manager.", Toast.LENGTH_SHORT).show();
+    }
+
+    private void pasteSecretFromClipboard() {
+        CharSequence clipText = readClipboardText();
+        if (clipText == null || clipText.length() == 0) {
+            Toast.makeText(this, "Clipboard is empty", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        input.setText(clipText);
+        input.setSelection(input.getText().length());
+        Toast.makeText(this, "Pasted into field", Toast.LENGTH_SHORT).show();
+    }
+
+    private void pastePfxFromClipboard() {
+        CharSequence clipText = readClipboardText();
+        if (clipText == null || clipText.length() == 0) {
+            Toast.makeText(this, "Clipboard is empty", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        pfxInput.setText(clipText);
+        pfxInput.setSelection(pfxInput.getText().length());
+        render();
+        Toast.makeText(this, "PFX Base64 pasted", Toast.LENGTH_SHORT).show();
+    }
+
+    private CharSequence readClipboardText() {
+        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+        if (clipboard == null || !clipboard.hasPrimaryClip()) return null;
+        ClipData clip = clipboard.getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0) return null;
+        return clip.getItemAt(0).coerceToText(this);
+    }
+
     private void send() {
         String id = selected;
         if (id == null) return;
+        PhoneService.Pending pending = PhoneService.snapshot().pending;
+        if (pending != null && pending.signing && pending.signingPayload != null && pending.id.equals(id)) {
+            boolean requirePfx = !pending.signingPayload.pfxCached;
+            CharSequence pfxText = (requirePfx || pfxExpandedByUser) ? pfxInput.getText() : null;
+            try (SigningSupplyInput value = new SigningSupplyInput(input.getText(), pfxText, requirePfx)) {
+                byte[] passphrase = value.takePassphrase();
+                byte[] pfxBytes = value.takePfxBase64();
+                clearInput();
+                clearPfxInput();
+                try {
+                    getSystemService(AutofillManager.class).cancel();
+                } catch (RuntimeException ignored) {
+                    /* Best-effort autofill cancellation. */
+                }
+                if (!PhoneService.submitSigningSupply(id, passphrase, pfxBytes, selectedDuration)) {
+                    statusDetail.setText("Signing request unavailable or PFX required; inputs cleared.");
+                }
+            } catch (Exception ignored) {
+                clearInput();
+                statusDetail.setText("Passphrase (and PFX Base64 if uncached) required; passphrase cleared.");
+            }
+            return;
+        }
         try (ApprovalInput value = new ApprovalInput(input.getText())) {
             if (!CredentialInputHandoff.send(
                 value,
@@ -1400,6 +1673,8 @@ public final class BrokerActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        clearInput();
+        clearPfxInput();
         ui.removeCallbacks(refresh);
         if (pairing != null) {
             closeReason(PairingDiagnostics.Close.ACTIVITY_DESTROYED);

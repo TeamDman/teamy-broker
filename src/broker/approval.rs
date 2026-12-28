@@ -97,6 +97,23 @@ pub trait Approval: Send + Sync {
     > {
         self.signing_decision(request, pid, cancel, work)
     }
+    fn signing_decision_with_context<'a>(
+        &'a self,
+        request: &'a SignArtifactRequest,
+        pid: u32,
+        caller_tree: CallerProcessTree,
+        _pfx_cached: bool,
+        cancel: Arc<AtomicBool>,
+        work: super::work_guard::WorkGuard,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = eyre::Result<super::approval_decision::ApprovalDecision>>
+                + Send
+                + 'a,
+        >,
+    > {
+        self.signing_decision_with_caller(request, pid, caller_tree, cancel, work)
+    }
     fn fixture_decision<'a>(
         &'a self,
         _request: &'a AcquireRequest,

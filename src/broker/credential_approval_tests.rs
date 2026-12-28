@@ -36,6 +36,8 @@ fn context(supply: bool) -> CredentialContext {
         synthetic_fixture: false,
         max_grant_duration_seconds: None,
         sensitivity_tier: None,
+        display_label: None,
+        caller_chain: None,
     }
 }
 #[test]

@@ -1,3 +1,4 @@
+use super::AutoRoutePhoneArg;
 use super::SuppressFullscreenArg;
 use crate::broker::preferences::ApprovalCooldownSeconds;
 use crate::broker::preferences::MaxAppSigningGrantDurationSeconds;
@@ -31,6 +32,9 @@ pub struct ConfigSetArgs {
     /// Suppress desktop approval dialogs while a fullscreen game or presentation is active (`true` or `false`; default: `true`).
     #[facet(args::named, args::alias = "suppress-desktop-dialog-in-fullscreen")]
     pub suppress_fullscreen: Option<SuppressFullscreenArg>,
+    /// Automatically route `acquire`, `sign`, and `sign-apk` requests to an online paired phone (`true` or `false`; default: `true`).
+    #[facet(args::named, args::alias = "auto-route-to-connected-phone")]
+    pub auto_route_phone: Option<AutoRoutePhoneArg>,
     /// Explicit absolute configuration directory; defaults to the application home.
     #[facet(args::named)]
     pub app_home: Option<String>,
@@ -71,6 +75,9 @@ impl ConfigSetArgs {
                 suppress_desktop_dialog_in_fullscreen: self
                     .suppress_fullscreen
                     .map(SuppressFullscreenArg::as_bool),
+                auto_route_to_connected_phone: self
+                    .auto_route_phone
+                    .map(AutoRoutePhoneArg::as_bool),
             },
         )
     }

@@ -31,6 +31,7 @@ pub struct UserPreferences {
     pub max_app_signing_grant_duration: MaxAppSigningGrantDurationSeconds,
     pub max_service_update_grant_duration: MaxServiceUpdateGrantDurationSeconds,
     pub suppress_desktop_dialog_in_fullscreen: bool,
+    pub auto_route_to_connected_phone: bool,
 }
 
 impl Default for UserPreferences {
@@ -42,12 +43,14 @@ impl Default for UserPreferences {
             max_service_update_grant_duration: MaxServiceUpdateGrantDurationSeconds::default(),
             suppress_desktop_dialog_in_fullscreen:
                 Self::DEFAULT_SUPPRESS_DESKTOP_DIALOG_IN_FULLSCREEN,
+            auto_route_to_connected_phone: Self::DEFAULT_AUTO_ROUTE_TO_CONNECTED_PHONE,
         }
     }
 }
 
 impl UserPreferences {
     pub const DEFAULT_SUPPRESS_DESKTOP_DIALOG_IN_FULLSCREEN: bool = true;
+    pub const DEFAULT_AUTO_ROUTE_TO_CONNECTED_PHONE: bool = true;
     /// Configured maximum remembered grant duration in seconds for `tier`.
     #[must_use]
     pub const fn max_grant_duration_for_tier(self, tier: SensitivityTier) -> u64 {
@@ -231,6 +234,7 @@ mod tests {
             1_800
         );
         assert!(prefs.suppress_desktop_dialog_in_fullscreen);
+        assert!(prefs.auto_route_to_connected_phone);
     }
 
     #[test]
@@ -246,6 +250,7 @@ mod tests {
             max_service_update_grant_duration: MaxServiceUpdateGrantDurationSeconds::try_from(600)
                 .unwrap(),
             suppress_desktop_dialog_in_fullscreen: false,
+            auto_route_to_connected_phone: false,
         };
         let encoded = prefs.to_json().unwrap();
         assert!(encoded.contains(r#""schema_version": 1"#));
@@ -253,9 +258,10 @@ mod tests {
         assert!(encoded.contains(r#""max_app_signing_grant_duration_seconds": 3600"#));
         assert!(encoded.contains(r#""max_service_update_grant_duration_seconds": 600"#));
         assert!(encoded.contains(r#""suppress_desktop_dialog_in_fullscreen": false"#));
+        assert!(encoded.contains(r#""auto_route_to_connected_phone": false"#));
         assert_eq!(UserPreferences::parse_json(&encoded).unwrap(), prefs);
 
-        // Existing v1 files written before per-tier and fullscreen fields remain valid with defaults.
+        // Existing v1 files written before per-tier, fullscreen, and auto-route fields remain valid with defaults.
         let legacy_v1 =
             r#"{"schema_version":1,"approve_cooldown_seconds":5,"deny_cooldown_seconds":2}"#;
         let parsed_legacy = UserPreferences::parse_json(legacy_v1).unwrap();
@@ -274,6 +280,7 @@ mod tests {
             MaxServiceUpdateGrantDurationSeconds::default()
         );
         assert!(parsed_legacy.suppress_desktop_dialog_in_fullscreen);
+        assert!(parsed_legacy.auto_route_to_connected_phone);
 
         let v1_with_standard_only = r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"max_grant_duration_seconds":86400}"#;
         let parsed_standard_only = UserPreferences::parse_json(v1_with_standard_only).unwrap();
@@ -312,6 +319,9 @@ mod tests {
             r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"suppress_desktop_dialog_in_fullscreen":null}"#,
             r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"suppress_desktop_dialog_in_fullscreen":"true"}"#,
             r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"suppress_desktop_dialog_in_fullscreen":1}"#,
+            r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"auto_route_to_connected_phone":null}"#,
+            r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"auto_route_to_connected_phone":"true"}"#,
+            r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"auto_route_to_connected_phone":1}"#,
             r#"{"schema_version":1,"approve_cooldown_seconds":3}"#,
             r#"{"schema_version":1,"approve_cooldown_seconds":3,"deny_cooldown_seconds":1,"approve_cooldown_secs":0}"#,
             "not-json",
@@ -338,6 +348,7 @@ mod tests {
             max_service_update_grant_duration: MaxServiceUpdateGrantDurationSeconds::try_from(600)
                 .unwrap(),
             suppress_desktop_dialog_in_fullscreen: false,
+            auto_route_to_connected_phone: false,
         };
         assert!(custom.save(&home).unwrap());
         assert_eq!(UserPreferences::load_for_dialog_in(&home), custom);

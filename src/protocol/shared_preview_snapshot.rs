@@ -9,6 +9,8 @@ pub struct SharedPreviewSnapshot {
     pub credential: Option<Box<super::credential_context::CredentialContext>>,
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub update_manifest: Option<Box<super::SignedUpdateManifest>>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub signing: Option<Box<super::SigningContext>>,
 }
 #[derive(Clone, Debug, Facet)]
 pub struct SharedPreviewState {

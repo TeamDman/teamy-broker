@@ -35,6 +35,7 @@ impl PreferencesRequest {
             max_app_signing_grant_duration_seconds,
             max_service_update_grant_duration_seconds,
             suppress_desktop_dialog_in_fullscreen,
+            auto_route_to_connected_phone,
         } = action
         {
             eyre::ensure!(
@@ -43,7 +44,8 @@ impl PreferencesRequest {
                     || max_grant_duration_seconds.is_some()
                     || max_app_signing_grant_duration_seconds.is_some()
                     || max_service_update_grant_duration_seconds.is_some()
-                    || suppress_desktop_dialog_in_fullscreen.is_some(),
+                    || suppress_desktop_dialog_in_fullscreen.is_some()
+                    || auto_route_to_connected_phone.is_some(),
                 PreferencesError::NoSettingsSpecified
             );
         }
@@ -75,6 +77,7 @@ impl PreferencesRequest {
                 max_app_signing_grant_duration_seconds,
                 max_service_update_grant_duration_seconds,
                 suppress_desktop_dialog_in_fullscreen,
+                auto_route_to_connected_phone,
             } => Self::set(
                 &home,
                 approve_cooldown_seconds,
@@ -83,6 +86,7 @@ impl PreferencesRequest {
                 max_app_signing_grant_duration_seconds,
                 max_service_update_grant_duration_seconds,
                 suppress_desktop_dialog_in_fullscreen,
+                auto_route_to_connected_phone,
             ),
             PreferencesAction::Reset(scope) => Self::reset(&home, scope),
         }
@@ -107,6 +111,10 @@ impl PreferencesRequest {
         PreferencesError::PublicationFailed
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Applies explicit validated preference updates directly without a parameter bag"
+    )]
     fn set(
         home: &AppHome,
         approve_cooldown_seconds: Option<ApprovalCooldownSeconds>,
@@ -115,6 +123,7 @@ impl PreferencesRequest {
         max_app_signing_grant_duration_seconds: Option<MaxAppSigningGrantDurationSeconds>,
         max_service_update_grant_duration_seconds: Option<MaxServiceUpdateGrantDurationSeconds>,
         suppress_desktop_dialog_in_fullscreen: Option<bool>,
+        auto_route_to_connected_phone: Option<bool>,
     ) -> eyre::Result<PreferencesReport> {
         let mut next = Self::load(home)?.unwrap_or_default();
         if let Some(approve) = approve_cooldown_seconds {
@@ -134,6 +143,9 @@ impl PreferencesRequest {
         }
         if let Some(suppress_fullscreen) = suppress_desktop_dialog_in_fullscreen {
             next.suppress_desktop_dialog_in_fullscreen = suppress_fullscreen;
+        }
+        if let Some(auto_route) = auto_route_to_connected_phone {
+            next.auto_route_to_connected_phone = auto_route;
         }
         let changed = next
             .save(home)
@@ -179,6 +191,10 @@ impl PreferencesRequest {
         if scope.resets_suppress_desktop_dialog_in_fullscreen() {
             next.suppress_desktop_dialog_in_fullscreen =
                 UserPreferences::DEFAULT_SUPPRESS_DESKTOP_DIALOG_IN_FULLSCREEN;
+        }
+        if scope.resets_auto_route_to_connected_phone() {
+            next.auto_route_to_connected_phone =
+                UserPreferences::DEFAULT_AUTO_ROUTE_TO_CONNECTED_PHONE;
         }
         if next == UserPreferences::default() {
             let changed =

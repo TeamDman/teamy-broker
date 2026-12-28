@@ -37,8 +37,17 @@ pub async fn read<T: Facet<'static>, R: AsyncRead + Unpin>(stream: &mut R) -> ey
 ///
 /// Returns an error on invalid configuration, expired leases, denial, or failed I/O.
 pub async fn read_secret<R: AsyncRead + Unpin>(stream: &mut R) -> eyre::Result<Zeroizing<Vec<u8>>> {
+    read_bounded_secret(stream, super::MAX_SECRET).await
+}
+/// # Errors
+///
+/// Returns an error on oversized frames or failed I/O.
+pub async fn read_bounded_secret<R: AsyncRead + Unpin>(
+    stream: &mut R,
+    max_len: usize,
+) -> eyre::Result<Zeroizing<Vec<u8>>> {
     let len = stream.read_u32().await? as usize;
-    eyre::ensure!(len <= super::MAX_SECRET, "oversized secret");
+    eyre::ensure!(len <= max_len, "oversized secret");
     let mut bytes = Zeroizing::new(vec![0; len]);
     stream.read_exact(&mut bytes).await?;
     Ok(bytes)
@@ -47,7 +56,17 @@ pub async fn read_secret<R: AsyncRead + Unpin>(stream: &mut R) -> eyre::Result<Z
 ///
 /// Returns an error on invalid configuration, expired leases, denial, or failed I/O.
 pub async fn write_secret<W: AsyncWrite + Unpin>(stream: &mut W, bytes: &[u8]) -> eyre::Result<()> {
-    eyre::ensure!(bytes.len() <= super::MAX_SECRET, "oversized secret");
+    write_bounded_secret(stream, bytes, super::MAX_SECRET).await
+}
+/// # Errors
+///
+/// Returns an error on oversized frames or failed I/O.
+pub async fn write_bounded_secret<W: AsyncWrite + Unpin>(
+    stream: &mut W,
+    bytes: &[u8],
+    max_len: usize,
+) -> eyre::Result<()> {
+    eyre::ensure!(bytes.len() <= max_len, "oversized secret");
     stream.write_u32(u32::try_from(bytes.len())?).await?;
     stream.write_all(bytes).await?;
     stream.flush().await?;

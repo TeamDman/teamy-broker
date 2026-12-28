@@ -25,6 +25,8 @@ pub(super) struct MessageReadModel {
     pub cosigner_spki_b64: Option<String>,
     #[facet(default)]
     pub cosignature_b64: Option<String>,
+    #[facet(default = RawJson::new(MISSING_OPTIONAL_SENTINEL))]
+    pub includes_pfx: RawJson<'static>,
 }
 
 impl Debug for MessageReadModel {
@@ -44,6 +46,13 @@ impl MessageReadModel {
                 .map_err(|_redacted| eyre::eyre!("invalid metadata"))?;
             Some(parsed)
         };
+        let raw_pfx = self.includes_pfx.as_str().trim();
+        let includes_pfx = match raw_pfx {
+            MISSING_OPTIONAL_SENTINEL | "null" => None,
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => return Err(eyre::eyre!("invalid metadata")),
+        };
         Ok(Message {
             version: self.version,
             scope: self.scope,
@@ -55,6 +64,7 @@ impl MessageReadModel {
             duration_seconds,
             cosigner_spki_b64: self.cosigner_spki_b64,
             cosignature_b64: self.cosignature_b64,
+            includes_pfx,
         })
     }
 }

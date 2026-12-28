@@ -6,6 +6,7 @@ use super::store::Record;
 use crate::broker::phone::config::PhoneProfile;
 use crate::broker::phone::tailnet::TailnetPeer;
 use crate::protocol::ApprovalPreviewDisposition;
+use crate::protocol::MAX_SIGNING_PFX_BASE64;
 use crate::protocol::phone_status::PhoneFailureCategory;
 use crate::protocol::phone_status::PhonePhase;
 use crate::protocol::wire;
@@ -147,6 +148,34 @@ async fn apply_message<S: AsyncRead + AsyncWrite + Unpin>(
                     .as_deref()
                     .ok_or_else(|| eyre::eyre!("missing request ID"))?,
                 bytes,
+            )?,
+        )
+    } else if message.operation == "supply-signing" {
+        let passphrase = time::timeout(super::timing::WRITE, wire::read_secret(tls)).await??;
+        let pfx_base64 = if message.includes_pfx == Some(true) {
+            Some(
+                time::timeout(
+                    super::timing::WRITE,
+                    wire::read_bounded_secret(tls, MAX_SIGNING_PFX_BASE64),
+                )
+                .await??,
+            )
+        } else {
+            None
+        };
+        peer.verify().await?;
+        let duration = message.explicit_approval_duration()?;
+        Some(
+            controller.supply_signing(
+                &record.generation,
+                certificate,
+                message
+                    .request_id
+                    .as_deref()
+                    .ok_or_else(|| eyre::eyre!("missing signing request ID"))?,
+                passphrase,
+                pfx_base64,
+                duration,
             )?,
         )
     } else if message.operation == "decide" {

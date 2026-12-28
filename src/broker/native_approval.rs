@@ -98,7 +98,9 @@ impl Approval for NativeApproval {
         >,
     > {
         Box::pin(async move {
-            if let Some(grant) = super::phone::Controller::resident()?.claim_permission(request)? {
+            if let Some(grant) =
+                super::phone::Controller::resident()?.claim_or_auto_grant(request)?
+            {
                 super::credential_approvals::approve_with_caller(
                     request.clone(),
                     pid,
@@ -164,8 +166,38 @@ impl Approval for NativeApproval {
                 + 'a,
         >,
     > {
+        self.signing_decision_with_context(request, pid, caller_tree, false, cancel, work)
+    }
+    fn signing_decision_with_context<'a>(
+        &'a self,
+        request: &'a SignArtifactRequest,
+        pid: u32,
+        caller_tree: CallerProcessTree,
+        pfx_cached: bool,
+        cancel: Arc<AtomicBool>,
+        work: super::work_guard::WorkGuard,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = eyre::Result<super::approval_decision::ApprovalDecision>>
+                + Send
+                + 'a,
+        >,
+    > {
         let request = request.clone();
         Box::pin(async move {
+            let controller = super::phone::Controller::resident()?;
+            if controller.can_auto_route()? {
+                return super::signing_approvals::approve_signing_with_phone(
+                    &controller,
+                    &request,
+                    pid,
+                    caller_tree,
+                    pfx_cached,
+                    cancel,
+                    work,
+                )
+                .await;
+            }
             let approved = task::spawn_blocking(move || {
                 native_approval::approve_signing_tracked_with_duration_and_caller(
                     &request,

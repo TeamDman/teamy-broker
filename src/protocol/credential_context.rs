@@ -12,6 +12,10 @@ pub struct CredentialContext {
     pub max_grant_duration_seconds: Option<u64>,
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub sensitivity_tier: Option<super::SensitivityTier>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub display_label: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub caller_chain: Option<String>,
 }
 impl fmt::Debug for CredentialContext {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -118,7 +118,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             bytes,
-            b"1,default,false,3,1,604800,14400,1800,true,3,1,604800,14400,1800,true,true\n"
+            b"1,default,false,3,1,604800,14400,1800,true,true,3,1,604800,14400,1800,true,true,true\n"
         );
     }
 

@@ -8,7 +8,9 @@ use super::identity;
 use super::pairing::pairing_runtime::PairingRuntime;
 use super::pairing_confirmation;
 use super::pending_cosign::PendingCosign;
+use super::pending_signing::PendingSigning;
 use super::preview_hub::PreviewHub;
+use super::signing_hub::SigningHub;
 use super::store::Record;
 use super::store::Store;
 use crate::broker::credential_approvals;
@@ -29,6 +31,7 @@ use crate::protocol::PhoneStatus;
 use crate::protocol::SensitivityTier;
 use crate::protocol::SharedPreviewSnapshot;
 use crate::protocol::SignedUpdateManifest;
+use crate::protocol::SigningContext;
 use crate::protocol::phone_status::PhoneConnectionState;
 use crate::protocol::phone_status::PhoneDiagnostic;
 use crate::protocol::phone_status::PhoneRuntimeState;
@@ -51,6 +54,7 @@ pub struct Controller {
     pub(super) preferences_home: Option<AppHome>,
     pub(super) hub: PreviewHub,
     pub(super) credential_hub: PreviewHub,
+    pub(super) signing_hub: SigningHub,
     pub(super) cosign_hub: CosignHub,
     pub(super) record: Mutex<Option<Record>>,
     pub(super) pair_until: Mutex<Option<Instant>>,
@@ -77,6 +81,7 @@ impl Controller {
             preferences_home: None,
             hub: PreviewHub::Resident,
             credential_hub: PreviewHub::Resident,
+            signing_hub: SigningHub::default(),
             cosign_hub: CosignHub::default(),
             record: Mutex::new(record),
             pair_until: Mutex::new(None),
@@ -209,6 +214,7 @@ impl Controller {
             .map_err(|_redacted_error| eyre::eyre!("phone state unavailable"))?;
         self.cancel_pairing_comparison();
         self.cosign_hub.cancel_current();
+        self.signing_hub.cancel_current();
         self.credential_hub().cancel_current();
         self.permission
             .lock()
@@ -361,6 +367,128 @@ impl Controller {
     ) -> eyre::Result<Option<Arc<CredentialGrant>>> {
         self.claim_mode(request, false)
     }
+
+    /// Whether automatic phone approval/supply routing is active for this controller right now.
+    ///
+    /// Returns `true` only when `auto_route_to_connected_phone` is enabled, a phone is enrolled,
+    /// its TLS 1.3 connection is live, and no pairing window is open.
+    ///
+    /// # Errors
+    /// Returns an error if protected phone relationship state is unavailable.
+    pub fn can_auto_route(&self) -> eyre::Result<bool> {
+        if !self.effective_preferences().auto_route_to_connected_phone
+            || !self.is_connected()
+            || self.pairing_live()?
+        {
+            return Ok(false);
+        }
+        let record = self
+            .record
+            .lock()
+            .map_err(|_redacted| eyre::eyre!("phone state unavailable"))?;
+        Ok(record
+            .as_ref()
+            .is_some_and(|r| r.phone_certificate.is_some()))
+    }
+
+    /// Claim an explicit `phone authorize` permission if present, or auto-route to an online
+    /// paired phone with mobile supply enabled when `auto_route_to_connected_phone` is active.
+    ///
+    /// Synthetic fixtures are never auto-routed; they always require `authorize_fixture`.
+    ///
+    /// # Errors
+    /// Rejects invalid metadata or unavailable relationship state.
+    pub fn claim_or_auto_grant(
+        self: &Arc<Self>,
+        request: &AcquireRequest,
+    ) -> eyre::Result<Option<Arc<CredentialGrant>>> {
+        if let Some(explicit) = self.claim_permission(request)? {
+            return Ok(Some(explicit));
+        }
+        if *request == synthetic_credential_fixture::request() || !self.can_auto_route()? {
+            return Ok(None);
+        }
+        request.validate()?;
+        let generation = {
+            let record = self
+                .record
+                .lock()
+                .map_err(|_redacted| eyre::eyre!("relationship unavailable"))?;
+            let Some(current) = record.as_ref().filter(|r| r.phone_certificate.is_some()) else {
+                return Ok(None);
+            };
+            current.generation.clone()
+        };
+        Ok(Some(Arc::new(CredentialGrant {
+            controller: Arc::downgrade(self),
+            generation,
+            request: request.clone(),
+            supply: true,
+            synthetic_fixture: false,
+        })))
+    }
+
+    /// Start a bounded `sign-artifact-v1` shared approval request on the paired phone.
+    ///
+    /// # Errors
+    /// Fails if the phone is not paired, pairing is active, or another signing request is active.
+    pub fn begin_signing(
+        &self,
+        context: SigningContext,
+        cancel: Arc<AtomicBool>,
+    ) -> eyre::Result<Arc<PendingSigning>> {
+        let generation = {
+            let record = self
+                .record
+                .lock()
+                .map_err(|_redacted_error| eyre::eyre!("phone state unavailable"))?;
+            eyre::ensure!(!self.pairing_live()?, "paired phone required");
+            let current = record
+                .as_ref()
+                .filter(|r| r.phone_certificate.is_some())
+                .ok_or_else(|| eyre::eyre!("paired phone required"))?;
+            current.generation.clone()
+        };
+        self.signing_hub.begin(generation, context, cancel)
+    }
+
+    /// Resolve an active `sign-artifact-v1` request with a phone-supplied passphrase and optional
+    /// encrypted PFX base64 blob after re-verifying relationship generation and tier duration caps.
+    pub(super) fn supply_signing(
+        &self,
+        generation: &str,
+        certificate: &[u8],
+        id: &str,
+        passphrase: zeroize::Zeroizing<Vec<u8>>,
+        pfx_base64: Option<zeroize::Zeroizing<Vec<u8>>>,
+        duration: Option<ApprovalDuration>,
+    ) -> eyre::Result<bool> {
+        eyre::ensure!(
+            self.authorized(generation, certificate)?,
+            "phone revoked or replaced"
+        );
+        let Some(pending) = self.signing_hub.active(id) else {
+            return Ok(false);
+        };
+        if pending.generation() != generation {
+            return Ok(false);
+        }
+        let chosen = duration.unwrap_or(ApprovalDuration::Once15m);
+        if chosen
+            .validate_for_tier(
+                pending.tier(),
+                self.max_grant_duration_for_tier(pending.tier()),
+            )
+            .is_err()
+        {
+            return Ok(false);
+        }
+        eyre::ensure!(
+            self.authorized(generation, certificate)?,
+            "phone revoked or replaced"
+        );
+        Ok(pending.resolve_supplied(passphrase, pfx_base64, chosen))
+    }
     pub(crate) fn claim_fixture_permission(
         self: &Arc<Self>,
         request: &AcquireRequest,
@@ -433,6 +561,7 @@ impl Controller {
     pub(super) fn snapshot(&self) -> Option<SharedPreviewSnapshot> {
         self.cosign_hub
             .snapshot()
+            .or_else(|| self.signing_hub.snapshot())
             .or_else(|| self.credential_hub().snapshot())
             .or_else(|| self.hub().snapshot())
     }
@@ -660,6 +789,31 @@ impl Controller {
                 && r.phone_certificate.as_deref() == Some(certificate)),
             "phone revoked or replaced"
         );
+        drop(record);
+        if let Some(pending) = self.signing_hub.active(id) {
+            if pending.generation() != generation {
+                return Ok(false);
+            }
+            return Ok(match decision {
+                ApprovalPreviewDisposition::ApprovedTest => {
+                    let chosen = duration.unwrap_or(ApprovalDuration::Once15m);
+                    if chosen
+                        .validate_for_tier(
+                            pending.tier(),
+                            self.max_grant_duration_for_tier(pending.tier()),
+                        )
+                        .is_err()
+                    {
+                        false
+                    } else {
+                        pending.resolve_desktop_read(chosen)
+                    }
+                }
+                ApprovalPreviewDisposition::DeniedTest => pending.resolve_denied(),
+                ApprovalPreviewDisposition::Cancelled => pending.resolve_cancelled(),
+                _ => false,
+            });
+        }
         if decision == ApprovalPreviewDisposition::ApprovedTest {
             if let Some(snapshot) = self
                 .credential_hub()

@@ -48,6 +48,7 @@ impl PendingCosign {
             expires_unix_ms,
             credential: None,
             update_manifest: Some(Box::new(manifest.clone())),
+            signing: None,
         };
         Ok(Self {
             snapshot,

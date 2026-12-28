@@ -10,6 +10,7 @@ use super::lease::Lease;
 use super::preferences::APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS;
 use super::preferences::UserPreferences;
 use super::signing::ArtifactSigner;
+use super::signing::EncryptedKeystoreCache;
 use super::signing::SignToolArtifactSigner;
 use super::storage::Storage;
 use super::work_kind::WorkKind;
@@ -67,6 +68,7 @@ pub struct Engine {
     preferences: EnginePreferences,
     storage: Arc<EngineStorage>,
     grants: Arc<GrantStore>,
+    keystore_cache: Arc<EncryptedKeystoreCache>,
     signing_material: Arc<Mutex<Vec<CachedSigningMaterial>>>,
     pub(crate) leases: Arc<Mutex<HashMap<String, Lease>>>,
     #[cfg(test)]
@@ -98,6 +100,7 @@ impl Engine {
             preferences: EnginePreferences::Fixed(UserPreferences::default()),
             leases: Arc::clone(&storage.leases),
             grants: Arc::new(GrantStore::in_memory()),
+            keystore_cache: Arc::new(EncryptedKeystoreCache::in_memory()),
             signing_material: Arc::new(Mutex::new(Vec::new())),
             #[cfg(test)]
             fixture_controller: SyncMutex::new(None),
@@ -114,6 +117,13 @@ impl Engine {
     #[must_use]
     pub fn with_grant_store(mut self, grants: Arc<GrantStore>) -> Self {
         self.grants = grants;
+        self
+    }
+
+    /// Attach an explicit DPAPI-backed or custom encrypted PFX/PKCS#12 keystore cache.
+    #[must_use]
+    pub fn with_keystore_cache(mut self, cache: Arc<EncryptedKeystoreCache>) -> Self {
+        self.keystore_cache = cache;
         self
     }
 
@@ -457,40 +467,36 @@ impl Engine {
                 .await;
         }
 
+        let cached_pfx = self.load_cached_encrypted_pfx(&request).await;
         let approved = self
             .resolve_signing_approval(
                 &request,
                 pid,
                 caller_tree,
+                cached_pfx.is_some(),
                 Arc::clone(&cancel),
                 &request_work,
             )
             .await?;
         self.ensure_not_cancelled(&approved, &cancel, epoch)?;
 
-        let chosen_duration = match approved {
-            ApprovalDecision::DesktopRead(duration) => duration,
-            ApprovalDecision::Denied => return Err(FailureKind::UserDenied.into()),
-            ApprovalDecision::Supplied { .. } | ApprovalDecision::Shared(_) => {
-                return Err(FailureKind::ApprovalUnavailable.into());
-            }
-        };
-        let preferences = self.effective_preferences();
-        let effective_duration = chosen_duration
-            .validate_for_tier(
-                request.tier,
-                preferences.max_grant_duration_for_tier(request.tier),
+        let (effective_duration, pfx_base64, passphrase) = self
+            .resolve_approved_signing_material(
+                approved,
+                &request,
+                cached_pfx,
+                &request_work,
+                &cancel,
+                epoch,
             )
-            .map_err(|_redacted| FailureKind::RequestFailed)?;
-
-        let (pfx_base64, passphrase) = self
-            .read_signing_material(&request, &request_work, &cancel, epoch)
             .await?;
         let output = self
             .signer
             .sign(&request, &pfx_base64, &passphrase)
             .await
             .map_err(|_redacted| FailureKind::RequestFailed)?;
+
+        self.save_cached_encrypted_pfx(&request, &pfx_base64).await;
 
         let grant_expires_unix_ms = if effective_duration.is_remembered() {
             self.persist_remembered_signing_grant(
@@ -624,6 +630,7 @@ impl Engine {
             .sign(&request, &pfx_base64, &passphrase)
             .await
             .map_err(|_redacted| FailureKind::RequestFailed)?;
+        self.save_cached_encrypted_pfx(&request, &pfx_base64).await;
 
         Ok(SignArtifactResult {
             signed_sha256: output.signed_sha256,
@@ -676,20 +683,109 @@ impl Engine {
         entries.push(entry);
     }
 
+    async fn resolve_approved_signing_material(
+        &self,
+        approved: ApprovalDecision,
+        request: &SignArtifactRequest,
+        cached_pfx: Option<zeroize::Zeroizing<Vec<u8>>>,
+        request_work: &super::work_guard::WorkGuard,
+        cancel: &Arc<AtomicBool>,
+        epoch: u64,
+    ) -> eyre::Result<(
+        ApprovalDuration,
+        zeroize::Zeroizing<Vec<u8>>,
+        zeroize::Zeroizing<Vec<u8>>,
+    )> {
+        let preferences = self.effective_preferences();
+        match approved {
+            ApprovalDecision::DesktopRead(duration) => {
+                let effective = duration
+                    .validate_for_tier(
+                        request.tier,
+                        preferences.max_grant_duration_for_tier(request.tier),
+                    )
+                    .map_err(|_redacted| FailureKind::RequestFailed)?;
+                let (pfx, pass) = self
+                    .read_signing_material(request, request_work, cancel, epoch)
+                    .await?;
+                Ok((effective, pfx, pass))
+            }
+            ApprovalDecision::SuppliedSigning {
+                passphrase,
+                pfx_base64,
+                duration,
+            } => {
+                let effective = duration
+                    .validate_for_tier(
+                        request.tier,
+                        preferences.max_grant_duration_for_tier(request.tier),
+                    )
+                    .map_err(|_redacted| FailureKind::RequestFailed)?;
+                let effective_pfx = pfx_base64
+                    .or(cached_pfx)
+                    .ok_or(FailureKind::RequestFailed)?;
+                eyre::ensure!(
+                    !cancel.load(Ordering::SeqCst)
+                        && !self.stopping.load(Ordering::SeqCst)
+                        && epoch == self.storage.epoch.load(Ordering::SeqCst),
+                    FailureKind::RequestCancelled
+                );
+                Ok((effective, effective_pfx, passphrase))
+            }
+            ApprovalDecision::Denied => Err(FailureKind::UserDenied.into()),
+            ApprovalDecision::Supplied { .. } | ApprovalDecision::Shared(_) => {
+                Err(FailureKind::ApprovalUnavailable.into())
+            }
+        }
+    }
+
+    async fn load_cached_encrypted_pfx(
+        &self,
+        request: &SignArtifactRequest,
+    ) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+        let cache = Arc::clone(&self.keystore_cache);
+        let account = request.account.clone();
+        let pfx_ref = request.pfx_secret_ref.clone();
+        if let Ok(Ok(value)) = task::spawn_blocking(move || cache.get(&account, &pfx_ref)).await {
+            value
+        } else {
+            tracing::warn!("Failed to query encrypted PFX cache; falling back to uncached mode");
+            None
+        }
+    }
+
+    async fn save_cached_encrypted_pfx(&self, request: &SignArtifactRequest, pfx_base64: &[u8]) {
+        let Ok(now) = wire::unix_ms() else {
+            return;
+        };
+        let cache = Arc::clone(&self.keystore_cache);
+        let account = request.account.clone();
+        let pfx_ref = request.pfx_secret_ref.clone();
+        let bytes = zeroize::Zeroizing::new(pfx_base64.to_vec());
+        match task::spawn_blocking(move || cache.put(&account, &pfx_ref, &bytes, now)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) | Err(_) => {
+                tracing::warn!("Failed to refresh encrypted PFX cache; signing still succeeded");
+            }
+        }
+    }
+
     async fn resolve_signing_approval(
         &self,
         request: &SignArtifactRequest,
         pid: u32,
         caller_tree: CallerProcessTree,
+        pfx_cached: bool,
         cancel: Arc<AtomicBool>,
         request_work: &super::work_guard::WorkGuard,
     ) -> eyre::Result<ApprovalDecision> {
         let approved = time::timeout(
             Duration::from_secs(APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS + 5),
-            self.approval.signing_decision_with_caller(
+            self.approval.signing_decision_with_context(
                 request,
                 pid,
                 caller_tree,
+                pfx_cached,
                 Arc::clone(&cancel),
                 request_work.phase(WorkKind::Approval),
             ),
@@ -908,7 +1004,7 @@ impl Engine {
                 );
                 bytes
             }
-            ApprovalDecision::Denied => {
+            ApprovalDecision::Denied | ApprovalDecision::SuppliedSigning { .. } => {
                 return Err(FailureKind::UserDenied.into());
             }
         };
@@ -1257,6 +1353,7 @@ fn approval_policy(
             Ok((ApprovalDuration::Once15m, false, Some(Arc::clone(shared))))
         }
         ApprovalDecision::Denied => Err(FailureKind::UserDenied.into()),
+        ApprovalDecision::SuppliedSigning { .. } => Err(FailureKind::ApprovalUnavailable.into()),
     }
 }
 

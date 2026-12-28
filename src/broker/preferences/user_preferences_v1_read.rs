@@ -31,6 +31,8 @@ pub(super) struct UserPreferencesV1Read {
     max_service_update_grant_duration_seconds: RawJson<'static>,
     #[facet(default = RawJson::new(MISSING_OPTIONAL_SENTINEL))]
     suppress_desktop_dialog_in_fullscreen: RawJson<'static>,
+    #[facet(default = RawJson::new(MISSING_OPTIONAL_SENTINEL))]
+    auto_route_to_connected_phone: RawJson<'static>,
 }
 
 impl UserPreferencesV1Read {
@@ -67,12 +69,18 @@ impl UserPreferencesV1Read {
             "suppress_desktop_dialog_in_fullscreen",
         )?
         .unwrap_or(UserPreferences::DEFAULT_SUPPRESS_DESKTOP_DIALOG_IN_FULLSCREEN);
+        let auto_route_to_connected_phone = parse_optional_bool(
+            &self.auto_route_to_connected_phone,
+            "auto_route_to_connected_phone",
+        )?
+        .unwrap_or(UserPreferences::DEFAULT_AUTO_ROUTE_TO_CONNECTED_PHONE);
         Ok(UserPreferences {
             approval_cooldowns: ApprovalCooldowns { approve, deny },
             max_grant_duration,
             max_app_signing_grant_duration,
             max_service_update_grant_duration,
             suppress_desktop_dialog_in_fullscreen,
+            auto_route_to_connected_phone,
         })
     }
 }

@@ -19,6 +19,8 @@ pub(super) struct Message {
     pub cosigner_spki_b64: Option<String>,
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub cosignature_b64: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub includes_pfx: Option<bool>,
 }
 impl Debug for Message {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
@@ -40,7 +42,8 @@ impl Message {
                     && self.decision.is_none()
                     && self.duration_seconds.is_none()
                     && self.cosigner_spki_b64.is_none()
-                    && self.cosignature_b64.is_none(),
+                    && self.cosignature_b64.is_none()
+                    && self.includes_pfx.is_none(),
                 "phone protocol rejected"
             ),
             "supply" => {
@@ -53,9 +56,26 @@ impl Message {
                     self.decision.is_none()
                         && self.duration_seconds.is_none()
                         && self.cosigner_spki_b64.is_none()
+                        && self.cosignature_b64.is_none()
+                        && self.includes_pfx.is_none(),
+                    "phone operation rejected"
+                );
+            }
+            "supply-signing" => {
+                uuid::Uuid::parse_str(
+                    self.request_id
+                        .as_deref()
+                        .ok_or_else(|| eyre::eyre!("missing signing request ID"))?,
+                )?;
+                eyre::ensure!(
+                    self.decision.is_none()
+                        && self.cosigner_spki_b64.is_none()
                         && self.cosignature_b64.is_none(),
                     "phone operation rejected"
                 );
+                if let Some(secs) = self.duration_seconds {
+                    let _ = ApprovalDuration::from_consent_secs(secs)?;
+                }
             }
             "decide" => {
                 uuid::Uuid::parse_str(
@@ -64,7 +84,9 @@ impl Message {
                         .ok_or_else(|| eyre::eyre!("missing preview ID"))?,
                 )?;
                 eyre::ensure!(
-                    self.cosigner_spki_b64.is_none() && self.cosignature_b64.is_none(),
+                    self.cosigner_spki_b64.is_none()
+                        && self.cosignature_b64.is_none()
+                        && self.includes_pfx.is_none(),
                     "phone operation rejected"
                 );
                 match self.decision.as_deref() {
@@ -79,49 +101,58 @@ impl Message {
                     _ => return Err(eyre::eyre!("phone operation rejected")),
                 }
             }
-            "register-cosigner" => {
-                eyre::ensure!(
-                    self.request_id.is_none()
-                        && self.decision.is_none()
-                        && self.duration_seconds.is_none()
-                        && self.cosignature_b64.is_none(),
-                    "phone operation rejected"
-                );
-                let spki = self
-                    .cosigner_spki_b64
+            "register-cosigner" => self.validate_register_cosigner()?,
+            "cosign" => self.validate_cosign()?,
+            _ => return Err(eyre::eyre!("phone operation rejected")),
+        }
+        Ok(())
+    }
+
+    fn validate_register_cosigner(&self) -> eyre::Result<()> {
+        eyre::ensure!(
+            self.request_id.is_none()
+                && self.decision.is_none()
+                && self.duration_seconds.is_none()
+                && self.cosignature_b64.is_none()
+                && self.includes_pfx.is_none(),
+            "phone operation rejected"
+        );
+        let spki = self
+            .cosigner_spki_b64
+            .as_deref()
+            .ok_or_else(|| eyre::eyre!("missing cosigner SPKI"))?;
+        eyre::ensure!(
+            !spki.is_empty() && spki.len() <= 512,
+            "phone operation rejected"
+        );
+        Ok(())
+    }
+
+    fn validate_cosign(&self) -> eyre::Result<()> {
+        uuid::Uuid::parse_str(
+            self.request_id
+                .as_deref()
+                .ok_or_else(|| eyre::eyre!("missing cosign ID"))?,
+        )?;
+        eyre::ensure!(
+            self.duration_seconds.is_none()
+                && self.cosigner_spki_b64.is_none()
+                && self.includes_pfx.is_none(),
+            "phone operation rejected"
+        );
+        match self.decision.as_deref() {
+            Some("approve") => {
+                let sig = self
+                    .cosignature_b64
                     .as_deref()
-                    .ok_or_else(|| eyre::eyre!("missing cosigner SPKI"))?;
+                    .ok_or_else(|| eyre::eyre!("missing cosignature"))?;
                 eyre::ensure!(
-                    !spki.is_empty() && spki.len() <= 512,
+                    !sig.is_empty() && sig.len() <= 512,
                     "phone operation rejected"
                 );
             }
-            "cosign" => {
-                uuid::Uuid::parse_str(
-                    self.request_id
-                        .as_deref()
-                        .ok_or_else(|| eyre::eyre!("missing cosign ID"))?,
-                )?;
-                eyre::ensure!(
-                    self.duration_seconds.is_none() && self.cosigner_spki_b64.is_none(),
-                    "phone operation rejected"
-                );
-                match self.decision.as_deref() {
-                    Some("approve") => {
-                        let sig = self
-                            .cosignature_b64
-                            .as_deref()
-                            .ok_or_else(|| eyre::eyre!("missing cosignature"))?;
-                        eyre::ensure!(
-                            !sig.is_empty() && sig.len() <= 512,
-                            "phone operation rejected"
-                        );
-                    }
-                    Some("deny" | "cancel") => {
-                        eyre::ensure!(self.cosignature_b64.is_none(), "phone operation rejected");
-                    }
-                    _ => return Err(eyre::eyre!("phone operation rejected")),
-                }
+            Some("deny" | "cancel") => {
+                eyre::ensure!(self.cosignature_b64.is_none(), "phone operation rejected");
             }
             _ => return Err(eyre::eyre!("phone operation rejected")),
         }

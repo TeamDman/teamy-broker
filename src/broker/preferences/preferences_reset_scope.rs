@@ -10,6 +10,7 @@ pub enum PreferencesResetScope {
     MaxAppSigningGrantDuration,
     MaxServiceUpdateGrantDuration,
     SuppressDesktopDialogInFullscreen,
+    AutoRouteToConnectedPhone,
     Selected {
         approve: bool,
         deny: bool,
@@ -17,6 +18,7 @@ pub enum PreferencesResetScope {
         max_app_signing_grant_duration: bool,
         max_service_update_grant_duration: bool,
         suppress_desktop_dialog_in_fullscreen: bool,
+        auto_route_to_connected_phone: bool,
     },
 }
 
@@ -25,6 +27,7 @@ impl PreferencesResetScope {
     /// Requires either all preferences or at least one individual preference flag.
     #[expect(
         clippy::fn_params_excessive_bools,
+        clippy::too_many_arguments,
         reason = "Maps independent CLI reset flags to one validated scope"
     )]
     pub fn from_flags(
@@ -35,6 +38,7 @@ impl PreferencesResetScope {
         max_app_signing_grant_duration: bool,
         max_service_update_grant_duration: bool,
         suppress_desktop_dialog_in_fullscreen: bool,
+        auto_route_to_connected_phone: bool,
     ) -> Result<Self, PreferencesError> {
         match (
             all,
@@ -44,22 +48,26 @@ impl PreferencesResetScope {
             max_app_signing_grant_duration,
             max_service_update_grant_duration,
             suppress_desktop_dialog_in_fullscreen,
+            auto_route_to_connected_phone,
         ) {
-            (true, false, false, false, false, false, false)
-            | (false, true, true, true, true, true, true) => Ok(Self::All),
-            (false, true, false, false, false, false, false) => Ok(Self::Approve),
-            (false, false, true, false, false, false, false) => Ok(Self::Deny),
-            (false, false, false, true, false, false, false) => Ok(Self::MaxGrantDuration),
-            (false, false, false, false, true, false, false) => {
+            (true, false, false, false, false, false, false, false)
+            | (false, true, true, true, true, true, true, true) => Ok(Self::All),
+            (false, true, false, false, false, false, false, false) => Ok(Self::Approve),
+            (false, false, true, false, false, false, false, false) => Ok(Self::Deny),
+            (false, false, false, true, false, false, false, false) => Ok(Self::MaxGrantDuration),
+            (false, false, false, false, true, false, false, false) => {
                 Ok(Self::MaxAppSigningGrantDuration)
             }
-            (false, false, false, false, false, true, false) => {
+            (false, false, false, false, false, true, false, false) => {
                 Ok(Self::MaxServiceUpdateGrantDuration)
             }
-            (false, false, false, false, false, false, true) => {
+            (false, false, false, false, false, false, true, false) => {
                 Ok(Self::SuppressDesktopDialogInFullscreen)
             }
-            (false, false, false, false, false, false, false) => {
+            (false, false, false, false, false, false, false, true) => {
+                Ok(Self::AutoRouteToConnectedPhone)
+            }
+            (false, false, false, false, false, false, false, false) => {
                 Err(PreferencesError::NoResetTargetSpecified)
             }
             (
@@ -70,6 +78,7 @@ impl PreferencesResetScope {
                 max_app_signing_grant_duration,
                 max_service_update_grant_duration,
                 suppress_desktop_dialog_in_fullscreen,
+                auto_route_to_connected_phone,
             ) => Ok(Self::Selected {
                 approve,
                 deny,
@@ -77,6 +86,7 @@ impl PreferencesResetScope {
                 max_app_signing_grant_duration,
                 max_service_update_grant_duration,
                 suppress_desktop_dialog_in_fullscreen,
+                auto_route_to_connected_phone,
             }),
             (true, ..) => Err(PreferencesError::ConflictingResetTargets),
         }
@@ -145,6 +155,19 @@ impl PreferencesResetScope {
                 | Self::SuppressDesktopDialogInFullscreen
                 | Self::Selected {
                     suppress_desktop_dialog_in_fullscreen: true,
+                    ..
+                }
+        )
+    }
+
+    #[must_use]
+    pub const fn resets_auto_route_to_connected_phone(self) -> bool {
+        matches!(
+            self,
+            Self::All
+                | Self::AutoRouteToConnectedPhone
+                | Self::Selected {
+                    auto_route_to_connected_phone: true,
                     ..
                 }
         )
