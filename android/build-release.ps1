@@ -13,7 +13,7 @@ param(
     [Parameter(ParameterSetName = 'Broker', Mandatory)][switch]$UseBroker,
     [Parameter(ParameterSetName = 'Broker')][string]$BrokerExecutable,
     [Parameter(ParameterSetName = 'Broker')][string]$TargetApp = 'teamy-broker-android',
-    [Parameter(ParameterSetName = 'Broker')][string]$Purpose = 'Sign Teamy Broker Android release APK v0.30',
+    [Parameter(ParameterSetName = 'Broker')][string]$Purpose = 'Sign Teamy Broker Android release APK v0.31',
 
     [string]$JavaBin = (Split-Path (Get-Command javac -ErrorAction Stop).Source)
 )
@@ -38,7 +38,7 @@ $out = Join-Path $PSScriptRoot 'build/release'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 $manifest = Join-Path $out 'AndroidManifest.xml'
 $content = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'AndroidManifest.xml'))
-$content = $content.Replace('package="dev.teamy.broker.dummy"','package="dev.teamy.broker.release"').Replace('android:debuggable="true"','android:debuggable="false"').Replace('android:name=".PhoneService"','android:name="dev.teamy.broker.dummy.PhoneService"').Replace('android:name=".BrokerActivity"','android:name="dev.teamy.broker.dummy.BrokerActivity"').Replace('Teamy Broker · NO VAULT','Teamy Broker').Replace('android:versionCode="19"','android:versionCode="30"').Replace('android:versionName="0.19"','android:versionName="0.30"')
+$content = $content.Replace('package="dev.teamy.broker.dummy"','package="dev.teamy.broker.release"').Replace('android:debuggable="true"','android:debuggable="false"').Replace('android:name=".PhoneService"','android:name="dev.teamy.broker.dummy.PhoneService"').Replace('android:name=".BrokerActivity"','android:name="dev.teamy.broker.dummy.BrokerActivity"').Replace('Teamy Broker · NO VAULT','Teamy Broker').Replace('android:versionCode="19"','android:versionCode="31"').Replace('android:versionName="0.19"','android:versionName="0.31"')
 [xml]$generated = $content
 $ns = 'http://schemas.android.com/apk/res/android'
 $app = $generated.manifest.application
@@ -50,8 +50,8 @@ foreach ($filter in @($app.activity.'intent-filter')) {
     }
 }
 if($generated.manifest.package -ne 'dev.teamy.broker.release' -or
-   $generated.manifest.GetAttribute('versionCode',$ns) -ne '30' -or
-   $generated.manifest.GetAttribute('versionName',$ns) -ne '0.30' -or
+   $generated.manifest.GetAttribute('versionCode',$ns) -ne '31' -or
+   $generated.manifest.GetAttribute('versionName',$ns) -ne '0.31' -or
    $app.GetAttribute('debuggable',$ns) -ne 'false' -or
    $app.GetAttribute('allowBackup',$ns) -ne 'false' -or
    $app.GetAttribute('fullBackupContent',$ns) -ne 'false' -or

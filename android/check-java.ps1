@@ -122,3 +122,8 @@ if ($LASTEXITCODE) { throw 'Approval timeline contract failed' }
 if ($LASTEXITCODE) { throw 'Screen capture policy compile failed' }
 & java -cp $out dev.teamy.broker.dummy.ScreenCapturePolicyTest
 if ($LASTEXITCODE) { throw 'Screen capture policy contract failed' }
+
+& javac -d $out (Join-Path $root 'src/dev/teamy/broker/dummy/BrokerScreenState.java') (Join-Path $root 'tests/BrokerScreenStateTest.java')
+if ($LASTEXITCODE) { throw 'Broker screen state compile failed' }
+& java -cp $out dev.teamy.broker.dummy.BrokerScreenStateTest
+if ($LASTEXITCODE) { throw 'Broker screen state contract failed' }
