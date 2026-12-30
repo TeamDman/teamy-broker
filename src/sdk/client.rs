@@ -153,6 +153,9 @@ impl Client {
                                 Some(protocol::SIGN_ARTIFACT_CAPABILITY) => {
                                     "broker artifact signing unsupported; update broker explicitly"
                                 }
+                                Some(protocol::SIGN_TLS_CAPABILITY) => {
+                                    "broker local TLS certificate signing unsupported; update broker explicitly"
+                                }
                                 Some(protocol::PHONE_COSIGN_CAPABILITY) => {
                                     "broker phone co-signing unsupported; update broker explicitly"
                                 }

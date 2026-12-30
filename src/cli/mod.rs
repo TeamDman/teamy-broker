@@ -19,6 +19,7 @@ pub mod serve;
 pub mod setup;
 pub mod sign;
 pub mod sign_apk;
+pub mod sign_tls;
 pub mod signing_profile;
 pub mod start;
 pub mod status;

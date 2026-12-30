@@ -23,6 +23,8 @@ pub use sdk::SensitivityTier;
 pub use sdk::SetupError;
 pub use sdk::SignArtifactRequest;
 pub use sdk::SignArtifactResult;
+pub use sdk::SignTlsRequest;
+pub use sdk::SignTlsResult;
 pub use sdk::SignedUpdateManifest;
 pub use sdk::Status;
 pub use sdk::resolve_provider;

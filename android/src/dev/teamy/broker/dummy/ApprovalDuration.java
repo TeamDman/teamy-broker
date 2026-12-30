@@ -18,10 +18,12 @@ enum ApprovalDuration {
     static final long MAX_REMEMBER_SECONDS = 604800L;
     static final long MAX_APP_SIGNING_SECONDS = 14400L;
     static final long MAX_SERVICE_UPDATE_SECONDS = 1800L;
+    static final long MAX_LOCAL_TLS_SECONDS = 0L;
 
     static final String TIER_STANDARD = "standard-secret";
     static final String TIER_APP_SIGNING = "app-code-signing";
     static final String TIER_SERVICE_UPDATE = "privileged-service-update";
+    static final String TIER_LOCAL_TLS = "local-tls-signing";
 
     private static final List<ApprovalDuration> STANDARD_PRESETS = Collections.unmodifiableList(
         Arrays.asList(ONCE_15M, ONE_HOUR, FOUR_HOURS, TWENTY_FOUR_HOURS, SEVEN_DAYS)
@@ -32,6 +34,7 @@ enum ApprovalDuration {
     private static final List<ApprovalDuration> SERVICE_UPDATE_PRESETS = Collections.unmodifiableList(
         Arrays.asList(ONCE_15M, TEN_MINUTES, THIRTY_MINUTES)
     );
+    private static final List<ApprovalDuration> LOCAL_TLS_PRESETS = Collections.singletonList(ONCE_15M);
 
     final long seconds;
     final String label;
@@ -46,7 +49,9 @@ enum ApprovalDuration {
     }
 
     static boolean isSigningTier(String tier) {
-        return TIER_APP_SIGNING.equals(tier) || TIER_SERVICE_UPDATE.equals(tier);
+        return TIER_APP_SIGNING.equals(tier)
+            || TIER_SERVICE_UPDATE.equals(tier)
+            || TIER_LOCAL_TLS.equals(tier);
     }
 
     String labelForTier(String tier) {
@@ -83,6 +88,9 @@ enum ApprovalDuration {
                     return subtitle;
             }
         }
+        if (TIER_LOCAL_TLS.equals(tier) && this == ONCE_15M) {
+            return "Single-use: issues one loopback TLS certificate from the Root CA. Not remembered.";
+        }
         return subtitle;
     }
 
@@ -99,6 +107,9 @@ enum ApprovalDuration {
         } else if (TIER_APP_SIGNING.equals(tier)) {
             presets = APP_SIGNING_PRESETS;
             hardCap = MAX_APP_SIGNING_SECONDS;
+        } else if (TIER_LOCAL_TLS.equals(tier)) {
+            presets = LOCAL_TLS_PRESETS;
+            hardCap = MAX_LOCAL_TLS_SECONDS;
         } else {
             presets = STANDARD_PRESETS;
             hardCap = MAX_REMEMBER_SECONDS;

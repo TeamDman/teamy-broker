@@ -48,7 +48,8 @@ impl Request {
             | "phone-cosigner-export"
             | "phone-cosign-manifest"
             | "grants-list"
-            | "sign-artifact" => {
+            | "sign-artifact"
+            | "sign-tls" => {
                 eyre::ensure!(
                     self.acquire.is_none() && self.lease_id.is_none(),
                     "invalid request shape"

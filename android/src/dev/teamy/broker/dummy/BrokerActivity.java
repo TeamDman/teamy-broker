@@ -1349,7 +1349,8 @@ public final class BrokerActivity extends Activity {
         String activeTier = signing ? pending.signingPayload.tier : ApprovalDuration.TIER_STANDARD;
         long activeCap = signing ? pending.signingPayload.maxGrantDurationSeconds : (credential ? pending.maxGrantDurationSeconds : 0L);
         renderDurationPills(showDurations, activeTier, showDurations ? activeCap : 0L);
-        styleApprovalCard(cosign, signing && pending.signingPayload.isTier1(), signing && !pending.signingPayload.isTier1());
+        boolean highAttentionSigning = signing && (pending.signingPayload.isTier1() || pending.signingPayload.isLocalTls());
+        styleApprovalCard(cosign, highAttentionSigning, signing && !highAttentionSigning);
 
         long remainingMs = available ? Math.max(0L, pending.deadline - SystemClock.elapsedRealtime()) : 0L;
         if (!available) {
@@ -1386,7 +1387,7 @@ public final class BrokerActivity extends Activity {
             if (cosign) {
                 stylePill(requestBadge, "SERVICE UPDATE CO-SIGN (HARDWARE KEY)", ACCENT_AMBER_BG, ACCENT_AMBER_BORDER, ACCENT_AMBER_TEXT);
             } else if (signing) {
-                if (pending.signingPayload.isTier1()) {
+                if (pending.signingPayload.isTier1() || pending.signingPayload.isLocalTls()) {
                     stylePill(requestBadge, pending.signingPayload.badgeText(), ACCENT_AMBER_BG, ACCENT_AMBER_BORDER, ACCENT_AMBER_TEXT);
                 } else {
                     stylePill(requestBadge, pending.signingPayload.badgeText(), ACCENT_INDIGO_BG, ACCENT_BLUE, ACCENT_INDIGO_TEXT);
@@ -1405,7 +1406,7 @@ public final class BrokerActivity extends Activity {
             requestStarted.setText(timeline.formatStartedAndElapsed(System.currentTimeMillis()));
             String extLabel = timeline.formatExtensionLabel();
             if (extLabel != null) {
-                boolean warm = cosign || (signing && pending.signingPayload.isTier1());
+                boolean warm = cosign || highAttentionSigning;
                 stylePill(
                     requestExtensionBadge,
                     extLabel,
@@ -1456,9 +1457,13 @@ public final class BrokerActivity extends Activity {
         send.setVisibility(supply ? View.VISIBLE : View.GONE);
         send.setEnabled(supply && !waiting);
         send.setText(signing
-            ? (pending.signingPayload.pfxCached && !pfxExpandedByUser
-                ? "Sign with Passphrase (Phone)"
-                : "Sign with PFX & Passphrase (Phone)")
+            ? (pending.signingPayload.isLocalTls()
+                ? (pending.signingPayload.pfxCached && !pfxExpandedByUser
+                    ? "Issue with Passphrase (Phone)"
+                    : "Issue with PFX & Passphrase (Phone)")
+                : (pending.signingPayload.pfxCached && !pfxExpandedByUser
+                    ? "Sign with Passphrase (Phone)"
+                    : "Sign with PFX & Passphrase (Phone)"))
             : "Send Secret from Phone");
 
         approve.setVisibility(available ? View.VISIBLE : View.GONE);
@@ -1569,25 +1574,49 @@ public final class BrokerActivity extends Activity {
             addDetailRow("EXE SHA-256", m.exeSha256, true);
         } else if (signing) {
             SigningPayload s = pending.signingPayload;
-            addDetailRow("Target", s.targetApp + " · " + s.artifactName, false);
-            addDetailRow("Format", s.isApk ? "Android APK (apksigner)" : "Windows Authenticode (signtool)", false);
-            addDetailRow("Artifact SHA-256", s.expectedSha256, true);
-            if (s.isApk && s.apkSigningAlias != null) {
-                addDetailRow("APK Key Alias", s.apkSigningAlias, true);
+            if (s.isLocalTls()) {
+                addDetailRow("Target", s.targetApp, false);
+                addDetailRow("Type", "Local TLS Certificate (Root CA)", false);
+                addDetailRow("Common Name", s.tlsCommonName, true);
+                addDetailRow("SANs", s.tlsSans, true);
+                addDetailRow("Validity", s.tlsValidityDays + " days", false);
+                addDetailRow("Cert output", s.artifactPath, true);
+                addDetailRow("Key output", s.tlsKeyOutPath, true);
+                addDetailRow(
+                    "Expected Root CA SHA-256",
+                    s.tlsExpectedCaSha256 != null ? s.tlsExpectedCaSha256 : "Not pinned",
+                    s.tlsExpectedCaSha256 != null
+                );
+                addItemHintRow(
+                    "Root CA Key",
+                    OnePasswordHelper.formatReferenceSummary(s.displayLabel, s.passphraseSecretRef),
+                    OnePasswordHelper.itemSearchHint(s.displayLabel, s.pfxSecretRef)
+                );
+            } else {
+                addDetailRow("Target", s.targetApp + " · " + s.artifactName, false);
+                addDetailRow("Format", s.isApk ? "Android APK (apksigner)" : "Windows Authenticode (signtool)", false);
+                addDetailRow("Artifact SHA-256", s.expectedSha256, true);
+                if (s.isApk && s.apkSigningAlias != null) {
+                    addDetailRow("APK Key Alias", s.apkSigningAlias, true);
+                }
+                if (s.isApk && s.apkExpectedSignerSha256 != null) {
+                    addDetailRow("Expected Signer SHA-256", s.apkExpectedSignerSha256, true);
+                }
+                addItemHintRow("Signing Key", OnePasswordHelper.formatReferenceSummary(s.displayLabel, s.passphraseSecretRef), OnePasswordHelper.itemSearchHint(s.displayLabel, s.pfxSecretRef));
             }
-            if (s.isApk && s.apkExpectedSignerSha256 != null) {
-                addDetailRow("Expected Signer SHA-256", s.apkExpectedSignerSha256, true);
-            }
-            addItemHintRow("Signing Key", OnePasswordHelper.formatReferenceSummary(s.displayLabel, s.passphraseSecretRef), OnePasswordHelper.itemSearchHint(s.displayLabel, s.pfxSecretRef));
             addDetailRow("Caller", s.requestingApp + " (PID " + s.connectedProcessId + ")", false);
             if (s.callerChain != null && !s.callerChain.isEmpty()) {
                 addDetailRow("Caller chain", s.callerChain, false);
             }
             addDetailRow("Purpose", s.purpose, false);
             addAccountRow(s.account);
-            String cacheBanner = s.pfxCached
-                ? "Encrypted PFX cached on desktop — paste passphrase from mobile 1Password (zeroized immediately after signing)."
-                : "Cold cache: paste encrypted PFX/keystore Base64 and passphrase from mobile 1Password (PFX will be cached encrypted for future passphrase-only signing).";
+            String cacheBanner = s.isLocalTls()
+                ? (s.pfxCached
+                    ? "Encrypted Root CA PFX cached on desktop — paste passphrase from mobile 1Password (zeroized immediately after issuing)."
+                    : "Cold cache: paste encrypted Root CA PFX Base64 and passphrase from mobile 1Password (PFX will be cached encrypted for future passphrase-only renewals).")
+                : (s.pfxCached
+                    ? "Encrypted PFX cached on desktop — paste passphrase from mobile 1Password (zeroized immediately after signing)."
+                    : "Cold cache: paste encrypted PFX/keystore Base64 and passphrase from mobile 1Password (PFX will be cached encrypted for future passphrase-only signing).");
             TextView noteView = label(
                 cacheBanner,
                 13,
@@ -1729,7 +1758,7 @@ public final class BrokerActivity extends Activity {
         styleDurationPills();
         durationHint.setText(selectedDuration.subtitleForTier(tier));
         durationHint.setVisibility(View.VISIBLE);
-        durationRow.setVisibility(View.VISIBLE);
+        durationRow.setVisibility(options.size() > 1 ? View.VISIBLE : View.GONE);
     }
 
     private void styleDurationPills() {

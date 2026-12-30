@@ -19,6 +19,8 @@ pub use crate::protocol::RememberedGrantSummary;
 pub use crate::protocol::SensitivityTier;
 pub use crate::protocol::SignArtifactRequest;
 pub use crate::protocol::SignArtifactResult;
+pub use crate::protocol::SignTlsRequest;
+pub use crate::protocol::SignTlsResult;
 pub use crate::protocol::SignedUpdateManifest;
 pub use crate::protocol::Status;
 pub use client::Client;

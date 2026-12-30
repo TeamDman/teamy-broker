@@ -211,6 +211,9 @@ async fn session(
         "sign-artifact" => {
             return super::sign_session::execute(&mut pipe, &engine, &peer).await;
         }
+        "sign-tls" => {
+            return super::sign_tls_session::execute(&mut pipe, &engine, &peer).await;
+        }
         "acquire" | "acquire-fixture" => {
             return super::acquire_session::execute(&mut pipe, &engine, &peer, request).await;
         }
@@ -316,6 +319,7 @@ fn server_hello(instance_id: String) -> Hello {
                 protocol::VARIABLE_LEASE_CAPABILITY,
                 protocol::REMEMBERED_GRANTS_CAPABILITY,
                 protocol::SIGN_ARTIFACT_CAPABILITY,
+                protocol::SIGN_TLS_CAPABILITY,
                 protocol::PHONE_COSIGN_CAPABILITY,
                 "persistent-no-vault-phone-v1",
                 "isolated-credential-fixture-v1",

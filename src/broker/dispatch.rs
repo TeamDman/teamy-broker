@@ -17,6 +17,7 @@ use super::purge_scope::PurgeScope;
 use super::sign_apk_command_request::SignApkCommandRequest;
 use super::sign_command_report::SignCommandReport;
 use super::sign_command_request::SignCommandRequest;
+use super::sign_tls_command_request::SignTlsCommandRequest;
 use super::signing::EncryptedKeystoreCache;
 use super::signing::SignedUpdateManifest;
 use super::signing::artifact_integrity::verify_regular_file_and_hash;
@@ -33,6 +34,7 @@ use crate::protocol::FailureKind;
 use crate::protocol::Request;
 use crate::protocol::SensitivityTier;
 use crate::protocol::SignArtifactRequest;
+use crate::protocol::SignTlsRequest;
 use crate::protocol::wire;
 use crate::sdk::Client;
 use crate::terminal::TerminalLoggingHandle;
@@ -81,6 +83,7 @@ pub(crate) async fn invoke_with_client_and_logging(
         }
         AppRequest::SignArtifact(request) => sign_artifact(*request, supplied_client).await,
         AppRequest::SignApk(request) => sign_apk(*request, supplied_client).await,
+        AppRequest::SignTls(request) => sign_tls(*request, supplied_client).await,
         AppRequest::Setup { op_executable } => {
             super::setup::run(op_executable).await.map(AppResult::Setup)
         }
@@ -445,6 +448,101 @@ async fn sign_apk(
     Ok(AppResult::SignArtifact(SignCommandReport::from_result(
         result, None, None, None,
     )))
+}
+
+fn build_sign_tls_wire_request(request: &SignTlsCommandRequest) -> eyre::Result<SignTlsRequest> {
+    let profile = match &request.app_home {
+        Some(home) => SigningProfile::load_optional(home)?,
+        None => AppHome::resolve()
+            .ok()
+            .and_then(|home| SigningProfile::load_optional(&home).ok().flatten()),
+    };
+
+    let account = request
+        .account
+        .clone()
+        .or_else(|| profile.as_ref().and_then(|p| p.account.clone()))
+        .ok_or_else(|| {
+            eyre::eyre!(
+                "signing account required: pass --account or configure `teamy-broker signing-profile set --account ...`"
+            )
+        })?;
+    let ca_pfx_secret_ref = request
+        .ca_pfx_secret_ref
+        .clone()
+        .or_else(|| profile.as_ref().and_then(|p| p.root_ca_pfx_ref.clone()))
+        .ok_or_else(|| {
+            eyre::eyre!(
+                "Root CA PFX secret reference required: pass --ca-pfx-ref or configure `teamy-broker signing-profile set --root-ca-pfx-ref ...`"
+            )
+        })?;
+    let ca_passphrase_secret_ref = request
+        .ca_passphrase_secret_ref
+        .clone()
+        .or_else(|| {
+            profile
+                .as_ref()
+                .and_then(|p| p.root_ca_passphrase_ref.clone())
+        })
+        .ok_or_else(|| {
+            eyre::eyre!(
+                "Root CA passphrase secret reference required: pass --ca-passphrase-ref or configure `teamy-broker signing-profile set --root-ca-passphrase-ref ...`"
+            )
+        })?;
+    let expected_ca_sha256 = request
+        .expected_ca_sha256
+        .clone()
+        .or_else(|| {
+            profile
+                .as_ref()
+                .and_then(|p| p.root_ca_thumbprint_sha256.clone())
+        })
+        .map(|sha| sha.to_ascii_uppercase());
+
+    let cert_out_path = request
+        .cert_out
+        .to_str()
+        .ok_or_else(|| eyre::eyre!("certificate output path must be valid UTF-8"))?
+        .to_owned();
+    let key_out_path = request
+        .key_out
+        .to_str()
+        .ok_or_else(|| eyre::eyre!("private key output path must be valid UTF-8"))?
+        .to_owned();
+
+    let wire_request = SignTlsRequest {
+        account,
+        ca_pfx_secret_ref,
+        ca_passphrase_secret_ref,
+        expected_ca_sha256,
+        cert_out_path,
+        key_out_path,
+        common_name: request.common_name.clone(),
+        dns_names: request.dns_names.clone(),
+        ip_addresses: request.ip_addresses.clone(),
+        validity_days: request.validity_days,
+        target_app: request.target_app.clone(),
+        purpose: request.purpose.clone(),
+        requesting_app: request.requesting_app.clone(),
+    };
+    wire_request.validate()?;
+    Ok(wire_request)
+}
+
+async fn sign_tls(
+    request: SignTlsCommandRequest,
+    supplied_client: Option<Client>,
+) -> eyre::Result<AppResult> {
+    let wire_request = build_sign_tls_wire_request(&request)?;
+    let client = match supplied_client {
+        Some(client) => client,
+        None => Client::autostart()?.with_deadlines(
+            Duration::from_secs(10),
+            Duration::from_secs(super::preferences::APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS + 130),
+        ),
+    };
+    let result = client.sign_tls(wire_request).await?;
+    Ok(AppResult::SignTls(result))
 }
 
 async fn sign_artifact(

@@ -10,8 +10,10 @@ use super::lease::Lease;
 use super::preferences::APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS;
 use super::preferences::UserPreferences;
 use super::signing::ArtifactSigner;
+use super::signing::CngTlsCertificateIssuer;
 use super::signing::EncryptedKeystoreCache;
 use super::signing::SignToolArtifactSigner;
+use super::signing::TlsCertificateIssuer;
 use super::storage::Storage;
 use super::work_kind::WorkKind;
 use crate::paths::AppHome;
@@ -28,6 +30,8 @@ use crate::protocol::Response;
 use crate::protocol::SensitivityTier;
 use crate::protocol::SignArtifactRequest;
 use crate::protocol::SignArtifactResult;
+use crate::protocol::SignTlsRequest;
+use crate::protocol::SignTlsResult;
 use crate::protocol::Status;
 use crate::protocol::stop_reason::StopReason;
 use crate::protocol::wire;
@@ -65,6 +69,7 @@ pub struct Engine {
     adapter: Arc<dyn Adapter>,
     approval: Arc<dyn Approval>,
     signer: Arc<dyn ArtifactSigner>,
+    tls_issuer: Arc<dyn TlsCertificateIssuer>,
     preferences: EnginePreferences,
     storage: Arc<EngineStorage>,
     grants: Arc<GrantStore>,
@@ -97,6 +102,7 @@ impl Engine {
             adapter,
             approval,
             signer: Arc::new(SignToolArtifactSigner::default()),
+            tls_issuer: Arc::new(CngTlsCertificateIssuer),
             preferences: EnginePreferences::Fixed(UserPreferences::default()),
             leases: Arc::clone(&storage.leases),
             grants: Arc::new(GrantStore::in_memory()),
@@ -131,6 +137,13 @@ impl Engine {
     #[must_use]
     pub fn with_artifact_signer(mut self, signer: Arc<dyn ArtifactSigner>) -> Self {
         self.signer = signer;
+        self
+    }
+
+    /// Attach an explicit local TLS certificate issuer (production `CngTlsCertificateIssuer` or offline test double).
+    #[must_use]
+    pub fn with_tls_issuer(mut self, tls_issuer: Arc<dyn TlsCertificateIssuer>) -> Self {
+        self.tls_issuer = tls_issuer;
         self
     }
 
@@ -743,9 +756,18 @@ impl Engine {
         &self,
         request: &SignArtifactRequest,
     ) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+        self.load_cached_encrypted_pfx_by_ref(&request.account, &request.pfx_secret_ref)
+            .await
+    }
+
+    async fn load_cached_encrypted_pfx_by_ref(
+        &self,
+        account: &str,
+        pfx_ref: &str,
+    ) -> Option<zeroize::Zeroizing<Vec<u8>>> {
         let cache = Arc::clone(&self.keystore_cache);
-        let account = request.account.clone();
-        let pfx_ref = request.pfx_secret_ref.clone();
+        let account = account.to_owned();
+        let pfx_ref = pfx_ref.to_owned();
         if let Ok(Ok(value)) = task::spawn_blocking(move || cache.get(&account, &pfx_ref)).await {
             value
         } else {
@@ -755,12 +777,26 @@ impl Engine {
     }
 
     async fn save_cached_encrypted_pfx(&self, request: &SignArtifactRequest, pfx_base64: &[u8]) {
+        self.save_cached_encrypted_pfx_by_ref(
+            &request.account,
+            &request.pfx_secret_ref,
+            pfx_base64,
+        )
+        .await;
+    }
+
+    async fn save_cached_encrypted_pfx_by_ref(
+        &self,
+        account: &str,
+        pfx_ref: &str,
+        pfx_base64: &[u8],
+    ) {
         let Ok(now) = wire::unix_ms() else {
             return;
         };
         let cache = Arc::clone(&self.keystore_cache);
-        let account = request.account.clone();
-        let pfx_ref = request.pfx_secret_ref.clone();
+        let account = account.to_owned();
+        let pfx_ref = pfx_ref.to_owned();
         let bytes = zeroize::Zeroizing::new(pfx_base64.to_vec());
         match task::spawn_blocking(move || cache.put(&account, &pfx_ref, &bytes, now)).await {
             Ok(Ok(())) => {}
@@ -768,6 +804,214 @@ impl Engine {
                 tracing::warn!("Failed to refresh encrypted PFX cache; signing still succeeded");
             }
         }
+    }
+
+    /// Execute a broker-internal loopback TLS leaf certificate issuance signed by the Root CA.
+    ///
+    /// Strictly single-use: always requires fresh explicit human approval (never checks or
+    /// persists remembered grants), while reusing the DPAPI encrypted PFX cache so repeat renewals
+    /// can be approved passphrase-only from the paired phone.
+    ///
+    /// # Errors
+    /// Rejects invalid metadata, denied/timed-out/cancelled approval, any remembered duration,
+    /// upstream read failures, CA validation failures, or file-write failures.
+    pub async fn sign_tls(
+        &self,
+        request: SignTlsRequest,
+        pid: u32,
+        cancel: Arc<AtomicBool>,
+    ) -> eyre::Result<SignTlsResult> {
+        self.sign_tls_with_caller(request, pid, CallerProcessTree::capture(pid), cancel)
+            .await
+    }
+
+    /// Execute a broker-internal loopback TLS leaf certificate issuance using an ancestry tree
+    /// captured at request arrival.
+    ///
+    /// # Errors
+    /// Rejects invalid metadata, denied/timed-out/cancelled approval, any remembered duration,
+    /// upstream read failures, CA validation failures, or file-write failures.
+    pub async fn sign_tls_with_caller(
+        &self,
+        request: SignTlsRequest,
+        pid: u32,
+        caller_tree: CallerProcessTree,
+        cancel: Arc<AtomicBool>,
+    ) -> eyre::Result<SignTlsResult> {
+        request.validate()?;
+        let request_work = self.activity.request()?;
+        let queued = request_work.phase(WorkKind::Queued);
+        let epoch = self.storage.epoch.load(Ordering::SeqCst);
+        let _gate = Arc::clone(&self.gate).lock_owned().await;
+        drop(queued);
+        eyre::ensure!(
+            !self.stopping.load(Ordering::SeqCst)
+                && epoch == self.storage.epoch.load(Ordering::SeqCst)
+                && !cancel.load(Ordering::SeqCst),
+            FailureKind::RequestCancelled
+        );
+        self.expire().await?;
+
+        let cached_pfx = self
+            .load_cached_encrypted_pfx_by_ref(&request.account, &request.ca_pfx_secret_ref)
+            .await;
+        let approved = self
+            .resolve_tls_signing_approval(
+                &request,
+                pid,
+                caller_tree,
+                cached_pfx.is_some(),
+                Arc::clone(&cancel),
+                &request_work,
+            )
+            .await?;
+        self.ensure_not_cancelled(&approved, &cancel, epoch)?;
+
+        let (pfx_base64, passphrase) = self
+            .resolve_approved_tls_material(
+                approved,
+                &request,
+                cached_pfx,
+                &request_work,
+                &cancel,
+                epoch,
+            )
+            .await?;
+
+        let issued = self
+            .tls_issuer
+            .issue(&request, &pfx_base64, &passphrase)
+            .await;
+        drop(passphrase);
+        let result = match issued {
+            Ok(result) => {
+                self.save_cached_encrypted_pfx_by_ref(
+                    &request.account,
+                    &request.ca_pfx_secret_ref,
+                    &pfx_base64,
+                )
+                .await;
+                drop(pfx_base64);
+                result
+            }
+            Err(_redacted) => {
+                drop(pfx_base64);
+                return Err(FailureKind::RequestFailed.into());
+            }
+        };
+        Ok(result)
+    }
+
+    async fn read_tls_signing_material(
+        &self,
+        request: &SignTlsRequest,
+        request_work: &super::work_guard::WorkGuard,
+        cancel: &Arc<AtomicBool>,
+        epoch: u64,
+    ) -> eyre::Result<(zeroize::Zeroizing<Vec<u8>>, zeroize::Zeroizing<Vec<u8>>)> {
+        eyre::ensure!(
+            !cancel.load(Ordering::SeqCst)
+                && !self.stopping.load(Ordering::SeqCst)
+                && epoch == self.storage.epoch.load(Ordering::SeqCst),
+            FailureKind::RequestCancelled
+        );
+        let pfx_req = request.pfx_acquire_request();
+        let passphrase_req = request.passphrase_acquire_request();
+        let pfx_base64 = self.read_upstream(&pfx_req, request_work).await?;
+        eyre::ensure!(
+            !cancel.load(Ordering::SeqCst)
+                && !self.stopping.load(Ordering::SeqCst)
+                && epoch == self.storage.epoch.load(Ordering::SeqCst),
+            FailureKind::RequestCancelled
+        );
+        let passphrase = self.read_upstream(&passphrase_req, request_work).await?;
+        eyre::ensure!(
+            !cancel.load(Ordering::SeqCst)
+                && !self.stopping.load(Ordering::SeqCst)
+                && epoch == self.storage.epoch.load(Ordering::SeqCst),
+            FailureKind::RequestCancelled
+        );
+        Ok((pfx_base64, passphrase))
+    }
+
+    async fn resolve_approved_tls_material(
+        &self,
+        approved: ApprovalDecision,
+        request: &SignTlsRequest,
+        cached_pfx: Option<zeroize::Zeroizing<Vec<u8>>>,
+        request_work: &super::work_guard::WorkGuard,
+        cancel: &Arc<AtomicBool>,
+        epoch: u64,
+    ) -> eyre::Result<(zeroize::Zeroizing<Vec<u8>>, zeroize::Zeroizing<Vec<u8>>)> {
+        match approved {
+            ApprovalDecision::DesktopRead(duration) => {
+                let _ = duration
+                    .validate_for_tier(SensitivityTier::LocalTlsCertificate, 0)
+                    .map_err(|_redacted| FailureKind::RequestFailed)?;
+                self.read_tls_signing_material(request, request_work, cancel, epoch)
+                    .await
+            }
+            ApprovalDecision::SuppliedSigning {
+                passphrase,
+                pfx_base64,
+                duration,
+            } => {
+                let _ = duration
+                    .validate_for_tier(SensitivityTier::LocalTlsCertificate, 0)
+                    .map_err(|_redacted| FailureKind::RequestFailed)?;
+                let effective_pfx = pfx_base64
+                    .or(cached_pfx)
+                    .ok_or(FailureKind::RequestFailed)?;
+                eyre::ensure!(
+                    !cancel.load(Ordering::SeqCst)
+                        && !self.stopping.load(Ordering::SeqCst)
+                        && epoch == self.storage.epoch.load(Ordering::SeqCst),
+                    FailureKind::RequestCancelled
+                );
+                Ok((effective_pfx, passphrase))
+            }
+            ApprovalDecision::Denied => Err(FailureKind::UserDenied.into()),
+            ApprovalDecision::Supplied { .. } | ApprovalDecision::Shared(_) => {
+                Err(FailureKind::ApprovalUnavailable.into())
+            }
+        }
+    }
+
+    async fn resolve_tls_signing_approval(
+        &self,
+        request: &SignTlsRequest,
+        pid: u32,
+        caller_tree: CallerProcessTree,
+        pfx_cached: bool,
+        cancel: Arc<AtomicBool>,
+        request_work: &super::work_guard::WorkGuard,
+    ) -> eyre::Result<ApprovalDecision> {
+        let approved = time::timeout(
+            Duration::from_secs(APPROVAL_DIALOG_MAX_TIMEOUT_SECONDS + 5),
+            self.approval.tls_signing_decision_with_context(
+                request,
+                pid,
+                caller_tree,
+                pfx_cached,
+                Arc::clone(&cancel),
+                request_work.phase(WorkKind::Approval),
+            ),
+        )
+        .await
+        .map_err(|_redacted_error| eyre::Report::new(FailureKind::ApprovalTimedOut))?
+        .map_err(|error| {
+            eyre::Report::new(
+                error
+                    .downcast_ref::<FailureKind>()
+                    .copied()
+                    .unwrap_or(FailureKind::ApprovalUnavailable),
+            )
+        })?;
+        eyre::ensure!(
+            !matches!(approved, ApprovalDecision::Denied),
+            FailureKind::UserDenied
+        );
+        Ok(approved)
     }
 
     async fn resolve_signing_approval(

@@ -60,6 +60,7 @@ impl UserPreferences {
             SensitivityTier::PrivilegedServiceUpdate => {
                 self.max_service_update_grant_duration.as_u64()
             }
+            SensitivityTier::LocalTlsCertificate => 0,
         }
     }
     /// Load saved user preferences from `home`, returning `Ok(None)` when no file exists.
@@ -232,6 +233,10 @@ mod tests {
         assert_eq!(
             prefs.max_grant_duration_for_tier(SensitivityTier::PrivilegedServiceUpdate),
             1_800
+        );
+        assert_eq!(
+            prefs.max_grant_duration_for_tier(SensitivityTier::LocalTlsCertificate),
+            0
         );
         assert!(prefs.suppress_desktop_dialog_in_fullscreen);
         assert!(prefs.auto_route_to_connected_phone);

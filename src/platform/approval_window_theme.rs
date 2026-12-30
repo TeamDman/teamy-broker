@@ -127,6 +127,16 @@ pub(crate) const fn mode_palette(mode: ApprovalDialogMode) -> ModePalette {
             primary_hover: rgb(208, 62, 66),
             primary_pressed: rgb(154, 38, 42),
         },
+        ApprovalDialogMode::LocalTlsCertificate => ModePalette {
+            progress_accent: rgb(232, 168, 56),
+            window_border: rgb(184, 128, 38),
+            notice_bg: rgb(54, 40, 20),
+            notice_border: rgb(164, 114, 34),
+            notice_text: rgb(252, 222, 152),
+            primary_normal: rgb(184, 120, 20),
+            primary_hover: rgb(206, 138, 28),
+            primary_pressed: rgb(152, 98, 16),
+        },
         ApprovalDialogMode::SyntheticFixture | ApprovalDialogMode::PreviewDummy => ModePalette {
             progress_accent: rgb(217, 155, 38),
             window_border: rgb(155, 112, 34),

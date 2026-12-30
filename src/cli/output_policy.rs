@@ -25,7 +25,8 @@ pub(crate) fn validate(command: &Command, format: Option<OutputFormat>) -> eyre:
         Command::Status(_)
         | Command::SigningProfile(_)
         | Command::Sign(_)
-        | Command::SignApk(_) => false,
+        | Command::SignApk(_)
+        | Command::SignTls(_) => false,
     };
     eyre::ensure!(supported, UNSUPPORTED_CSV);
     Ok(())

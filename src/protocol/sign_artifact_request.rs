@@ -57,7 +57,10 @@ impl SignArtifactRequest {
     /// malformed SHA-256 digests, control characters, non-HTTPS timestamp URLs, or invalid APK fields.
     pub fn validate(&self) -> eyre::Result<()> {
         eyre::ensure!(
-            self.tier.is_signing(),
+            matches!(
+                self.tier,
+                SensitivityTier::AppCodeSigning | SensitivityTier::PrivilegedServiceUpdate
+            ),
             "signing requests require app-code-signing or privileged-service-update tier"
         );
         for field in [

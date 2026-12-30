@@ -78,6 +78,37 @@ public final class ApprovalDurationTest {
             throw new AssertionError("Tier 2 must accept 30m within 1h cap");
         }
 
+        // Local TLS certificate issuance (local-tls-signing) is strictly single-use only
+        if (!ApprovalDuration.isSigningTier(ApprovalDuration.TIER_LOCAL_TLS)) {
+            throw new AssertionError("local-tls-signing must be recognized as a signing tier");
+        }
+        List<ApprovalDuration> localTlsAll = ApprovalDuration.availableForTier(
+                ApprovalDuration.TIER_LOCAL_TLS, ApprovalDuration.MAX_REMEMBER_SECONDS);
+        if (!localTlsAll.equals(Arrays.asList(ApprovalDuration.ONCE_15M))) {
+            throw new AssertionError("local-tls-signing must allow ONLY ONCE_15M");
+        }
+        if (!"Once".equals(ApprovalDuration.ONCE_15M.labelForTier(ApprovalDuration.TIER_LOCAL_TLS))) {
+            throw new AssertionError("local-tls-signing single-use label must be Once");
+        }
+        if (!ApprovalDuration.ONCE_15M.subtitleForTier(ApprovalDuration.TIER_LOCAL_TLS).contains("Root CA")) {
+            throw new AssertionError("local-tls-signing subtitle must mention Root CA");
+        }
+        if (ApprovalDuration.validateForTier(ApprovalDuration.ONCE_15M, ApprovalDuration.TIER_LOCAL_TLS, 0L)
+                != ApprovalDuration.ONCE_15M) {
+            throw new AssertionError("local-tls-signing must accept ONCE_15M");
+        }
+        for (ApprovalDuration remembered : Arrays.asList(
+                ApprovalDuration.TEN_MINUTES,
+                ApprovalDuration.THIRTY_MINUTES,
+                ApprovalDuration.ONE_HOUR,
+                ApprovalDuration.FOUR_HOURS,
+                ApprovalDuration.TWENTY_FOUR_HOURS,
+                ApprovalDuration.SEVEN_DAYS)) {
+            if (ApprovalDuration.validateForTier(remembered, ApprovalDuration.TIER_LOCAL_TLS, ApprovalDuration.MAX_REMEMBER_SECONDS) != null) {
+                throw new AssertionError("local-tls-signing must reject remembered duration: " + remembered);
+            }
+        }
+
         if (ApprovalDuration.ONCE_15M.wireSeconds() != null) {
             throw new AssertionError("ONCE_15M must omit duration_seconds for backwards compatibility");
         }

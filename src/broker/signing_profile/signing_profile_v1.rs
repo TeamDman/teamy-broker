@@ -41,6 +41,14 @@ pub(super) struct SigningProfileV1 {
     pub android_sdk_root: Option<String>,
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub java_bin: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub root_ca_pfx_ref: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub root_ca_passphrase_ref: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub root_ca_thumbprint_sha256: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub root_ca_label: Option<String>,
 }
 
 impl SigningProfileV1 {
@@ -72,6 +80,12 @@ impl SigningProfileV1 {
             android_signing_label: self.android_signing_label,
             android_sdk_root: self.android_sdk_root,
             java_bin: self.java_bin,
+            root_ca_pfx_ref: self.root_ca_pfx_ref,
+            root_ca_passphrase_ref: self.root_ca_passphrase_ref,
+            root_ca_thumbprint_sha256: self
+                .root_ca_thumbprint_sha256
+                .map(|value| value.to_ascii_uppercase()),
+            root_ca_label: self.root_ca_label,
         };
         profile.validate()?;
         Ok(profile)
@@ -100,6 +114,10 @@ impl From<&SigningProfile> for SigningProfileV1 {
             android_signing_label: profile.android_signing_label.clone(),
             android_sdk_root: profile.android_sdk_root.clone(),
             java_bin: profile.java_bin.clone(),
+            root_ca_pfx_ref: profile.root_ca_pfx_ref.clone(),
+            root_ca_passphrase_ref: profile.root_ca_passphrase_ref.clone(),
+            root_ca_thumbprint_sha256: profile.root_ca_thumbprint_sha256.clone(),
+            root_ca_label: profile.root_ca_label.clone(),
         }
     }
 }

@@ -3,6 +3,7 @@ use crate::protocol::AcquireRequest;
 use crate::protocol::ApprovalPreviewResult;
 use crate::protocol::FailureKind;
 use crate::protocol::SignArtifactRequest;
+use crate::protocol::SignTlsRequest;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -113,6 +114,27 @@ pub trait Approval: Send + Sync {
         >,
     > {
         self.signing_decision_with_caller(request, pid, caller_tree, cancel, work)
+    }
+    fn tls_signing_decision_with_context<'a>(
+        &'a self,
+        request: &'a SignTlsRequest,
+        pid: u32,
+        caller_tree: CallerProcessTree,
+        _pfx_cached: bool,
+        cancel: Arc<AtomicBool>,
+        work: super::work_guard::WorkGuard,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = eyre::Result<super::approval_decision::ApprovalDecision>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let scope = request.signing_scope_request();
+            self.decision_with_caller(&scope, pid, caller_tree, cancel, work)
+                .await
+        })
     }
     fn fixture_decision<'a>(
         &'a self,

@@ -12,6 +12,7 @@ use crate::protocol::PhoneStatus;
 use crate::protocol::RememberedGrantDetail;
 use crate::protocol::RememberedGrantList;
 use crate::protocol::RememberedGrantRevokeResult;
+use crate::protocol::SignTlsResult;
 use crate::protocol::Status;
 use crate::protocol::pairing_comparison::PairingConfirmationResult;
 use crate::protocol::pairing_comparison::PairingInspection;
@@ -46,6 +47,7 @@ pub enum AppResult {
     Preferences(PreferencesReport),
     SigningProfile(Box<SigningProfileReport>),
     SignArtifact(SignCommandReport),
+    SignTls(SignTlsResult),
     PairingInspection(PairingInspection),
     PairingConfirmation(PairingConfirmationResult),
     ApprovalPreview(ApprovalPreviewResult),

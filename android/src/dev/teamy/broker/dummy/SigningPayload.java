@@ -8,6 +8,8 @@ import org.json.JSONObject;
 final class SigningPayload {
     private static final int MAX_FIELD_LEN = 1024;
     private static final int MAX_SHORT_LEN = 256;
+    private static final int MIN_TLS_VALIDITY_DAYS = 1;
+    private static final int MAX_TLS_VALIDITY_DAYS = 397;
 
     final String tier;
     final String targetApp;
@@ -24,6 +26,11 @@ final class SigningPayload {
     final boolean isApk;
     final String apkSigningAlias;
     final String apkExpectedSignerSha256;
+    final String tlsCommonName;
+    final String tlsSans;
+    final int tlsValidityDays;
+    final String tlsKeyOutPath;
+    final String tlsExpectedCaSha256;
     final String displayLabel;
     final String callerChain;
     final long maxGrantDurationSeconds;
@@ -44,6 +51,11 @@ final class SigningPayload {
         boolean isApk,
         String apkSigningAlias,
         String apkExpectedSignerSha256,
+        String tlsCommonName,
+        String tlsSans,
+        int tlsValidityDays,
+        String tlsKeyOutPath,
+        String tlsExpectedCaSha256,
         String displayLabel,
         String callerChain,
         long maxGrantDurationSeconds
@@ -63,6 +75,11 @@ final class SigningPayload {
         this.isApk = isApk;
         this.apkSigningAlias = apkSigningAlias;
         this.apkExpectedSignerSha256 = apkExpectedSignerSha256;
+        this.tlsCommonName = tlsCommonName;
+        this.tlsSans = tlsSans;
+        this.tlsValidityDays = tlsValidityDays;
+        this.tlsKeyOutPath = tlsKeyOutPath;
+        this.tlsExpectedCaSha256 = tlsExpectedCaSha256;
         this.displayLabel = displayLabel;
         this.callerChain = callerChain;
         this.maxGrantDurationSeconds = maxGrantDurationSeconds;
@@ -76,10 +93,23 @@ final class SigningPayload {
         if (!ApprovalDuration.isSigningTier(tier)) {
             throw new Exception("signing tier rejected");
         }
+        boolean localTls = ApprovalDuration.TIER_LOCAL_TLS.equals(tier);
         String targetApp = requireString(json, "target_app", MAX_SHORT_LEN);
         String artifactName = requireString(json, "artifact_name", MAX_FIELD_LEN);
         String artifactPath = requireString(json, "artifact_path", MAX_FIELD_LEN);
-        String expectedSha256 = normalizeSha256(requireString(json, "expected_sha256", 64));
+        String rawExpectedSha256 = optionalString(json, "expected_sha256", 64);
+        String expectedSha256;
+        if (localTls) {
+            if (rawExpectedSha256 != null) {
+                throw new Exception("unexpected artifact expected_sha256 on local TLS request");
+            }
+            expectedSha256 = null;
+        } else {
+            if (rawExpectedSha256 == null) {
+                throw new Exception("missing signing field: expected_sha256");
+            }
+            expectedSha256 = normalizeSha256(rawExpectedSha256);
+        }
         String requestingApp = requireString(json, "requesting_app", MAX_SHORT_LEN);
         String purpose = requireString(json, "purpose", MAX_FIELD_LEN);
         String account = requireString(json, "account", MAX_FIELD_LEN);
@@ -105,14 +135,48 @@ final class SigningPayload {
             throw new Exception("APK signing requires app-code-signing tier");
         }
 
+        String tlsCommonName = optionalString(json, "tls_common_name", MAX_SHORT_LEN);
+        String tlsSans = optionalString(json, "tls_sans", MAX_FIELD_LEN);
+        String tlsKeyOutPath = optionalString(json, "tls_key_out_path", MAX_FIELD_LEN);
+        String rawTlsExpectedCa = optionalString(json, "tls_expected_ca_sha256", 64);
+        String tlsExpectedCaSha256 = rawTlsExpectedCa == null ? null : normalizeSha256(rawTlsExpectedCa);
+        boolean hasTlsValidity = json.has("tls_validity_days") && !json.isNull("tls_validity_days");
+        int tlsValidityDays = 0;
+        if (localTls) {
+            if (isApk) {
+                throw new Exception("local TLS signing cannot be marked as APK");
+            }
+            if (tlsCommonName == null || tlsSans == null || tlsKeyOutPath == null || !hasTlsValidity) {
+                throw new Exception("local TLS signing metadata incomplete");
+            }
+            long rawDays = requireIntegral(json, "tls_validity_days");
+            if (rawDays < MIN_TLS_VALIDITY_DAYS || rawDays > MAX_TLS_VALIDITY_DAYS) {
+                throw new Exception("local TLS validity days out of range");
+            }
+            tlsValidityDays = (int) rawDays;
+        } else {
+            if (tlsCommonName != null
+                || tlsSans != null
+                || tlsKeyOutPath != null
+                || tlsExpectedCaSha256 != null
+                || hasTlsValidity) {
+                throw new Exception("unexpected local TLS metadata on non-TLS signing request");
+            }
+        }
+
         String displayLabel = optionalString(json, "display_label", MAX_FIELD_LEN);
         String callerChain = optionalString(json, "caller_chain", MAX_FIELD_LEN);
         long maxGrantDurationSeconds = 0L;
         if (json.has("max_grant_duration_seconds") && !json.isNull("max_grant_duration_seconds")) {
             long rawCap = requireIntegral(json, "max_grant_duration_seconds");
-            long tierCap = ApprovalDuration.TIER_SERVICE_UPDATE.equals(tier)
-                ? ApprovalDuration.MAX_SERVICE_UPDATE_SECONDS
-                : ApprovalDuration.MAX_APP_SIGNING_SECONDS;
+            final long tierCap;
+            if (localTls) {
+                tierCap = ApprovalDuration.MAX_LOCAL_TLS_SECONDS;
+            } else if (ApprovalDuration.TIER_SERVICE_UPDATE.equals(tier)) {
+                tierCap = ApprovalDuration.MAX_SERVICE_UPDATE_SECONDS;
+            } else {
+                tierCap = ApprovalDuration.MAX_APP_SIGNING_SECONDS;
+            }
             if (rawCap < 0L || rawCap > tierCap) {
                 throw new Exception("signing duration cap rejected");
             }
@@ -135,6 +199,11 @@ final class SigningPayload {
             isApk,
             apkSigningAlias,
             apkExpectedSignerSha256,
+            tlsCommonName,
+            tlsSans,
+            tlsValidityDays,
+            tlsKeyOutPath,
+            tlsExpectedCaSha256,
             displayLabel,
             callerChain,
             maxGrantDurationSeconds
@@ -145,7 +214,14 @@ final class SigningPayload {
         return ApprovalDuration.TIER_SERVICE_UPDATE.equals(tier);
     }
 
+    boolean isLocalTls() {
+        return ApprovalDuration.TIER_LOCAL_TLS.equals(tier);
+    }
+
     String badgeText() {
+        if (isLocalTls()) {
+            return "LOCAL TLS CERTIFICATE (ROOT CA)";
+        }
         if (isTier1()) {
             return "TIER 1 · SERVICE UPDATE SIGNING";
         }
@@ -246,12 +322,13 @@ final class SigningPayload {
         return connectedProcessId == that.connectedProcessId
             && pfxCached == that.pfxCached
             && isApk == that.isApk
+            && tlsValidityDays == that.tlsValidityDays
             && maxGrantDurationSeconds == that.maxGrantDurationSeconds
             && tier.equals(that.tier)
             && targetApp.equals(that.targetApp)
             && artifactName.equals(that.artifactName)
             && artifactPath.equals(that.artifactPath)
-            && expectedSha256.equals(that.expectedSha256)
+            && Objects.equals(expectedSha256, that.expectedSha256)
             && requestingApp.equals(that.requestingApp)
             && purpose.equals(that.purpose)
             && account.equals(that.account)
@@ -259,6 +336,10 @@ final class SigningPayload {
             && passphraseSecretRef.equals(that.passphraseSecretRef)
             && Objects.equals(apkSigningAlias, that.apkSigningAlias)
             && Objects.equals(apkExpectedSignerSha256, that.apkExpectedSignerSha256)
+            && Objects.equals(tlsCommonName, that.tlsCommonName)
+            && Objects.equals(tlsSans, that.tlsSans)
+            && Objects.equals(tlsKeyOutPath, that.tlsKeyOutPath)
+            && Objects.equals(tlsExpectedCaSha256, that.tlsExpectedCaSha256)
             && Objects.equals(displayLabel, that.displayLabel)
             && Objects.equals(callerChain, that.callerChain);
     }
@@ -269,7 +350,9 @@ final class SigningPayload {
             tier, targetApp, artifactName, artifactPath, expectedSha256,
             requestingApp, purpose, account, pfxSecretRef, passphraseSecretRef,
             connectedProcessId, pfxCached, isApk, apkSigningAlias,
-            apkExpectedSignerSha256, displayLabel, callerChain, maxGrantDurationSeconds
+            apkExpectedSignerSha256, tlsCommonName, tlsSans, tlsValidityDays,
+            tlsKeyOutPath, tlsExpectedCaSha256, displayLabel, callerChain,
+            maxGrantDurationSeconds
         );
     }
 

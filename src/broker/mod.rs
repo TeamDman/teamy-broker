@@ -51,6 +51,8 @@ pub mod sign_command_report;
 pub mod sign_command_request;
 pub mod sign_manifest_spec;
 mod sign_session;
+pub mod sign_tls_command_request;
+mod sign_tls_session;
 pub mod signing;
 pub mod signing_approvals;
 pub mod signing_profile;

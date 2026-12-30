@@ -72,6 +72,7 @@ impl CliOutput {
             AppResult::Preferences(value) => Self::facet(value, threshold),
             AppResult::SigningProfile(value) => Self::facet(*value, threshold),
             AppResult::SignArtifact(value) => Self::facet(value, threshold),
+            AppResult::SignTls(value) => Self::facet(value, threshold),
             AppResult::PairingInspection(value) => Self::facet(value, threshold),
             AppResult::PairingConfirmation(value) => Self::facet(value, threshold),
             AppResult::ApprovalPreview(value) => Self::facet(value, threshold),

@@ -125,5 +125,17 @@ fn apply_update(mut profile: SigningProfile, update: SigningProfileUpdate) -> Si
     if let Some(value) = update.java_bin {
         profile.java_bin = Some(value);
     }
+    if let Some(value) = update.root_ca_pfx_ref {
+        profile.root_ca_pfx_ref = Some(value);
+    }
+    if let Some(value) = update.root_ca_passphrase_ref {
+        profile.root_ca_passphrase_ref = Some(value);
+    }
+    if let Some(value) = update.root_ca_thumbprint_sha256 {
+        profile.root_ca_thumbprint_sha256 = Some(value.to_ascii_uppercase());
+    }
+    if let Some(value) = update.root_ca_label {
+        profile.root_ca_label = Some(value);
+    }
     profile
 }

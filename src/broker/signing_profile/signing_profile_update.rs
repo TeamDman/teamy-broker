@@ -19,6 +19,10 @@ pub struct SigningProfileUpdate {
     pub android_signing_label: Option<String>,
     pub android_sdk_root: Option<String>,
     pub java_bin: Option<String>,
+    pub root_ca_pfx_ref: Option<String>,
+    pub root_ca_passphrase_ref: Option<String>,
+    pub root_ca_thumbprint_sha256: Option<String>,
+    pub root_ca_label: Option<String>,
 }
 
 impl SigningProfileUpdate {
@@ -42,5 +46,9 @@ impl SigningProfileUpdate {
             && self.android_signing_label.is_none()
             && self.android_sdk_root.is_none()
             && self.java_bin.is_none()
+            && self.root_ca_pfx_ref.is_none()
+            && self.root_ca_passphrase_ref.is_none()
+            && self.root_ca_thumbprint_sha256.is_none()
+            && self.root_ca_label.is_none()
     }
 }

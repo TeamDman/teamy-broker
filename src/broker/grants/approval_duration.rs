@@ -67,6 +67,9 @@ impl ApprovalDuration {
     pub const PRIVILEGED_SERVICE_UPDATE_PRESETS: [Self; 3] =
         [Self::Once15m, Self::TenMinutes, Self::ThirtyMinutes];
 
+    /// Local TLS certificate issuance (`local-tls-signing`) is strictly single-use only.
+    pub const LOCAL_TLS_PRESETS: [Self; 1] = [Self::Once15m];
+
     /// Whether this choice persists a remembered consent grant across lease expirations and broker restarts.
     #[must_use]
     pub const fn is_remembered(self) -> bool {
@@ -187,6 +190,9 @@ impl ApprovalDuration {
             (SensitivityTier::PrivilegedServiceUpdate, Self::ThirtyMinutes) => {
                 "Privileged service update iteration window for 30 minutes (revocable anytime)."
             }
+            (SensitivityTier::LocalTlsCertificate, Self::Once15m) => {
+                "Single-use: issues one loopback TLS certificate from the Root CA. Not remembered."
+            }
             (_, duration) => duration.subtitle(),
         }
     }
@@ -201,6 +207,7 @@ impl ApprovalDuration {
             SensitivityTier::StandardSecret => &Self::ALL,
             SensitivityTier::AppCodeSigning => &Self::APP_CODE_SIGNING_PRESETS,
             SensitivityTier::PrivilegedServiceUpdate => &Self::PRIVILEGED_SERVICE_UPDATE_PRESETS,
+            SensitivityTier::LocalTlsCertificate => &Self::LOCAL_TLS_PRESETS,
         };
         presets
             .iter()
@@ -432,5 +439,37 @@ mod tests {
             ApprovalDuration::from_consent_secs(1_800).unwrap(),
             ApprovalDuration::ThirtyMinutes
         );
+    }
+
+    #[test]
+    fn local_tls_tier_is_strictly_single_use() {
+        assert_eq!(
+            ApprovalDuration::available_for_tier(
+                SensitivityTier::LocalTlsCertificate,
+                MAX_REMEMBER_DURATION_SECS
+            ),
+            vec![ApprovalDuration::Once15m]
+        );
+        assert_eq!(
+            ApprovalDuration::Once15m
+                .validate_for_tier(SensitivityTier::LocalTlsCertificate, 0)
+                .unwrap(),
+            ApprovalDuration::Once15m
+        );
+        for remembered in [
+            ApprovalDuration::TenMinutes,
+            ApprovalDuration::ThirtyMinutes,
+            ApprovalDuration::OneHour,
+            ApprovalDuration::FourHours,
+            ApprovalDuration::TwentyFourHours,
+            ApprovalDuration::SevenDays,
+        ] {
+            let _ = remembered
+                .validate_for_tier(
+                    SensitivityTier::LocalTlsCertificate,
+                    MAX_REMEMBER_DURATION_SECS,
+                )
+                .unwrap_err();
+        }
     }
 }

@@ -20,6 +20,7 @@ use crate::protocol::Backend;
 use crate::protocol::FailureKind;
 use crate::protocol::SensitivityTier;
 use crate::protocol::SignArtifactRequest;
+use crate::protocol::SignTlsRequest;
 use crate::protocol::wire;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -228,6 +229,111 @@ pub(crate) fn approve_signing_tracked_with_duration_using_guard(
     }
 }
 
+pub(crate) fn approve_tls_signing_tracked_with_caller(
+    request: &SignTlsRequest,
+    pid: u32,
+    caller_tree: &CallerProcessTree,
+    cancel: &Arc<AtomicBool>,
+    work: Option<WorkGuard>,
+) -> eyre::Result<bool> {
+    let preferences = UserPreferences::load_for_dialog();
+    approve_tls_signing_tracked_using_guard(
+        request,
+        pid,
+        caller_tree,
+        cancel,
+        work,
+        preferences,
+        fullscreen_guard::detect_fullscreen_game(),
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Explicitly passes TLS request, OS-verified caller chain, preferences, shared mode, and authoritative deadline"
+)]
+pub(crate) fn show_tls_signing_dialog_with_caller(
+    request: &SignTlsRequest,
+    pid: u32,
+    caller_tree: &CallerProcessTree,
+    cancel: &Arc<AtomicBool>,
+    work: Option<WorkGuard>,
+    preferences: UserPreferences,
+    shared_mode: bool,
+    authoritative_deadline: Option<Arc<ApprovalDeadline>>,
+) -> eyre::Result<ApprovalDialogOutcome> {
+    request.validate()?;
+    eyre::ensure!(
+        super::interactive_desktop::is_current_interactive_default(),
+        FailureKind::ApprovalUnavailable
+    );
+    let profile = SigningProfile::load_for_dialog();
+    let display_names = OpDisplayNames::load_for_dialog();
+    let mut spec = build_tls_signing_spec_with_context(
+        request,
+        pid,
+        caller_tree,
+        profile.as_ref(),
+        &display_names,
+    )
+    .with_cooldowns(preferences.approval_cooldowns);
+    if shared_mode {
+        spec.footer_note =
+            "Root CA private key stays inside teamy-broker. Esc closes desktop only. Deny cancels both devices."
+                .into();
+    }
+    super::approval_dialog::show_shared(
+        &spec,
+        pid,
+        cancel,
+        work,
+        false,
+        None,
+        authoritative_deadline,
+    )
+}
+
+pub(crate) fn approve_tls_signing_tracked_using_guard(
+    request: &SignTlsRequest,
+    pid: u32,
+    caller_tree: &CallerProcessTree,
+    cancel: &Arc<AtomicBool>,
+    work: Option<WorkGuard>,
+    preferences: UserPreferences,
+    fullscreen_state: FullscreenGameState,
+) -> eyre::Result<bool> {
+    request.validate()?;
+    if preferences.suppress_desktop_dialog_in_fullscreen && fullscreen_state.is_fullscreen() {
+        tracing::info!(
+            fullscreen_state = ?fullscreen_state,
+            phone_available = false,
+            "Suppressed desktop TLS signing dialog during fullscreen application"
+        );
+        return Err(FailureKind::ApprovalUnavailable.into());
+    }
+    let outcome = show_tls_signing_dialog_with_caller(
+        request,
+        pid,
+        caller_tree,
+        cancel,
+        work,
+        preferences,
+        false,
+        None,
+    )?;
+    eyre::ensure!(
+        outcome.preview.task_dialog_hresult >= 0,
+        FailureKind::ApprovalUnavailable
+    );
+    match outcome.preview.disposition {
+        ApprovalPreviewDisposition::ApprovedTest => Ok(true),
+        ApprovalPreviewDisposition::DeniedTest | ApprovalPreviewDisposition::Closed => Ok(false),
+        ApprovalPreviewDisposition::Cancelled => Err(FailureKind::RequestCancelled.into()),
+        ApprovalPreviewDisposition::TimedOut => Err(FailureKind::ApprovalTimedOut.into()),
+        ApprovalPreviewDisposition::Unavailable => Err(FailureKind::ApprovalUnavailable.into()),
+    }
+}
+
 pub(crate) fn resolve_friendly_reference(
     reference: &str,
     profile: Option<&SigningProfile>,
@@ -295,6 +401,7 @@ pub(crate) fn build_signing_spec_with_context(
 ) -> ApprovalDialogSpec {
     let mode = match request.tier {
         SensitivityTier::PrivilegedServiceUpdate => ApprovalDialogMode::ServiceUpdateSigning,
+        SensitivityTier::LocalTlsCertificate => ApprovalDialogMode::LocalTlsCertificate,
         SensitivityTier::AppCodeSigning | SensitivityTier::StandardSecret => {
             ApprovalDialogMode::AppSigning
         }
@@ -316,6 +423,9 @@ pub(crate) fn build_signing_spec_with_context(
         SensitivityTier::PrivilegedServiceUpdate => {
             "teamy-broker Tier 1 privileged service update signing"
         }
+        SensitivityTier::LocalTlsCertificate => {
+            "teamy-broker Local TLS Certificate (Root CA) approval"
+        }
         SensitivityTier::AppCodeSigning | SensitivityTier::StandardSecret => {
             "teamy-broker Tier 2 code signing approval"
         }
@@ -323,6 +433,9 @@ pub(crate) fn build_signing_spec_with_context(
     let headline = match request.tier {
         SensitivityTier::PrivilegedServiceUpdate => {
             format!("Sign privileged service update for {}?", request.target_app)
+        }
+        SensitivityTier::LocalTlsCertificate => {
+            format!("Issue local TLS certificate for {}?", request.target_app)
         }
         SensitivityTier::AppCodeSigning | SensitivityTier::StandardSecret => {
             if request.is_apk() {
@@ -458,6 +571,99 @@ fn append_apk_signing_rows(rows: &mut Vec<ApprovalMetadataRow>, request: &SignAr
             monospace: true,
             emphasize: false,
         });
+    }
+}
+
+fn plain_metadata_row(
+    label: &str,
+    value: impl Into<String>,
+    monospace: bool,
+    emphasize: bool,
+) -> ApprovalMetadataRow {
+    ApprovalMetadataRow {
+        label: label.into(),
+        value: value.into(),
+        masked_value: None,
+        monospace,
+        emphasize,
+    }
+}
+
+pub(crate) fn build_tls_signing_spec_with_context(
+    request: &SignTlsRequest,
+    pid: u32,
+    caller_tree: &CallerProcessTree,
+    profile: Option<&SigningProfile>,
+    display_names: &OpDisplayNames,
+) -> ApprovalDialogSpec {
+    let expected_ca = request
+        .expected_ca_sha256
+        .as_ref()
+        .map_or_else(|| "Not pinned".to_owned(), |sha| sha.to_ascii_uppercase());
+    let mut rows = vec![
+        plain_metadata_row("Target", &request.target_app, false, true),
+        plain_metadata_row("Common Name", &request.common_name, true, true),
+        plain_metadata_row("SANs", request.formatted_sans_summary(), true, false),
+        plain_metadata_row(
+            "Validity",
+            format!("{} days", request.validity_days),
+            false,
+            false,
+        ),
+        plain_metadata_row("Cert output", &request.cert_out_path, true, false),
+        plain_metadata_row("Key output", &request.key_out_path, true, false),
+        plain_metadata_row(
+            "Expected Root CA",
+            expected_ca,
+            request.expected_ca_sha256.is_some(),
+            false,
+        ),
+        build_reference_row(
+            "Root CA key",
+            &request.ca_pfx_secret_ref,
+            profile,
+            display_names,
+            false,
+        ),
+        plain_metadata_row(
+            "Caller",
+            format!("{} (PID {pid})", request.requesting_app),
+            false,
+            false,
+        ),
+    ];
+    if let Some(chain) = caller_tree.format_chain() {
+        rows.push(plain_metadata_row("Caller chain", chain, false, false));
+    }
+    rows.extend([
+        build_account_row(&request.account),
+        plain_metadata_row("Purpose", &request.purpose, false, false),
+    ]);
+
+    ApprovalDialogSpec {
+        mode: ApprovalDialogMode::LocalTlsCertificate,
+        window_title: "teamy-broker Local TLS Certificate (Root CA) approval".into(),
+        mode_notice: Some(
+            SensitivityTier::LocalTlsCertificate
+                .display_label()
+                .to_owned(),
+        ),
+        headline: format!("Issue local TLS certificate for {}?", request.target_app),
+        subtitle: ApprovalDuration::Once15m
+            .subtitle_for_tier(SensitivityTier::LocalTlsCertificate)
+            .into(),
+        rows,
+        initial_banner: None,
+        approve_label: "Issue TLS certificate".into(),
+        deny_label: "Deny".into(),
+        supply_label: "Send credential".into(),
+        supply_hint: None,
+        footer_note:
+            "Root CA private key stays inside teamy-broker. Closing, Esc, or timeout denies.".into(),
+        show_supply_section: false,
+        cooldowns: ApprovalCooldowns::default(),
+        // Strictly single-use: never offer remembered duration grants for Root CA TLS issuance.
+        duration_options: Vec::new(),
     }
 }
 
@@ -767,6 +973,24 @@ mod tests {
         }
     }
 
+    fn sample_tls_request() -> SignTlsRequest {
+        SignTlsRequest {
+            account: "Synthetic".into(),
+            ca_pfx_secret_ref: "op://Synthetic/RootCA/pfx_base64".into(),
+            ca_passphrase_secret_ref: "op://Synthetic/RootCA/pfx_passphrase".into(),
+            expected_ca_sha256: Some("b".repeat(64)),
+            cert_out_path: r"C:\Temp\localhost.crt".into(),
+            key_out_path: r"C:\Temp\localhost.key".into(),
+            common_name: "localhost".into(),
+            dns_names: vec!["localhost".into()],
+            ip_addresses: vec!["127.0.0.1".into(), "::1".into()],
+            validity_days: 395,
+            target_app: "teamy-downloader".into(),
+            purpose: "verify fullscreen local TLS suppression".into(),
+            requesting_app: "teamy-broker-cli".into(),
+        }
+    }
+
     #[test]
     fn desktop_only_credential_and_signing_bail_immediately_during_fullscreen() {
         let cancel = Arc::new(AtomicBool::new(false));
@@ -814,6 +1038,23 @@ mod tests {
                 Some(&FailureKind::ApprovalUnavailable)
             );
             assert!(sign_started.elapsed() < Duration::from_secs(2));
+
+            let tls_started = Instant::now();
+            let tls_err = approve_tls_signing_tracked_using_guard(
+                &sample_tls_request(),
+                4242,
+                &CallerProcessTree::empty(),
+                &cancel,
+                None,
+                prefs,
+                state,
+            )
+            .unwrap_err();
+            assert_eq!(
+                tls_err.downcast_ref::<FailureKind>(),
+                Some(&FailureKind::ApprovalUnavailable)
+            );
+            assert!(tls_started.elapsed() < Duration::from_secs(2));
         }
     }
 
@@ -952,5 +1193,72 @@ mod tests {
             "Hidden (1Password account)"
         );
         assert_eq!(cred_account.display_text(true), "Synthetic");
+    }
+
+    #[test]
+    fn tls_signing_spec_enforces_single_use_displays_sans_outputs_and_resolves_root_ca_label() {
+        use crate::platform::caller_process_node::CallerProcessNode;
+
+        let caller_tree = CallerProcessTree {
+            nodes: vec![
+                CallerProcessNode {
+                    pid: 4120,
+                    name: "explorer.exe".into(),
+                },
+                CallerProcessNode {
+                    pid: 42718,
+                    name: "teamy-broker.exe".into(),
+                },
+            ],
+        };
+        let profile = SigningProfile {
+            root_ca_pfx_ref: Some("op://Synthetic/RootCA/pfx_base64".into()),
+            root_ca_label: Some("teamy-software / Teamy Root CA".into()),
+            ..SigningProfile::default()
+        };
+        let spec = build_tls_signing_spec_with_context(
+            &sample_tls_request(),
+            42718,
+            &caller_tree,
+            Some(&profile),
+            &OpDisplayNames::default(),
+        );
+        let row = |label: &str| {
+            spec.rows
+                .iter()
+                .find(|item| item.label == label)
+                .unwrap_or_else(|| panic!("expected row {label}"))
+        };
+
+        assert_eq!(spec.mode, ApprovalDialogMode::LocalTlsCertificate);
+        assert_eq!(spec.duration_options, Vec::<ApprovalDuration>::new());
+        assert_eq!(
+            spec.mode_notice.as_deref(),
+            Some("Local TLS Certificate (Root CA)")
+        );
+        assert_eq!(row("Common Name").value, "localhost");
+        assert_eq!(row("SANs").value, "DNS:localhost, IP:127.0.0.1, IP:::1");
+        assert_eq!(row("Validity").value, "395 days");
+        assert_eq!(row("Cert output").value, r"C:\Temp\localhost.crt");
+        assert_eq!(row("Key output").value, r"C:\Temp\localhost.key");
+        assert_eq!(row("Expected Root CA").value, "B".repeat(64));
+        assert_eq!(
+            row("Root CA key").display_text(false),
+            "teamy-software / Teamy Root CA (pfx_base64)"
+        );
+        assert!(
+            row("Root CA key")
+                .display_text(true)
+                .contains("op://Synthetic/RootCA/pfx_base64")
+        );
+        assert_eq!(
+            row("Caller chain").value,
+            "explorer.exe \u{203a} teamy-broker.exe (PID 42718)"
+        );
+        assert_eq!(
+            row("Account").display_text(false),
+            "Hidden (1Password account)"
+        );
+        assert_eq!(row("Account").display_text(true), "Synthetic");
     }
 }

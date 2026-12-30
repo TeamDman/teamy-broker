@@ -42,6 +42,10 @@ pub struct SigningProfile {
     pub android_signing_label: Option<String>,
     pub android_sdk_root: Option<String>,
     pub java_bin: Option<String>,
+    pub root_ca_pfx_ref: Option<String>,
+    pub root_ca_passphrase_ref: Option<String>,
+    pub root_ca_thumbprint_sha256: Option<String>,
+    pub root_ca_label: Option<String>,
 }
 
 impl SigningProfile {
@@ -67,6 +71,8 @@ impl SigningProfile {
             self.app_signing_passphrase_ref.as_deref(),
             self.android_signing_keystore_ref.as_deref(),
             self.android_signing_passphrase_ref.as_deref(),
+            self.root_ca_pfx_ref.as_deref(),
+            self.root_ca_passphrase_ref.as_deref(),
         ]
         .into_iter()
         .flatten()
@@ -77,6 +83,7 @@ impl SigningProfile {
             self.service_update_thumbprint_sha256.as_deref(),
             self.app_signing_thumbprint_sha256.as_deref(),
             self.android_signing_cert_sha256.as_deref(),
+            self.root_ca_thumbprint_sha256.as_deref(),
         ]
         .into_iter()
         .flatten()
@@ -111,6 +118,7 @@ impl SigningProfile {
                 "android_signing_label",
                 self.android_signing_label.as_deref(),
             ),
+            ("root_ca_label", self.root_ca_label.as_deref()),
         ] {
             if let Some(value) = display_label {
                 eyre::ensure!(
@@ -151,6 +159,10 @@ impl SigningProfile {
                 self.app_signing_pfx_ref.as_deref(),
                 self.app_signing_passphrase_ref.as_deref(),
             ),
+            SensitivityTier::LocalTlsCertificate => (
+                self.root_ca_pfx_ref.as_deref(),
+                self.root_ca_passphrase_ref.as_deref(),
+            ),
             SensitivityTier::StandardSecret => (None, None),
         }
     }
@@ -176,6 +188,11 @@ impl SigningProfile {
             || matches_slot(self.android_signing_passphrase_ref.as_deref())
         {
             return self.android_signing_label.as_deref();
+        }
+        if matches_slot(self.root_ca_pfx_ref.as_deref())
+            || matches_slot(self.root_ca_passphrase_ref.as_deref())
+        {
+            return self.root_ca_label.as_deref();
         }
         None
     }
@@ -363,6 +380,10 @@ mod tests {
             ),
             android_sdk_root: Some(r"C:\Tools\Android\Sdk".into()),
             java_bin: Some(r"C:\Tools\Jdk\bin".into()),
+            root_ca_pfx_ref: Some("op://Synthetic/RootCA/pfx_base64".into()),
+            root_ca_passphrase_ref: Some("op://Synthetic/RootCA/pfx_passphrase".into()),
+            root_ca_thumbprint_sha256: Some("D".repeat(64)),
+            root_ca_label: Some("teamy-software / TeamDman Local Root CA".into()),
         };
 
         assert!(profile.save(&home).unwrap());
@@ -384,11 +405,15 @@ mod tests {
             Some("teamy-software / Teamy Broker Android Release Signing")
         );
         assert_eq!(
+            profile.label_for_reference("op://Synthetic/RootCA/pfx_base64"),
+            Some("teamy-software / TeamDman Local Root CA")
+        );
+        assert_eq!(
             profile.label_for_reference("op://Synthetic/Other/token"),
             None
         );
 
-        // Existing v1 profiles without Android or display-label fields still deserialize cleanly.
+        // Existing v1 profiles without Android, Root CA, or display-label fields still deserialize cleanly.
         let legacy_v1 = r#"{"schema_version":1,"account":"synthetic-account","app_signing_pfx_ref":"op://Synthetic/AppSigning/pfx_base64"}"#;
         let parsed_legacy = SigningProfile::parse_json(legacy_v1).unwrap();
         assert_eq!(parsed_legacy.account.as_deref(), Some("synthetic-account"));
@@ -397,11 +422,25 @@ mod tests {
         assert_eq!(parsed_legacy.service_update_label, None);
         assert_eq!(parsed_legacy.app_signing_label, None);
         assert_eq!(parsed_legacy.android_signing_label, None);
+        assert_eq!(parsed_legacy.root_ca_pfx_ref, None);
+        assert_eq!(parsed_legacy.root_ca_passphrase_ref, None);
+        assert_eq!(parsed_legacy.root_ca_thumbprint_sha256, None);
+        assert_eq!(parsed_legacy.root_ca_label, None);
 
         let (t1_pfx, t1_pass) = profile.refs_for_tier(SensitivityTier::PrivilegedServiceUpdate);
         assert_eq!(t1_pfx, Some("op://Synthetic/ServiceUpdate/pfx_base64"));
         assert_eq!(t1_pass, Some("op://Synthetic/ServiceUpdate/pfx_passphrase"));
+        let (ca_pfx, ca_pass) = profile.refs_for_tier(SensitivityTier::LocalTlsCertificate);
+        assert_eq!(ca_pfx, Some("op://Synthetic/RootCA/pfx_base64"));
+        assert_eq!(ca_pass, Some("op://Synthetic/RootCA/pfx_passphrase"));
 
+        assert!(SigningProfile::remove(&home).unwrap());
+        assert!(!SigningProfile::remove(&home).unwrap());
+        fs::remove_dir(&home.0).unwrap();
+    }
+
+    #[test]
+    fn rejects_invalid_signing_profile_json_fields() {
         for invalid in [
             "{}",
             r#"{"schema_version":2}"#,
@@ -417,12 +456,12 @@ mod tests {
             r#"{"schema_version":1,"android_signing_cert_sha256":"short"}"#,
             r#"{"schema_version":1,"android_sdk_root":"relative\\sdk"}"#,
             r#"{"schema_version":1,"java_bin":"relative\\bin"}"#,
+            r#"{"schema_version":1,"root_ca_pfx_ref":"not-op"}"#,
+            r#"{"schema_version":1,"root_ca_passphrase_ref":"op://Synthetic/only_two"}"#,
+            r#"{"schema_version":1,"root_ca_thumbprint_sha256":"short"}"#,
+            r#"{"schema_version":1,"root_ca_label":"   "}"#,
         ] {
             let _ = SigningProfile::parse_json(invalid).unwrap_err();
         }
-
-        assert!(SigningProfile::remove(&home).unwrap());
-        assert!(!SigningProfile::remove(&home).unwrap());
-        fs::remove_dir(&home.0).unwrap();
     }
 }

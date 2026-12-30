@@ -63,6 +63,18 @@ pub struct SigningProfileSetArgs {
     /// Optional explicit absolute path to the JDK `bin` directory or `java.exe`.
     #[facet(args::named)]
     pub java_bin: Option<String>,
+    /// Root CA PKCS#12/PFX base64 `op://...` reference for `sign-tls` (non-secret).
+    #[facet(args::named)]
+    pub root_ca_pfx_ref: Option<String>,
+    /// Root CA PKCS#12/PFX passphrase `op://...` reference for `sign-tls` (non-secret).
+    #[facet(args::named)]
+    pub root_ca_passphrase_ref: Option<String>,
+    /// Expected Root CA certificate SHA-256 thumbprint (64 hex chars).
+    #[facet(args::named)]
+    pub root_ca_thumbprint_sha256: Option<String>,
+    /// Optional human-readable display label for the Root CA item (non-secret).
+    #[facet(args::named)]
+    pub root_ca_label: Option<String>,
     /// Explicit absolute configuration directory; defaults to the application home.
     #[facet(args::named)]
     pub app_home: Option<String>,
@@ -93,6 +105,10 @@ impl SigningProfileSetArgs {
                 android_signing_label: self.android_signing_label,
                 android_sdk_root: self.android_sdk_root,
                 java_bin: self.java_bin,
+                root_ca_pfx_ref: self.root_ca_pfx_ref,
+                root_ca_passphrase_ref: self.root_ca_passphrase_ref,
+                root_ca_thumbprint_sha256: self.root_ca_thumbprint_sha256,
+                root_ca_label: self.root_ca_label,
             })),
         )
     }

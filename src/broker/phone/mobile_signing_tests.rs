@@ -16,6 +16,7 @@ use crate::protocol::FailureKind;
 use crate::protocol::MAX_SIGNING_PFX_BASE64;
 use crate::protocol::SensitivityTier;
 use crate::protocol::SignArtifactRequest;
+use crate::protocol::SignTlsRequest;
 use sha2::Digest;
 use sha2::Sha256;
 use std::path::Path;
@@ -73,6 +74,32 @@ impl Approval for PhoneOnlySigningApproval {
     ) -> Pin<Box<dyn Future<Output = eyre::Result<ApprovalDecision>> + Send + 'a>> {
         Box::pin(async move {
             signing_approvals::approve_signing_with_state(
+                &self.controller,
+                request,
+                pid,
+                caller_tree,
+                pfx_cached,
+                cancel,
+                work,
+                self.controller.effective_preferences(),
+                FullscreenGameState::NotFullscreen,
+                false,
+            )
+            .await
+        })
+    }
+
+    fn tls_signing_decision_with_context<'a>(
+        &'a self,
+        request: &'a SignTlsRequest,
+        pid: u32,
+        caller_tree: CallerProcessTree,
+        pfx_cached: bool,
+        cancel: Arc<AtomicBool>,
+        work: WorkGuard,
+    ) -> Pin<Box<dyn Future<Output = eyre::Result<ApprovalDecision>> + Send + 'a>> {
+        Box::pin(async move {
+            signing_approvals::approve_tls_signing_with_state(
                 &self.controller,
                 request,
                 pid,
@@ -612,7 +639,7 @@ async fn phone_signing_cold_cache_caches_encrypted_pfx_and_warm_cache_uses_passp
     assert_eq!(pending1.kind, "sign-artifact-v1");
     let ctx1 = pending1.signing.as_ref().unwrap();
     assert!(!ctx1.pfx_cached && !ctx1.is_apk);
-    assert_eq!(ctx1.expected_sha256, hash1.to_ascii_uppercase());
+    assert_eq!(ctx1.expected_sha256, Some(hash1.to_ascii_uppercase()));
     assert_eq!(ctx1.max_grant_duration_seconds, Some(1_800));
 
     assert_eq!(
@@ -1274,4 +1301,157 @@ async fn extended_acquire_session_stays_alive_past_original_deadline() -> eyre::
     assert_eq!(supplied_secret.as_slice(), b"synthetic-late-supply");
     shared.publication_valid()?;
     Ok(())
+}
+
+fn local_tls_request(
+    cert: &Path,
+    key: &Path,
+    expected_ca_sha256: &str,
+    purpose: &str,
+) -> SignTlsRequest {
+    SignTlsRequest {
+        account: "synthetic-account".into(),
+        ca_pfx_secret_ref: "op://Synthetic/RootCA/pfx_base64".into(),
+        ca_passphrase_secret_ref: "op://Synthetic/RootCA/pfx_passphrase".into(),
+        expected_ca_sha256: Some(expected_ca_sha256.to_owned()),
+        cert_out_path: cert.to_string_lossy().into_owned(),
+        key_out_path: key.to_string_lossy().into_owned(),
+        common_name: "localhost".into(),
+        dns_names: vec!["localhost".into()],
+        ip_addresses: vec!["127.0.0.1".into(), "::1".into()],
+        validity_days: 395,
+        target_app: "teamy-downloader".into(),
+        purpose: purpose.into(),
+        requesting_app: "teamy-broker-cli".into(),
+    }
+}
+
+fn assert_local_tls_pending_context(
+    pending: &SharedPreviewSnapshot,
+    expected_key_path: &Path,
+    expected_ca_sha256: &str,
+    expected_cached: bool,
+) {
+    assert_eq!(pending.kind, "sign-artifact-v1");
+    let ctx = pending.signing.as_ref().expect("signing context");
+    assert_eq!(ctx.tier, SensitivityTier::LocalTlsCertificate);
+    assert_eq!(ctx.pfx_cached, expected_cached);
+    assert!(!ctx.is_apk);
+    assert_eq!(ctx.expected_sha256, None);
+    assert_eq!(ctx.max_grant_duration_seconds, Some(0));
+    assert_eq!(ctx.tls_common_name.as_deref(), Some("localhost"));
+    assert_eq!(
+        ctx.tls_sans.as_deref(),
+        Some("DNS:localhost, IP:127.0.0.1, IP:::1")
+    );
+    assert_eq!(ctx.tls_validity_days, Some(395));
+    assert_eq!(
+        ctx.tls_key_out_path.as_deref(),
+        Some(expected_key_path.to_string_lossy().as_ref())
+    );
+    assert_eq!(
+        ctx.tls_expected_ca_sha256.as_deref(),
+        Some(expected_ca_sha256)
+    );
+}
+
+#[tokio::test]
+async fn phone_signing_local_tls_cold_and_warm_cache_enforces_single_use_and_issues_real_cert()
+-> eyre::Result<()> {
+    use crate::broker::signing::tls_test_support::generate_synthetic_p384_pfx;
+
+    let mut harness = MobileSigningHarness::start().await?;
+    let ca = generate_synthetic_p384_pfx(
+        "Teamy Synthetic Mobile Test Root CA",
+        "synthetic-ca-mobile-pass",
+        true,
+    )?;
+    let pass = ca.passphrase.as_bytes();
+    let pfx = ca.pfx_base64.as_bytes();
+
+    // Cold cache: passphrase-only and remembered durations fail closed; PFX+passphrase succeeds.
+    let cert1 = harness.dir.join("tls-1").join("localhost.crt");
+    let key1 = harness.dir.join("tls-1").join("localhost.key");
+    let req1 = local_tls_request(&cert1, &key1, &ca.ca_sha256, "Cold-cache local TLS");
+    let call1 = tokio::spawn({
+        let client = harness.client.clone();
+        async move { client.sign_tls(req1).await }
+    });
+    let pending1 = harness.poll_pending().await?;
+    assert_local_tls_pending_context(&pending1, &key1, &ca.ca_sha256, false);
+
+    assert_eq!(
+        harness
+            .supply_signing(&pending1.request_id, pass, None, None)
+            .await?
+            .accepted,
+        Some(false)
+    );
+    assert_eq!(
+        harness
+            .supply_signing(&pending1.request_id, pass, Some(pfx), Some(600))
+            .await?
+            .accepted,
+        Some(false)
+    );
+    assert_eq!(
+        harness
+            .supply_signing(&pending1.request_id, pass, Some(pfx), None)
+            .await?
+            .accepted,
+        Some(true)
+    );
+
+    let issued1 = call1.await??;
+    assert_eq!(issued1.tier, SensitivityTier::LocalTlsCertificate);
+    assert_eq!(issued1.ca_thumbprint_sha256, ca.ca_sha256);
+    assert_eq!(
+        fs::read_to_string(&cert1)?
+            .matches("-----BEGIN CERTIFICATE-----")
+            .count(),
+        2
+    );
+    assert!(key1.is_file());
+    assert_eq!(harness.adapter.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(harness.client.status().await?.active_remembered_grants, 0);
+
+    // DPAPI PFX cache stores encrypted PFX only, NEVER passphrase.
+    let cache_bytes = fs::read(&harness.pfx_cache_path)?;
+    assert!(!cache_bytes.windows(pass.len()).any(|w| w == pass));
+    assert!(
+        harness
+            .keystore_cache
+            .get("synthetic-account", "op://Synthetic/RootCA/pfx_base64")?
+            .is_some()
+    );
+
+    // Warm cache renewal: +30s extension syncs and passphrase-only succeeds with 0 desktop op calls!
+    let cert2 = harness.dir.join("tls-2").join("localhost.crt");
+    let key2 = harness.dir.join("tls-2").join("localhost.key");
+    let req2 = local_tls_request(&cert2, &key2, &ca.ca_sha256, "Warm-cache local TLS");
+    let call2 = tokio::spawn({
+        let client = harness.client.clone();
+        async move { client.sign_tls(req2).await }
+    });
+    let pending2 = harness.poll_pending().await?;
+    assert_local_tls_pending_context(&pending2, &key2, &ca.ca_sha256, true);
+    let extended = harness.extend(&pending2.request_id).await?;
+    assert_eq!(extended.accepted, Some(true));
+    assert_eq!(extended.pending.as_ref().unwrap().extension_added_secs, 30);
+    assert_eq!(
+        harness
+            .supply_signing(&pending2.request_id, pass, None, None)
+            .await?
+            .accepted,
+        Some(true)
+    );
+    let issued2 = call2.await??;
+    assert_ne!(
+        issued2.leaf_thumbprint_sha256,
+        issued1.leaf_thumbprint_sha256
+    );
+    assert!(cert2.is_file() && key2.is_file());
+    assert_eq!(harness.adapter.calls.load(Ordering::SeqCst), 0);
+
+    harness.shutdown().await
 }

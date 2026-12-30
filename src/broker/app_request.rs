@@ -7,6 +7,7 @@ use super::phone_cosign_manifest_command_request::PhoneCosignManifestCommandRequ
 use super::purge_scope::PurgeScope;
 use super::sign_apk_command_request::SignApkCommandRequest;
 use super::sign_command_request::SignCommandRequest;
+use super::sign_tls_command_request::SignTlsCommandRequest;
 use super::signing_profile::SigningProfileRequest;
 use crate::broker::phone::config::phone_config_request::PhoneConfigRequest;
 use crate::broker::preferences::PreferencesRequest;
@@ -28,6 +29,7 @@ pub enum AppRequest {
     SigningProfile(SigningProfileRequest),
     SignArtifact(Box<SignCommandRequest>),
     SignApk(Box<SignApkCommandRequest>),
+    SignTls(Box<SignTlsCommandRequest>),
     Setup {
         op_executable: PathBuf,
     },

@@ -31,6 +31,7 @@ pub(crate) enum ApprovalDialogMode {
     Credential,
     AppSigning,
     ServiceUpdateSigning,
+    LocalTlsCertificate,
     SyntheticFixture,
     PreviewDummy,
 }
@@ -44,6 +45,7 @@ impl ApprovalDialogMode {
             }
             Self::AppSigning => SensitivityTier::AppCodeSigning,
             Self::ServiceUpdateSigning => SensitivityTier::PrivilegedServiceUpdate,
+            Self::LocalTlsCertificate => SensitivityTier::LocalTlsCertificate,
         }
     }
 

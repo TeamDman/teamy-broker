@@ -45,6 +45,14 @@ pub struct SigningProfileReport {
     pub android_sdk_root: Option<String>,
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub java_bin: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub root_ca_pfx_ref: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub root_ca_passphrase_ref: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub root_ca_thumbprint_sha256: Option<String>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub root_ca_label: Option<String>,
 }
 
 impl SigningProfileReport {
@@ -76,6 +84,10 @@ impl SigningProfileReport {
             android_signing_label: profile.android_signing_label,
             android_sdk_root: profile.android_sdk_root,
             java_bin: profile.java_bin,
+            root_ca_pfx_ref: profile.root_ca_pfx_ref,
+            root_ca_passphrase_ref: profile.root_ca_passphrase_ref,
+            root_ca_thumbprint_sha256: profile.root_ca_thumbprint_sha256,
+            root_ca_label: profile.root_ca_label,
         }
     }
 }

@@ -12,6 +12,7 @@ use crate::cli::output::OutputFormat;
 use crate::cli::phone::PhoneArgs;
 use crate::cli::phone::PhoneCommand;
 use crate::cli::phone::confirm::PhoneConfirmArgs;
+use crate::cli::sign_tls::SignTlsArgs;
 use crate::platform::pipe_security;
 use crate::protocol::CAPABILITIES;
 use crate::protocol::FailureKind;
@@ -25,9 +26,12 @@ use crate::protocol::RememberedGrantRevokeResult;
 use crate::protocol::Request;
 use crate::protocol::Response;
 use crate::protocol::SIGN_ARTIFACT_CAPABILITY;
+use crate::protocol::SIGN_TLS_CAPABILITY;
 use crate::protocol::SensitivityTier;
 use crate::protocol::SignArtifactRequest;
 use crate::protocol::SignArtifactResult;
+use crate::protocol::SignTlsRequest;
+use crate::protocol::SignTlsResult;
 use crate::protocol::SignedUpdateManifest;
 use crate::protocol::VERSION;
 use crate::protocol::pairing_comparison::PairingCode;
@@ -37,6 +41,7 @@ use crate::protocol::phone_status::PhoneDiagnostic;
 use crate::protocol::phone_status::PhoneRuntimeState;
 use crate::protocol::wire;
 use crate::sdk::Client;
+use std::path::Path;
 use std::time::Duration;
 use teamy_cancellation::CancellationToken;
 use tokio::io::AsyncReadExt;
@@ -67,6 +72,7 @@ async fn receive(pipe: &mut NamedPipeServer) -> Request {
                     "persistent-no-vault-phone-v1",
                     REMEMBERED_GRANTS_CAPABILITY,
                     SIGN_ARTIFACT_CAPABILITY,
+                    SIGN_TLS_CAPABILITY,
                     PHONE_COSIGN_CAPABILITY,
                 ])
                 .map(Into::into)
@@ -892,4 +898,157 @@ async fn sign_apk_command_dispatch_resolves_profile_and_sends_sign_artifact() {
     assert_eq!(report.signer_thumbprint_sha256, expected_cert_sha);
     assert_eq!(report.tier, SensitivityTier::AppCodeSigning);
     let _ = fs::remove_dir_all(&temp_dir);
+}
+
+fn sample_sign_tls_args(cert_out: &Path, key_out: &Path, app_home: Option<String>) -> SignTlsArgs {
+    SignTlsArgs {
+        cert_out: cert_out.to_string_lossy().into_owned(),
+        key_out: key_out.to_string_lossy().into_owned(),
+        target_app: "teamy-downloader".into(),
+        purpose: "Issue loopback TLS cert".into(),
+        common_name: None,
+        dns: Vec::new(),
+        ip: Vec::new(),
+        validity_days: None,
+        requesting_app: None,
+        account: None,
+        ca_pfx_ref: None,
+        ca_passphrase_ref: None,
+        expected_ca_sha256: None,
+        app_home,
+    }
+}
+
+#[tokio::test]
+async fn sign_tls_command_dispatch_resolves_profile_and_defaults() {
+    use super::signing_profile::SigningProfile;
+    use crate::paths::AppHome;
+    use std::env;
+    use std::fs;
+
+    let temp_dir = env::temp_dir().join(format!("teamy-dispatch-sign-tls-{}", Uuid::new_v4()));
+    fs::create_dir_all(&temp_dir).unwrap();
+    let home = AppHome(temp_dir.join("home"));
+    let expected_ca_sha = "B".repeat(64);
+    SigningProfile {
+        account: Some("synthetic-account".into()),
+        root_ca_pfx_ref: Some("op://Synthetic/RootCA/pfx_base64".into()),
+        root_ca_passphrase_ref: Some("op://Synthetic/RootCA/pfx_passphrase".into()),
+        root_ca_thumbprint_sha256: Some(expected_ca_sha.clone()),
+        root_ca_label: Some("Teamy Synthetic Root CA".into()),
+        ..SigningProfile::default()
+    }
+    .save(&home)
+    .unwrap();
+
+    let cert_out = temp_dir.join("localhost.crt");
+    let key_out = temp_dir.join("localhost.key");
+    let (mut pipe, client) = endpoint();
+    let expected_cert = cert_out.to_string_lossy().into_owned();
+    let expected_key = key_out.to_string_lossy().into_owned();
+    let expected_sha_for_server = expected_ca_sha.clone();
+    let server = tokio::spawn(async move {
+        let header = receive(&mut pipe).await;
+        assert_eq!(header.operation, "sign-tls");
+        assert!(header.acquire.is_none());
+        let payload: SignTlsRequest = wire::read(&mut pipe).await.unwrap();
+        assert_eq!(payload.account, "synthetic-account");
+        assert_eq!(
+            payload.ca_pfx_secret_ref,
+            "op://Synthetic/RootCA/pfx_base64"
+        );
+        assert_eq!(
+            payload.ca_passphrase_secret_ref,
+            "op://Synthetic/RootCA/pfx_passphrase"
+        );
+        assert_eq!(
+            payload.expected_ca_sha256.as_deref(),
+            Some(expected_sha_for_server.as_str())
+        );
+        assert_eq!(payload.common_name, "localhost");
+        assert_eq!(payload.dns_names, vec!["localhost"]);
+        assert_eq!(payload.ip_addresses, vec!["127.0.0.1", "::1"]);
+        assert_eq!(payload.validity_days, 395);
+        assert_eq!(payload.cert_out_path, expected_cert);
+        assert_eq!(payload.key_out_path, expected_key);
+
+        wire::write(&mut pipe, &Response::code("signed"))
+            .await
+            .unwrap();
+        wire::write(
+            &mut pipe,
+            &SignTlsResult {
+                cert_path: payload.cert_out_path,
+                key_path: payload.key_out_path,
+                leaf_thumbprint_sha256: "A".repeat(64),
+                ca_thumbprint_sha256: expected_sha_for_server,
+                subject: "CN=localhost, O=TeamDman".into(),
+                sans: vec![
+                    "DNS:localhost".into(),
+                    "IP:127.0.0.1".into(),
+                    "IP:::1".into(),
+                ],
+                not_before_utc: "2026-01-01T00:00:00Z".into(),
+                not_after_utc: "2027-01-31T00:00:00Z".into(),
+                tier: SensitivityTier::LocalTlsCertificate,
+            },
+        )
+        .await
+        .unwrap();
+    });
+
+    let args = sample_sign_tls_args(
+        &cert_out,
+        &key_out,
+        Some(home.0.to_string_lossy().into_owned()),
+    );
+    let result = time::timeout(
+        Duration::from_secs(2),
+        invoke_with_client(
+            args.into_request().unwrap(),
+            CancellationToken::new(),
+            Some(client),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    server.await.unwrap();
+
+    let AppResult::SignTls(report) = result else {
+        panic!("expected AppResult::SignTls");
+    };
+    assert_eq!(report.tier, SensitivityTier::LocalTlsCertificate);
+    assert_eq!(report.ca_thumbprint_sha256, expected_ca_sha);
+    assert_eq!(report.subject, "CN=localhost, O=TeamDman");
+    let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn sign_tls_cli_rejects_non_loopback_sans_out_of_range_validity_and_csv() {
+    use crate::cli::output_policy;
+
+    let cert_out = Path::new(r"C:\Temp\localhost.crt");
+    let key_out = Path::new(r"C:\Temp\localhost.key");
+
+    let cmd = Command::SignTls(sample_sign_tls_args(cert_out, key_out, None));
+    let _ = output_policy::validate(&cmd, Some(OutputFormat::Csv)).unwrap_err();
+    output_policy::validate(&cmd, Some(OutputFormat::Json)).unwrap();
+    output_policy::validate(&cmd, Some(OutputFormat::Text)).unwrap();
+
+    let mut bad_dns = sample_sign_tls_args(cert_out, key_out, None);
+    bad_dns.dns = vec!["example.com".into()];
+    let _ = bad_dns.into_request().unwrap_err();
+
+    let mut bad_ip = sample_sign_tls_args(cert_out, key_out, None);
+    bad_ip.ip = vec!["8.8.8.8".into()];
+    let _ = bad_ip.into_request().unwrap_err();
+
+    let mut zero_days = sample_sign_tls_args(cert_out, key_out, None);
+    zero_days.validity_days = Some(0);
+    let _ = zero_days.into_request().unwrap_err();
+
+    let mut too_many_days = sample_sign_tls_args(cert_out, key_out, None);
+    too_many_days.validity_days = Some(398);
+    let _ = too_many_days.into_request().unwrap_err();
 }
